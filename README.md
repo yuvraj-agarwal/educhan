@@ -670,15 +670,16 @@ What that protects, exactly:
   of the first badged post after it and the expiry day, that still points at the
   credential's row on a day no other credential its institution issued that day
   is still stored; on a day no other credential issued that day is still stored
-  at all, the expiry day alone does. Other writes leave gaps too — a
-  moderator's, a refused reply's, the sweep's, autovacuum's on other tables,
-  another database's on the same instance — so a gap alone proves nothing; but a
-  request's gap, a confirmation's within the code's lifetime (fifteen minutes by
-  default), then a badged post, is the shape of an issuance, and on a quiet
-  instance the gaps are exact. What the rewrite takes away is the direct link
-  from a credential row to a time, not the time. Transaction ids belong to the
-  whole PostgreSQL instance, so only verification tables on an instance of their
-  own would close this.
+  at all, the expiry day alone does. Other writes leave gaps too — a spent
+  [captcha](#captcha) answer's, just before every post without a badge and every
+  code request while the captcha is on, a moderator's, a refused reply's, the
+  sweep's, autovacuum's on other tables, another database's on the same
+  instance — so a gap alone proves nothing; but a request's gap, a
+  confirmation's within the code's lifetime (fifteen minutes by default), then a
+  badged post, is the shape of an issuance, and on a quiet instance the gaps are
+  exact. What the rewrite takes away is the direct link from a credential row to
+  a time, not the time. Transaction ids belong to the whole PostgreSQL instance,
+  so only verification tables on an instance of their own would close this.
 - **A credential issued since the last sweep** carries its own transaction id
   and can be placed between two timed posts until the next sweep rewrites it.
   Until then, too, the pending row its confirmation deleted can still be in the
@@ -1564,7 +1565,7 @@ that overwrites the header with just the peer address are each a single hop.
 | `GET` | `/api/threads/{id}` | Thread by primary key |
 | `POST` | `/api/threads/{id}/posts` | Reply by thread primary key |
 | `GET` | `/api/verify` | Whether verification is configured — `{"enabled"}`. It does not read your credential |
-| `POST` | `/api/verify/request` | Email a code — `{"email","adult","captcha"}`; `"adult"` must be `true` |
+| `POST` | `/api/verify/request` | Ask for a code — `{"email","adult","captcha"}`; `"adult"` must be `true` |
 | `POST` | `/api/verify/confirm` | Exchange a code for a credential — `{"code"}`; returns `{"credential","label","expires_at"}` |
 | `GET` | `/media/original/{path}` | Full-size attachment |
 | `GET` | `/media/thumb/{path}` | Thumbnail |
