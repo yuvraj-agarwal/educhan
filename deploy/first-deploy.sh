@@ -182,22 +182,47 @@ if [[ -n "$COMPUTE_API" ]]; then
     # www. one still says which domain this load balancer serves.
     EDGE_DOMAIN="$(awk -v name="$EDGE_WWW_CERT" '$1 == name { split($2, names, ","); sub(/^www[.]/, "", names[1]); print names[1] }' <<<"$EDGE_CERTS")"
   fi
-  if [[ -z "$EDGE_DOMAIN" && -n "$DOMAIN" ]]; then
+  proxy_certs=""
+  if [[ -z "$EDGE_DOMAIN" ]]; then
     # Neither of the script's certificates, and yet there can be a load
     # balancer: while the one certificate of a www. DOMAIN is being replaced,
-    # the proxy holds only the spare (section 2.10). The run has DOMAIN to go
-    # by then, and it goes on only if DOMAIN is the name that what is left of
-    # the load balancer serves. Its URL map sends www.NAME on to NAME where
-    # DOMAIN was a bare NAME. Where DOMAIN was a www. name the map has no such
-    # redirect, and the name is one of the www. names on the certificates that
-    # the proxy holds.
+    # the proxy holds only the spare (section 2.10). DOMAIN has to say then
+    # which name the site is on.
+    proxy_certs="$(must_read gcloud compute target-https-proxies list --global --format='value(name,sslCertificates[].basename())' |
+      awk -v name="$EDGE_HTTPS" '$1 == name { print $2 }')"
+    if [[ -n "$proxy_certs" && -z "$DOMAIN" ]]; then
+      cat >&2 <<EOF
+This project's load balancer is there, but the certificate that says which
+domain it serves (${EDGE_CERT}) is not, as while it is being replaced. Run the
+script with DOMAIN=your.domain, the name the site is on.
+EOF
+      exit 1
+    fi
+  fi
+  if [[ -z "$EDGE_DOMAIN" && -n "$DOMAIN" ]]; then
+    # The run goes on only if DOMAIN is the name that what is left of the load
+    # balancer serves. Its URL map sends www.NAME on to NAME where DOMAIN was a
+    # bare NAME. Where DOMAIN was a www. name the map has no such redirect, and
+    # the name is one of the www. names on the certificates that the proxy
+    # holds. Where neither gives a name, as with a spare made for the wrong one,
+    # nothing can be checked, and the run stops too.
     served="$(must_read gcloud compute url-maps list --global --format='value(name,pathMatchers[].defaultUrlRedirect.hostRedirect)' |
       awk -v name="$EDGE_MAP" '$1 == name && $2 != "" { print "  " $2 }')"
     if [[ -z "$served" ]]; then
-      proxy_certs="$(must_read gcloud compute target-https-proxies list --global --format='value(name,sslCertificates[].basename())' |
-        awk -v name="$EDGE_HTTPS" '$1 == name { print $2 }')"
       served="$(awk -v held=";${proxy_certs};" \
         '$2 != "" && index(held, ";" $1 ";") { n = split($2, names, ","); for (i = 1; i <= n; i++) if (names[i] ~ /^www[.]/) print "  " names[i] }' <<<"$EDGE_CERTS")"
+    fi
+    if [[ -z "$served" && -n "$proxy_certs" ]]; then
+      cat >&2 <<EOF
+This project's load balancer is there already, but the script cannot tell which
+domain it serves: the script's own certificate (${EDGE_CERT}) is gone, and what is
+in its place (${proxy_certs//;/, }) does not say, as a spare made for the
+site's own name would. Make the script's certificate again, for the name the
+site is on, and then run this script again:
+
+  gcloud compute ssl-certificates create ${EDGE_CERT} --global --domains=THE.SITE.NAME
+EOF
+      exit 1
     fi
     if [[ -n "$served" ]] && ! grep -qxF "  ${DOMAIN}" <<<"$served"; then
       cat >&2 <<EOF
@@ -218,31 +243,45 @@ EOF
       awk -v name="$EDGE_IP" '$1 == name && $2 == "RESERVED" { print $3 }')"
   fi
 fi
-# The service as it stands, as "ingress wanted|ingress in force|traffic|URL":
-# the ingress setting; the one Cloud Run is applying right now, which trails
-# the first while a change goes through; where requests go, which holds
-# "True=100" when all of them go to the latest revision; and the service's
-# run.app address. Nothing at all for a service that is not deployed yet.
+# The service as it stands, as "ingress wanted|ingress in force|traffic|URL|
+# URL off": the ingress setting; the one Cloud Run is applying right now, which
+# trails the first while a change goes through; where requests go, which holds
+# "True=100" when all of them go to the latest revision; the service's run.app
+# address; and "true" where that address is switched off. Nothing at all for a
+# service that is not deployed yet.
 service_state() {
   gcloud run services list --region "$REGION" \
-    --format='value[separator="|"](metadata.name,metadata.annotations."run.googleapis.com/ingress",metadata.annotations."run.googleapis.com/ingress-status",spec.traffic.map().format("{0}={1}", latestRevision, percent).list(),status.url)' |
-    awk -F'|' -v name="$SERVICE" '$1 == name { print $2 "|" $3 "|" $4 "|" $5 }'
+    --format='value[separator="|"](metadata.name,metadata.annotations."run.googleapis.com/ingress",metadata.annotations."run.googleapis.com/ingress-status",spec.traffic.map().format("{0}={1}", latestRevision, percent).list(),status.url,metadata.annotations."run.googleapis.com/default-url-disabled")' |
+    awk -F'|' -v name="$SERVICE" '$1 == name { print $2 "|" $3 "|" $4 "|" $5 "|" $6 }'
 }
 read_service() {
-  local state
+  local state url_off
   state="$(must_read service_state)" || return 1
-  IFS='|' read -r INGRESS IN_FORCE TRAFFIC URL <<<"$state"
+  IFS='|' read -r INGRESS IN_FORCE TRAFFIC URL url_off <<<"$state"
+  # An address that is switched off is none, though Cloud Run may go on listing
+  # it.
+  if [[ "$url_off" == [Tt][Rr][Uu][Ee] ]]; then
+    URL=""
+  fi
 }
-# The settings of the service's latest revision, as NAME=value joined by
-# commas. Nothing at all for a service that is not deployed yet.
-service_env() {
+# The count that the service's latest revision is set to, as
+# EDUCHAN_TRUST_PROXY=N, and nothing at all for a service that is not deployed
+# yet. That one setting is asked for by its exact name, and no other: in a list
+# of them all, a value with a line break in it would cut the list short, and
+# one with a comma in it could pass for a setting of its own.
+service_count() {
   gcloud run services list --region "$REGION" \
-    --format='value[separator="|"](metadata.name,spec.template.spec.containers[0].env.map().format("{0}={1}", name, value).list())' |
+    --format='value[separator="|"](metadata.name,spec.template.spec.containers[0].env.filter("name~^EDUCHAN_TRUST_PROXY$").map().format("{0}={1}", name, value).list())' |
     awk -F'|' -v name="$SERVICE" '$1 == name { print substr($0, length($1) + 2) }'
 }
 # A rollback made in the console pins traffic to one revision, and a pinned
 # service goes on serving that revision whatever is deployed after it.
 pinned() { [[ -n "$TRAFFIC" && ",${TRAFFIC}," != *",True=100,"* ]]; }
+# What that can mean for as long as it lasts, for the two places that say so.
+PIN_RISK="The pinned revision has a count of hops of its own (EDUCHAN_TRUST_PROXY),
+which this script does not read. A count of two lets a client choose its own
+flood-control bucket if run.app is open, and a count of one puts everybody in
+the same bucket if run.app is closed."
 # What run.app answers a request from here, which is outside the project's
 # network: 404 once ingress refuses it, 000 if nothing answered at all.
 run_app_code() { curl -s -o /dev/null --max-time 20 -w '%{http_code}' "${URL}/api/boards" || true; }
@@ -299,6 +338,7 @@ if pinned; then
 NOTE: traffic for ${SERVICE} is pinned to an older revision, as a rollback made
 in the console leaves it. This run deploys this checkout (${IMAGE_TAG}) and
 then sends all traffic to it. Press Ctrl-C now if the pin should stay.
+${PIN_RISK}
 EOF
 fi
 if [[ -n "$INGRESS" && "$INGRESS" != all && "$INGRESS" != "$CLOSED" ]]; then
@@ -336,10 +376,11 @@ fi
 # run.app can, and the deploy that would put it right is a build away, which
 # can fail first. So the count goes back to one here, before anything slow. A
 # pinned service is left to the deploy: what it serves is an older revision,
-# which an update to the settings would not change.
-if [[ "$INGRESS" != "$CLOSED" ]] && ! pinned; then
-  env_now="$(must_read service_env)"
-  if [[ ",${env_now}," == *",EDUCHAN_TRUST_PROXY=2,"* ]]; then
+# which an update to the settings would not change. A service whose run.app
+# address is switched off has none to be open.
+if [[ "$INGRESS" != "$CLOSED" && -n "$URL" ]] && ! pinned; then
+  count_now="$(must_read service_count)"
+  if [[ "$count_now" == EDUCHAN_TRUST_PROXY=2 ]]; then
     cat >&2 <<EOF
 
 WARNING: the ${SERVICE} service's run.app address is open to the internet (its
@@ -350,8 +391,8 @@ that state, so something else has changed one of the two. The count goes back
 to one now, before the build.
 EOF
     gcloud run services update "$SERVICE" --region "$REGION" --update-env-vars EDUCHAN_TRUST_PROXY=1 || {
-      echo "That update failed, so the count is still two. The deploy further down sets it" >&2
-      echo "to one as well. If this run stops before then, run the update by hand:" >&2
+      echo "That update failed, so the count may still be two. The deploy further down sets" >&2
+      echo "it to one as well. If this run stops before then, run the update by hand:" >&2
       echo "  gcloud run services update ${SERVICE} --region ${REGION} --update-env-vars EDUCHAN_TRUST_PROXY=1" >&2
     }
   fi
@@ -555,6 +596,12 @@ if grep -qx no-request-logs <<<"${exclusions//;/$'\n'}"; then
 else
   gcloud logging sinks update _Default --add-exclusion="name=no-request-logs,${EXCLUSION}"
 fi
+# A load balancer that an earlier run built has a request log of its own. It is
+# switched off here, as well as further down with the rest of the load balancer,
+# so that a run that stops in between has not left it on.
+if [[ -n "$COMPUTE_API" ]] && exists gcloud compute backend-services describe "$EDGE_BACKEND" --global; then
+  gcloud compute backend-services update "$EDGE_BACKEND" --global --no-enable-logging >/dev/null
+fi
 
 # Organisations created since May 2024 enforce a policy that refuses allUsers
 # as an invoker. There, skip the invoker check instead: the service is still
@@ -613,51 +660,70 @@ further down once the closing is confirmed.
 EOF
   fi
 fi
-# Is this the run that takes the count from one to two? It is where the latest
-# revision counted one. It may be where traffic is pinned to an older revision,
-# whose count this script does not read. Asked only for the note that sends the
-# owner to check the count, so a read that fails is let go, and the note with
-# it. COUNT_RAISED is set once the deploy has gone through.
-COUNT_RAISED=""
-will_raise=""
+# What a run that stops early says last, under whatever stopped it: the site
+# can be left in a state that the lines above do not name. Each of these is set
+# before the command that can lead there and emptied after the one that leads
+# out. A command that fails, or that Ctrl-C stops, may still have done its work,
+# since gcloud asks Cloud Run for a change first and then waits for it: hence
+# every "may" below. (The exit status is no guide: after Ctrl-C it reads 0
+# here.)
+PIN_LEFT=""   # traffic may still be pinned to an older revision
+ONE_BUCKET="" # run.app may be closed while the app counts one hop
+COUNT_UP=""   # this run took the count of hops to two, or may have
+on_exit() {
+  if [[ -z "${PIN_LEFT}${ONE_BUCKET}${COUNT_UP}" ]]; then
+    return 0
+  fi
+  cat >&2 <<EOF
+
+This run stopped before its end. If an error stopped it, put that right. Then
+run this script again, which finishes what is left.
+EOF
+  if [[ -n "$ONE_BUCKET" ]]; then
+    cat >&2 <<EOF
+
+Do that soon: until such a run has gone through, everyone who comes through
+${DOMAIN} may be sharing one flood-control bucket.
+EOF
+  fi
+  if [[ -n "$PIN_LEFT" ]]; then
+    cat >&2 <<EOF
+
+Traffic may still be pinned to the older revision, until such a run has gone
+through. ${PIN_RISK}
+EOF
+  fi
+  if [[ -n "$COUNT_UP" ]]; then
+    cat >&2 <<EOF
+
+The app may count two hops from now on, where it counted one, and the next run
+may not say so. Once that run has gone through, check with two devices that the
+app finds the right address: "Check the count once it is live" in
+deploy/README.md section 2.10.
+EOF
+  fi
+}
+trap on_exit EXIT
+# The deploy, further down, is the first command that can lead to any of them.
+if pinned; then
+  PIN_LEFT=1
+fi
 if [[ "$TRUST_PROXY" == 2 ]]; then
-  if pinned; then
-    will_raise=pin
-  else
-    env_was="$(service_env 2>/dev/null </dev/null || true)"
-    if [[ ",${env_was}," == *",EDUCHAN_TRUST_PROXY=1,"* ]]; then
-      will_raise=1
-    fi
+  # Does it take the count from one to two? The latest revision's count says so,
+  # where that revision is the one that serves and the read goes through. Where
+  # there is no telling, the check of the count is asked for as well.
+  count_was=""
+  if ! pinned; then
+    count_was="$(service_count 2>/dev/null </dev/null || true)"
+  fi
+  if [[ "$count_was" != EDUCHAN_TRUST_PROXY=2 ]]; then
+    COUNT_UP=1
+    ONE_BUCKET=1
   fi
 fi
-# The note goes out at the end of the run, and at the end of a run that fails
-# after the count went up as well: the next run finds the count at two already
-# and cannot tell that nobody has checked it.
-count_note() {
-  local how="$COUNT_RAISED"
-  COUNT_RAISED=""
-  case "$how" in
-    "") ;;
-    pin)
-      cat <<EOF
-
-This run ended a pin, and the revision that serves now counts two hops to find
-each visitor's address, which the pinned one may not have done. Check once,
-with two devices, that it finds the right one: "Check the count once it is
-live" in deploy/README.md section 2.10.
-EOF
-      ;;
-    *)
-      cat <<EOF
-
-As of this run the app counts two hops to find each visitor's address. Check
-once, with two devices, that it finds the right one: "Check the count once it
-is live" in deploy/README.md section 2.10.
-EOF
-      ;;
-  esac
-}
-trap count_note EXIT
+if [[ -n "$RESUME" ]]; then
+  ONE_BUCKET=1
+fi
 # After a deploy that counts two, one more request to run.app from outside.
 # Cloud Run answers 404, from its front end, to a request that ingress refuses.
 # An answer from the app itself means run.app is open after all, and the count
@@ -686,9 +752,9 @@ ${DOMAIN} then shares one bucket. See what opened run.app:
 (run.googleapis.com/ingress is the setting, and ingress-status the one in
 force.) Then run this script again.
 EOF
-      COUNT_RAISED=""
+      COUNT_UP=""
       gcloud run services update "$SERVICE" --region "$REGION" --update-env-vars EDUCHAN_TRUST_PROXY=1 || {
-        echo "That update failed, so the count is still two. Run it by hand now:" >&2
+        echo "That update failed, so the count may still be two. Run it by hand now:" >&2
         echo "  gcloud run services update ${SERVICE} --region ${REGION} --update-env-vars EDUCHAN_TRUST_PROXY=1" >&2
       }
       exit 1
@@ -723,8 +789,9 @@ if pinned; then
   step "Sending traffic to the new revision (it was pinned to an older one)"
   gcloud run services update-traffic "$SERVICE" --region "$REGION" --to-latest
 fi
-COUNT_RAISED="$will_raise"
+PIN_LEFT=""
 if [[ "$TRUST_PROXY" == 2 ]]; then
+  ONE_BUCKET=""
   run_app_last_look
 fi
 
@@ -1063,7 +1130,7 @@ EOF
   cert_report() {
     local rows
     rows="$(gcloud compute ssl-certificates list --global \
-      --format='value(name,managed.status,managed.domainStatus)' </dev/null 2>/dev/null)" || return 1
+      --format='value(name,managed.status,managed.domainStatus.list())' </dev/null 2>/dev/null)" || return 1
     awk -F'\t' -v held=",${CERTS}," \
       'index(held, "," $1 ",") && $2 != "" { printf "  %-17s %-32s %s\n", $1, $2, $3 }' <<<"$rows"
   }
@@ -1154,10 +1221,10 @@ EOF
     # fail for that reason, and the loop ends at the next look at STOPPED.
     # A look a minute, twenty-one in all, and no new one once twenty minutes
     # have gone: a look is a lookup, a request and a read, each of which can
-    # be slow.
+    # be slow. So each line gives the minutes gone, not the count of looks.
     trap 'STOPPED=1' INT
     wait_from=$SECONDS
-    for ((minute = 0; ; minute++)); do
+    for ((look = 0; ; look++)); do
       APEX_AT="$(points_at "$DOMAIN")" || APEX_AT=none
       [[ -z "$STOPPED" ]] || break
       if [[ "$APEX_AT" == ok ]]; then
@@ -1172,26 +1239,27 @@ EOF
       # A read that Ctrl-C stopped says nothing: the last answer is the one to keep.
       [[ -z "$STOPPED" ]] || break
       CERT_STATE="$state"
+      minutes=$(((SECONDS - wait_from) / 60))
       case "$APEX_AT" in
         ok)
           if [[ "$CERT_STATE" == ACTIVE ]]; then
-            printf '  %2d min: certificate issued, the load balancer is not serving it yet\n' "$minute"
+            printf '  %2d min: certificate issued, the load balancer is not serving it yet\n' "$minutes"
           else
-            printf '  %2d min: certificate %s\n' "$minute" "${CERT_STATE:-unreadable}"
+            printf '  %2d min: certificate %s\n' "$minutes" "${CERT_STATE:-unreadable}"
           fi
           ;;
         none)
           printf '  %2d min: certificate %s; %s has no A record yet, as seen from here\n' \
-            "$minute" "${CERT_STATE:-unreadable}" "$DOMAIN"
+            "$minutes" "${CERT_STATE:-unreadable}" "$DOMAIN"
           ;;
         *)
           printf '  %2d min: certificate %s; %s points at %s, not at %s\n' \
-            "$minute" "${CERT_STATE:-unreadable}" "$DOMAIN" "$APEX_AT" "$EDGE_ADDRESS"
+            "$minutes" "${CERT_STATE:-unreadable}" "$DOMAIN" "$APEX_AT" "$EDGE_ADDRESS"
           ;;
       esac
       # Waiting does not mend a certificate in either of these states.
       [[ "$CERT_STATE" != PROVISIONING_FAILED_PERMANENTLY && "$CERT_STATE" != RENEWAL_FAILED ]] || break
-      ((minute < 20 && SECONDS - wait_from < 1200)) || break
+      ((look < 20 && SECONDS - wait_from < 1200)) || break
       sleep 60 || true
       [[ -z "$STOPPED" ]] || break
     done
@@ -1213,12 +1281,14 @@ EOF
     else
       step "Moving visitors to ${DOMAIN}: closing ${URL} to the public"
     fi
+    ONE_BUCKET=1
     gcloud run services update "$SERVICE" --region "$REGION" --ingress "$CLOSED"
     # Closed for certain: Cloud Run reports the setting in force, and a
     # request from here, outside the project's network, is refused. Thirty
     # tries ten seconds apart, and no new one once five minutes have gone: a
     # try is a read and a request, each of which can be slow.
     echo "Waiting, about five minutes at most, for Cloud Run to report that in force and to refuse a request from here."
+    echo "Ctrl-C here stops the whole run, part of the way through."
     waited_from=$SECONDS
     for ((i = 0; i < 30; i++)); do
       if ((i > 0)); then
@@ -1236,13 +1306,10 @@ EOF
     done
     if [[ -n "$RUN_APP_CLOSED" ]]; then
       step "Counting the load balancer's hop (EDUCHAN_TRUST_PROXY=2)"
-      gcloud run services update "$SERVICE" --region "$REGION" --update-env-vars EDUCHAN_TRUST_PROXY=2 || {
-        echo "That update failed with run.app already closed, so every visitor shares one" >&2
-        echo "flood-control bucket until it goes through. Run this script again." >&2
-        exit 1
-      }
+      COUNT_UP=1
+      gcloud run services update "$SERVICE" --region "$REGION" --update-env-vars EDUCHAN_TRUST_PROXY=2
       TRUST_PROXY=2
-      COUNT_RAISED=1
+      ONE_BUCKET=""
       run_app_last_look
     fi
     # Whichever way that went, the domain is where the site answers from now on.
@@ -1397,7 +1464,7 @@ ${DOMAIN} is not serving yet: its certificate is ${CERT_STATE:-unreadable}. Goog
 once ${DOMAIN} points at the load balancer, usually within an hour of the DNS
 record going in. Check with this (ACTIVE means issued):
 
-  gcloud compute ssl-certificates describe ${EDGE_CERT} --global --format='value(managed.status,managed.domainStatus)'
+  gcloud compute ssl-certificates describe ${EDGE_CERT} --global --format='value(managed.status,managed.domainStatus.list())'
 
 and run this script again as soon as it is, to move visitors from run.app to
 ${DOMAIN}. Once ${DOMAIN} answers and until that run, anyone who uses it shares
@@ -1436,6 +1503,14 @@ if [[ -n "$DOMAIN" && -z "$CAN_LOOK_UP" && ( "$TRUST_PROXY" == 2 || -n "$RESUME"
 NOTE: this machine has no getent, so this run did not check that the DNS
 records of ${DOMAIN} still lead to the load balancer. A run from Cloud Shell,
 which has getent, makes that check.
+EOF
+fi
+if [[ -n "$DOMAIN" ]] && ! command -v dig >/dev/null 2>&1; then
+  cat >&2 <<EOF
+
+NOTE: this machine has no dig, so this run did not look for AAAA records, which
+the names should not have: the load balancer answers on IPv4 only. A run from
+Cloud Shell, which has dig, looks for them.
 EOF
 fi
 if [[ -n "$CERT_NOTES" ]]; then
@@ -1620,7 +1695,16 @@ with gcloud, with the address they did it from, and nothing a visitor does.)
   gcloud logging read 'httpRequest.remoteIp:*' --freshness=1d --limit=5
 EOF
 fi
-count_note
+if [[ -n "$COUNT_UP" ]]; then
+  cat <<EOF
+
+As of this run the app counts two hops to find each visitor's address. Check
+once, with two devices, that it finds the right one: "Check the count once it
+is live" in deploy/README.md section 2.10.
+EOF
+fi
+# The end: what is still to be done has been said above.
+trap - EXIT
 cat <<EOF
 
 After the demo, stop paying for the warm instance:
