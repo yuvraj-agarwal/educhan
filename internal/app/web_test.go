@@ -719,32 +719,30 @@ func TestForgettingTheBrowserIsSaidAsDone(t *testing.T) {
 //     time. The list is one the operator brings: "an address they can list"
 //     reads as if the server could list addresses.
 //   - An expired row stays until the next verification anyone completes deletes
-//     it. The nightly clean-up only rewrites it, and is educhan -sweep, a
-//     separate process someone has to schedule: the copy may mention that as
-//     something the server might run, never as "the next" one.
+//     it, and a backup taken before then keeps its copy. The nightly clean-up
+//     only rewrites it, and is educhan -sweep, a separate process someone has
+//     to schedule: the copy may mention that as something the server might run,
+//     never as "the next" one.
 //   - After a nightly sweep, the timing match needs no other credential of the
 //     institution from that day still stored, not one issuance or one address
 //     that day: two confirmations from one address leave one row, and an
 //     address that verifies again on a later day moves its row to a later
 //     expiry. So the copy states no condition for it rather than one narrower
 //     than the rows.
-//   - A badge that is its institution's only stored one names its row on the
-//     posts made under it, on any day, and the match is made when someone
-//     looks, so it takes in every post the poster has badged: the copy may not
-//     read as covering only the posts made while it lasts, nor say "every
-//     post", since posts under a credential since deleted carry the same label.
-//     Others stored later do not undo that for the posts made before them. The
-//     rows' expiries give the day each was issued, and a post made when only one
-//     of them had been issued is that one's, unless it was made under a
-//     credential since replaced or deleted.
-//   - A post made after others were issued is still one of theirs, and an
-//     institution may have only a few, so the copy may not leave the reader to
-//     think that a second badge there puts an end to the matter.
-//   - A credential's posts in one thread share an ID, so a post tied to its
-//     poster, in whichever way, brings their other badged posts there with it.
+//   - How far a badge's label narrows a post down depends on which rows of its
+//     institution are stored when someone looks, on the days their expiries
+//     give, on the day of the post, and on what narrows the other posts that
+//     share its ID in the thread. Each attempt to list the cases left one out,
+//     and so told a reader their posts were safer than they are. So the copy
+//     says what makes it easier, gives the plainest case, and names no point at
+//     which it stops working: no "only", no "while", no second badge that puts
+//     an end to the matter.
+//   - A credential's posts in one thread share an ID, so what ties one of them
+//     to its poster, or narrows it down, does the same to the others there.
 //   - Someone who records the requests has the address in a code request, and the
 //     client's network address on that request and on every post, badged or not.
-//     The last limit may not cover the badged posts alone.
+//     The last limit may not cover the badged posts alone, nor read as if it
+//     held for someone who never gave an address.
 func TestBadgeLimitsSayWhatTheServerDoes(t *testing.T) {
 	said := regexp.MustCompile(`\s+`).ReplaceAllString(withoutComments(appScript(t)), " ")
 	for _, wrong := range []string{
@@ -761,6 +759,10 @@ func TestBadgeLimitsSayWhatTheServerDoes(t *testing.T) {
 		"nothing in it that points",
 		"keeps only a scrambled fingerprint",
 		"could tie your badged posts to your address",
+		"with or without the badge",
+		"is the only badge from your",
+		"can still be narrowed down",
+		"any on a whole list, has a badge",
 	} {
 		if strings.Contains(said, wrong) {
 			t.Errorf("app.js says %q", wrong)
@@ -782,31 +784,29 @@ func TestBadgeLimitsSayWhatTheServerDoes(t *testing.T) {
 		{"the Verify page", []string{
 			"what is kept is a keyed hash of it, with your institution's name, an expiry and a hash of the badge's random " +
 				"number, in a table with no column that points to any post or thread.",
-			"Whoever runs this server can find out whether any address they think of, or any on a whole list, has a badge or " +
-				"has asked for a code. That works even after you forget the badge: its record is deleted only after it expires, " +
-				"the next time anyone verifies an address.",
-			"If they check yours, they can also tie badged posts to you: one you badge soon after verifying, by its timing, " +
-				"and any of them while yours is the only badge from your institution the server keeps. Once it keeps others, " +
-				"that stays true of any you badged before they were issued, and the rest can still be narrowed down to the " +
-				"people whose badges it keeps, who may be few. A post tied to you ties your other badged posts in its thread " +
-				"too, because they share its ID.",
+			"Whoever runs this server can take any address they think of, or a whole list of them, and find out which have a " +
+				"badge or have asked for a code. That works even after you forget the badge: its record is deleted only after " +
+				"it expires, the next time anyone verifies an address, and backups can hold a copy for a while after that.",
+			"If they check your address, they may also be able to tie your badged posts to you. The fewer people from your " +
+				"institution had a badge when you posted, the easier that is: if you were the only one, the post can only be " +
+				"yours. A post you badge soon after verifying can be picked out by its timing. And your badged posts in a " +
+				"thread share an ID, so whatever gives one of them away gives them all away.",
 			"All of this is about what the server keeps: someone who changes it, or records what is sent to it, could tie " +
-				"your posts to your address, with or without the badge.",
+				"your posts, badged or not, to the address you give here.",
 		}},
 		{"the FAQ", []string{
 			"The server keeps a scrambled fingerprint of it, so that one address holds one badge at a time, with the " +
 				"institution's name, an expiry date and a fingerprint of the badge's random number, in a table with no column " +
 				"that points to any post or thread.",
-			"The people who run this site can find out whether any address they think of, or any on a whole list, has a " +
-				"badge or has asked for a code. That works even after you forget the badge: its record is deleted only after it " +
-				"expires, the next time anyone verifies an address.",
-			"If they check yours, they can also tie badged posts to you: one you make soon after verifying, by its timing, " +
-				"and any of them while yours is the only badge from your university or college the site keeps. Once it keeps " +
-				"others, that stays true of any you badged before they were issued, and the rest can still be narrowed down to " +
-				"the people whose badges it keeps, who may be few. A post tied to you ties your other badged posts in its " +
-				"thread too, because they share its ID.",
+			"The people who run this site can take any address they think of, or a whole list of them, and find out which " +
+				"have a badge or have asked for a code. That works even after you forget the badge: its record is deleted only " +
+				"after it expires, the next time anyone verifies an address, and backups can hold a copy for a while after that.",
+			"If they check your address, they may also be able to tie your badged posts to you. The fewer people from your " +
+				"university or college had a badge when you posted, the easier that is: if you were the only one, the post can " +
+				"only be yours. A post you badge soon after verifying can be picked out by its timing. And your badged posts in " +
+				"a thread share an ID, so whatever gives one of them away gives them all away.",
 			"All of this is about what the site keeps: someone who changes the server, or records what is sent to it, could " +
-				"tie your posts to your address, with or without the badge.",
+				"tie your posts, badged or not, to the address you gave.",
 		}},
 	} {
 		for _, want := range page.wants {

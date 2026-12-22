@@ -83,9 +83,8 @@ type Post struct {
 	// Badge is the institution the poster verified an address at, when they
 	// chose to post with it. It says nothing about who they are beyond that. It
 	// is a label, not a reference: it matches every stored credential of its
-	// institution at once, and names one only where no other of them had been
-	// issued by the day of the post (README.md, "The privacy property,
-	// exactly").
+	// institution at once, and names one only where no other of them was valid
+	// on the day of the post (README.md, "The privacy property, exactly").
 	Badge string `json:"badge,omitempty"`
 	// Attachment is the post's image, if it has one.
 	Attachment *Attachment `json:"attachment,omitempty"`

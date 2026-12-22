@@ -246,13 +246,16 @@ the credential, whose random id is the key (as its SHA-256) of the stored row
 that also holds the address's keyed hash. Whoever records that header and holds
 the database can tie each badged post they see to that row; with the server
 secret they can test a guessed address against it, and with the poster-ID salt
-find that credential's badged posts in every thread. Nor is what follows a
-promise about a database set to log statements with their parameters
-(`log_statement`, `log_min_duration_statement`, or an extension such as
-pgaudit): every badged post looks its row up by the SHA-256 of its credential's
-id, and every code request and confirmation writes the address's keyed hash, so
-such a log ties each of them to its row, with a time. PostgreSQL leaves all of
-these off by default; leave them off.
+find that credential's badged posts in every thread. A post made without the
+badge carries no credential, but whoever records the requests sees the network
+address and the browser it comes from, and a code request from the same ones
+carries the email address. Nor is what follows a promise about a database set to
+log statements with their parameters (`log_statement`,
+`log_min_duration_statement`, or an extension such as pgaudit): every badged
+post looks its row up by the SHA-256 of its credential's id, and every code
+request and confirmation writes the address's keyed hash, so such a log ties
+each of them to its row, with a time. PostgreSQL leaves all of these off by
+default; leave them off.
 
 **What they can see**
 
@@ -330,15 +333,16 @@ these off by default; leave them off.
   in flight, so it also shows an address that asked for a code whose row has not
   yet been deleted; and a credential's row is left by Forget in the browser and
   outlasts its expiry, until a verification anyone completes after that deletes
-  it. Nothing limits how many addresses they try: with the secret and the
-  database, any list they can draw up — a class roster, a staff directory, a
-  pattern of roll numbers — can be hashed and matched offline. This is inherent
-  to a uniqueness key and is the sharpest edge of the design. It answers "is
+  it, and stays in a backup taken before then for as long as the backup is kept.
+  Nothing limits how many addresses they try: with the secret and the database,
+  any list they can draw up — a class roster, a staff directory, a pattern of
+  roll numbers — can be hashed and matched offline. This is inherent to a
+  uniqueness key and is the sharpest edge of the design. It answers "is
   you@iitb.ac.in verified?" and "who on this list is verified?" — it does not
   answer "who is verified?" for an address nobody thought to list, nor "which
   posts are theirs?" except for a post tied to its record by the issuance times
   above, or by the label where that record is its institution's only stored
-  credential or the only one of them issued by the day of the post, and for the
+  credential or the only one of them valid on the day of the post, and for the
   same poster's other badged posts in that thread.
 
 **What they cannot do**
@@ -390,7 +394,7 @@ these off by default; leave them off.
   reader, a badge narrows you to your institution — that is the whole of what it
   discloses, and it is not nothing at a small one. To an operator, it narrows
   you to that institution's stored credentials, and, unless you have verified
-  again since, to those of them issued by the day you posted.**
+  again since, to those of them valid on the day you posted.**
 
 Rotating `EDUCHAN_VERIFY_SECRET` invalidates every credential and orphans every
 uniqueness key, so everyone re-verifies and their old rows match nothing under

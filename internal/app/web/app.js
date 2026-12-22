@@ -2993,24 +2993,24 @@ const VERIFY_INTRO = `
     you badge. It is not made from your address.
   </p>
   <p class="verify-note">
-    There are limits. Whoever runs this server can find out whether any address
-    they think of, or any on a whole list, has a badge or has asked for a code.
-    That works even after you forget the badge: its record is deleted only after
-    it expires, the next time anyone verifies an address.
+    There are limits. Whoever runs this server can take any address they think
+    of, or a whole list of them, and find out which have a badge or have asked
+    for a code. That works even after you forget the badge: its record is
+    deleted only after it expires, the next time anyone verifies an address, and
+    backups can hold a copy for a while after that.
   </p>
   <p class="verify-note">
-    If they check yours, they can also tie badged posts to you: one you badge
-    soon after verifying, by its timing, and any of them while yours is the only
-    badge from your institution the server keeps. Once it keeps others, that
-    stays true of any you badged before they were issued, and the rest can still
-    be narrowed down to the people whose badges it keeps, who may be few. A post
-    tied to you ties your other badged posts in its thread too, because they
-    share its ID.
+    If they check your address, they may also be able to tie your badged posts
+    to you. The fewer people from your institution had a badge when you posted,
+    the easier that is: if you were the only one, the post can only be yours. A
+    post you badge soon after verifying can be picked out by its timing. And
+    your badged posts in a thread share an ID, so whatever gives one of them
+    away gives them all away.
   </p>
   <p class="verify-note">
     All of this is about what the server keeps: someone who changes it, or
-    records what is sent to it, could tie your posts to your address, with or
-    without the badge.
+    records what is sent to it, could tie your posts, badged or not, to the
+    address you give here.
   </p>
   <p class="verify-note muted">
     The badge is off by default on every post, and is sent to the server only
@@ -3496,19 +3496,18 @@ const FAQ_SECTIONS = [
         to your email address, or to the posts you make without the badge &mdash; unless you
         give both the same name or tripcode, which would show they're yours. That's why the
         Name field empties when you tick the badge.</p>
-      <p>This has limits. The people who run this site can find out whether any address they
-        think of, or any on a whole list, has a badge or has asked for a code. That works even
-        after you forget the badge: its record is deleted only after it expires, the next time
-        anyone verifies an address.</p>
-      <p>If they check yours, they can also tie badged posts to you: one you make soon after
-        verifying, by its timing, and any of them while yours is the only badge from your
-        university or college the site keeps. Once it keeps others, that stays true of any you
-        badged before they were issued, and the rest can still be narrowed down to the people
-        whose badges it keeps, who may be few. A post tied to you ties your other badged posts
-        in its thread too, because they share its ID.</p>
+      <p>This has limits. The people who run this site can take any address they think of, or
+        a whole list of them, and find out which have a badge or have asked for a code. That
+        works even after you forget the badge: its record is deleted only after it expires, the
+        next time anyone verifies an address, and backups can hold a copy for a while after
+        that.</p>
+      <p>If they check your address, they may also be able to tie your badged posts to you. The
+        fewer people from your university or college had a badge when you posted, the easier
+        that is: if you were the only one, the post can only be yours. A post you badge soon
+        after verifying can be picked out by its timing. And your badged posts in a thread
+        share an ID, so whatever gives one of them away gives them all away.</p>
       <p>All of this is about what the site keeps: someone who changes the server, or records
-        what is sent to it, could tie your posts to your address, with or without the
-        badge.</p>
+        what is sent to it, could tie your posts, badged or not, to the address you gave.</p>
       <p>On a shared computer, use <strong>Forget this browser</strong> on the
         <a href="/verify#forget-browser">Verify</a> page before you leave. The badge stays in
         that browser for whoever uses it next, and so do the key your IDs are made from and

@@ -24,7 +24,7 @@ import (
 // address any record belongs to at all. That is a property of what is kept,
 // with the limits README.md sets out under "The privacy property, exactly":
 // timing, the label where the credential is its institution's only stored one
-// or the only one of them issued by the day of the post, a guessed address
+// or the only one of them valid on the day of the post, a guessed address
 // tested with the secret, and whoever changes the server or records the
 // requests it is sent.
 //
@@ -44,8 +44,8 @@ import (
 //     that row.
 //  3. Nothing stored with a post refers to a credential but its badge, copied
 //     onto the post as text: a label every stored row of its institution
-//     shares, so it names a row only where no other of them had been issued by
-//     the day of the post. The verification tables reference no post, and using
+//     shares, so it names a row only where no other of them was valid on the
+//     day of the post. The verification tables reference no post, and using
 //     a credential updates no row, so there is no timestamp to line up against.
 //     A badged post's poster ID is derived from the random id inside the
 //     credential as presented, never from what the database keeps of it, so it
