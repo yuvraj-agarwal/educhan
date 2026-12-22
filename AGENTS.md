@@ -5,8 +5,9 @@ repository contains the working prototype: a Go HTTP API plus an embedded web UI
 by PostgreSQL. Boards, anonymous posting (tripcodes, per-thread poster IDs), image
 attachments, a paginated index, a catalog view, a per-board archive, threads with quote
 links and post markup (spoilers, highlighted code, maths, cross-board links), per-client
-flood control, a self-hosted proof-of-work captcha, key-authenticated moderation and
-board management, and optional institutional verification badges are implemented. Janitor
+flood control, a self-hosted proof-of-work captcha, content rules that send back or hold
+posts (with a moderator queue for the held ones), key-authenticated moderation and board
+management, and optional institutional verification badges are implemented. Janitor
 accounts, bans, and reports are not.
 
 ## Stack & layout
@@ -15,13 +16,24 @@ accounts, bans, and reports are not.
   `golang.org/x/image` (WebP decoding and thumbnail scaling), `golang.org/x/crypto`
   (PBKDF2, for the captcha).
 - `cmd/server` — entrypoint (config, logger, graceful shutdown), plus the one-shot
-  `-sweep` mode that deletes expired archived threads, rewrites and vacuums the
-  verification tables, deletes spent captcha answers past their day, and exits.
+  `-sweep` mode that deletes archived threads past their board's archive period (one
+  with a held reply leaves public view instead, until the reply is decided), rewrites
+  and vacuums the verification tables, deletes spent captcha answers past their day, and
+  exits.
 - `internal/app`
   - `app.go` — wiring and routes; `config.go` — environment configuration.
   - `handlers.go` — HTTP handlers, validation, JSON responses.
   - `attachments.go` — upload parsing, media serving.
-  - `moderation.go` — moderation key check and the sticky/lock/delete handlers.
+  - `moderation.go` — moderation key check, the sticky/lock/delete handlers, and the
+    held-post queue and approval.
+  - `filter.go` — the content filter: normalisation, the rule tables and validators, and
+    `checkContent`, which every post goes through before it is stored;
+    `testdata/filter_corpus/` — the labelled made-up posts `TestFilterCorpus` runs
+    through it.
+  - `filtersearch.go` — how the filter runs its patterns: each split once into branches,
+    one walk of a trie finding every place a branch could start, and a copy of Go's
+    regexp machine run from those places alone; `filtersearch_test.go` holds every
+    search to what Go's regexp finds with the same pattern, and fuzzes it.
   - `boards.go` — board creation and settings updates, behind the same key.
   - `sweep.go` — the archive sweeper behind `educhan -sweep`.
   - `verify.go` — institutional verification: handlers, credential format, cookies;
@@ -239,11 +251,13 @@ psql -h localhost -p 5432 -U educhan -d educhan \
 ```
 
 Flood control is on by default (`EDUCHAN_THREAD_COOLDOWN=30`, `EDUCHAN_POST_COOLDOWN=5`,
-`EDUCHAN_UPLOAD_COOLDOWN=15` seconds), so scripted loops will see `429` with a
-`Retry-After` header. Set them to `0` when a test needs to post rapidly:
+`EDUCHAN_UPLOAD_COOLDOWN=15` seconds, and `EDUCHAN_REFUSAL_LIMIT=10` posts the content
+rules send back per minute), so scripted loops will see `429` with a `Retry-After`
+header. Set them to `0` when a test needs to post rapidly, or to probe the content rules
+with many refused posts:
 
 ```bash
-EDUCHAN_THREAD_COOLDOWN=0 EDUCHAN_POST_COOLDOWN=0 EDUCHAN_UPLOAD_COOLDOWN=0 make run
+EDUCHAN_THREAD_COOLDOWN=0 EDUCHAN_POST_COOLDOWN=0 EDUCHAN_UPLOAD_COOLDOWN=0 EDUCHAN_REFUSAL_LIMIT=0 make run
 ```
 
 The captcha is off unless `EDUCHAN_CAPTCHA_SECRET` is set, to at least 32 bytes, and
@@ -272,6 +286,7 @@ CI runs no browser, so the client's privacy and safety invariants are pinned by 
 that read `app.js` (`web_invariants_test.go`): the poster key and the credential only in
 `submit`, the age screen storing its outcome alone and sending nothing, the badge's 18+
 box never ticked in advance or kept, `/api/site` fetched only past the age screen,
+`support_seen` sent only on the one resubmission from the support panel and never kept,
 KaTeX's options, the highlighting cap, and the captcha's (its answer in memory only, its
 puzzle started only by something done in or to a form that needs it and never on render,
 each answer handed to one request, its request sent only from a form still on screen
@@ -629,7 +644,8 @@ properties and needs a browser check before the test changes.
   back). A spend the database applied but whose reply was lost answers the same, though
   the answer is spent (above). Flood control comes in two halves: the check
   (`notCoolingDown`, or `waitedOut` for a code request) refuses with a `429` and starts
-  nothing, then the answer is spent (`spendCaptcha`), and only then does `allow` (or
+  nothing, then the content rules read a post (`refuseContent`, whose refusals keep the
+  answer), then the answer is spent (`spendCaptcha`), and only then does `allow` (or
   `allowAction`) check again and start the cooldowns, before any upload is processed. So
   a request refused as used, which only a replay racing its original can be at that
   point, starts no cooldown (`TestALostSpendStartsNoCooldown`), and of a burst from one
@@ -655,6 +671,55 @@ properties and needs a browser check before the test changes.
   fields need adding there too. The spoiler box lives in the file preview and is
   restored only alongside the file it was ticked for, and the badge box only for the
   badge it was ticked for.
+- **The content rules' answers** (see Content rules and held posts below) are given in
+  the form, never as a page change, because on a long thread the poster is looking at
+  the bottom of the page and not at its top. They go in the form's own notice
+  (`data-form-notice`, above the buttons; `showFormNotice`). Every other refusal of a
+  post stays in the page's `#notice`, after **Post anyway** too. The draft stays as it
+  was for a block and for support, and a held post empties the form as a published one
+  does.
+  - **A block** is worded by `blockedMessage` (through `errorMessage`): the server's
+    sentence, which says what it found and in which field, then the server's `match`,
+    quoted. A refusal without the sentence gets this page's words for its rule.
+    `pointAtMatch` focuses the field, brings the notice and then the field into view,
+    clear of the sticky header (`revealClearOfHeader`,
+    `TestNarrowScrollMarginsMatchTheHeaderWrap`), and marks it `aria-invalid`, described
+    by the notice, until the poster edits it (`markInvalid`, `clearInvalid`). It selects
+    the copy of the match that `occurrence` names. The search lets runs of whitespace
+    differ, because the server quotes the post as it tidied it, and each search starts
+    one character on from the last place found, as `matchOccurrence` counts. The last
+    copy found stands in if there are fewer, and a match the server cut short is
+    selected to the end of its run of text.
+  - **Support** opens `showSupport`'s panel above the buttons: the server's sentence,
+    `HELPLINES_HTML`, and **Post anyway** and **Go back**. The form's own buttons are
+    hidden while it is open. Post anyway is an unnamed submit button of the form, so the
+    second request goes through the one submit handler and the one headers line:
+    `supportSeen` is read from `event.submitter` and adds `support_seen` to that request
+    only, as `true` in JSON or `"1"` in multipart. It is never stored, put in the draft
+    or left on the form, so the next post with the same words is asked again
+    (`TestSupportSeenIsSentOnlyFromSubmitAndNeverKept`). Go back closes the panel
+    (`closeSupport`) and puts the cursor in the message, clear of the header. The panel
+    hides the badge's box, so `drawBadgeOption` closes it when it draws over a ticked
+    one: Post anyway would otherwise send the post without the badge it was written to
+    carry. Nothing here traps the reader or blocks the post.
+  - **A held post** leaves the poster on the thread or board it was written on, since
+    the answer has no number and nothing could show the post yet. The notice says it is
+    waiting for a moderator (`heldNoticeHTML`) and never why, and links to the FAQ's
+    `faq-checks` and, on every held post alike, to `faq-help`.
+  - **A form drawn again, or off the screen.** `rulesAnswers` keeps each form's last
+    answer as a function that says it in the form it is given (`rulesAnswer`), so a
+    redraw that brings the form back says it again there (`render`, `restoreDraft`).
+    Every press deletes it, and so does closing the panel. A poster who has gone to
+    another page is told there, in the page's notice, that a post is held
+    (`HELD_ELSEWHERE`) or where to get help (`SUPPORT_ELSEWHERE`), the second not if the
+    browser has been forgotten since, because whoever sits at it then may be someone
+    else. A block waits for its form to come back
+    (`TestContentRulesAnswersReachTheFormOnScreen`).
+  - The outcome names, the two block rules, `created.held`, `occurrence` and both
+    `support_seen` encodings are held to the server by
+    `TestClientReadsTheContentRulesAnswersTheServerGives`. Copy here follows the rules
+    page: plain, kind, no claim that a check keeps anyone safe or that anyone is
+    watching, and no "this was a mistake" button until reports exist.
 - A spoilered attachment (`attachment.spoiler`) renders as a `<button>` tile with the
   caption and thumbnail in a `hidden` wrapper behind it; the server thumbnails it as
   usual, and hiding it is entirely the client's job. Keep the thumbnail inside the
@@ -679,18 +744,22 @@ properties and needs a browser check before the test changes.
   `MIN_AGE` this week, and next month the same answer passes.
   Every sentence that names the age is built from `MIN_AGE`.
 - The FAQ (`FAQ_SECTIONS`) makes claims about what the code does — poster IDs and the
-  poster key, tripcodes, what is logged, the badge, the age screen. So do the rules,
-  about what a moderator can do to a post (delete it or its thread, lock the thread) and
-  what is not built yet (reports). A change to any of those changes the pages in the
-  same commit, and neither page describes a feature before it exists. Both end with
-  `HELPLINES_HTML`, one static list for every reader: no lookup of where they are, and
-  external links carry `rel="noopener noreferrer"`. The rules and FAQ are readable before
-  the age screen, so they must not depend on anything fetched: what a server can switch
-  off — images, the badge — they qualify in words ("Not every educhan site …") rather
-  than by reading a flag. The footer is not one of those pages, so its sentence inviting
-  readers to verify (`data-verify-footer` in `index.html`) stays hidden until
-  `GET /api/verify` says the feature is on. The header's Verify link stays regardless:
-  `/verify` also holds Forget this browser.
+  poster key, tripcodes, what is logged, the badge, the age screen, the content checks
+  (`faq-checks`). So do the rules, about what the content checks send back, hold, and
+  answer with where to get help first, what a moderator can do to a post (approve a held
+  one, delete it or its thread, lock the thread) and what is not built yet (reports). A
+  change to any of those changes the pages in the same commit, and neither page
+  describes a feature before it exists. Both end with `HELPLINES_HTML`, one static list
+  for every reader: no lookup of where they are, and external links carry
+  `rel="noopener noreferrer"` and open in a new tab (`target="_blank"`, said to screen
+  readers), because the list is also the support panel's and leaving in the same tab
+  would lose the unsent draft. The rules and FAQ are readable before the age screen, so
+  they must not depend on anything fetched: what a server can switch off — images, the
+  badge — they qualify in words ("Not every educhan site …") rather than by reading a
+  flag. The footer is not one of those pages, so its sentence inviting readers to verify
+  (`data-verify-footer` in `index.html`) stays hidden until `GET /api/verify` says the
+  feature is on. The header's Verify link stays regardless: `/verify` also holds Forget
+  this browser.
 - The verification credential lives in `localStorage` under `educhan:credential` and is
   attached to exactly one request in the whole application: the badged post, in
   `submit`. `readBadge()` decodes its claims locally to decide what to show — the
@@ -1154,7 +1223,210 @@ written on, not just the code. Section numbers are design-recommendations.md's.
 - **Never market educhan as safe for teenagers.** No "safe space", no claim that a
   filter catches bullying or anything else, and no feature described to users before it
   is built. NGL, an anonymous app that did the first two, was banned by the FTC from
-  offering itself to under-18s (§3.4 item 10).
+  offering itself to under-18s (§3.4 item 10). The content filter (`filter.go`) is
+  described to readers as what it is — word and number patterns that miss plenty and
+  sometimes stop a fine post — and never as something that keeps anyone safe.
+
+### Content rules and held posts
+
+`checkContent` in `filter.go` reads every post before anything about it is stored and
+gives it one of four outcomes. It is published; or it is sent back for something to be
+taken out (**block**); or it is sent back once, with where to get help (**support**); or
+it is stored and shown to nobody until a moderator approves it (**hold**). The README's
+**Content rules** says what the rules mean to a poster, and the comment on each rule in
+`filter.go` says what it is for and what it must leave alone. This section is the map
+between the two, and what has to stay true.
+
+- **What is read.** The body, the subject and the shown part of the name
+  (`displayedName`: before the first `#`, so a tripcode's secret is never read or quoted
+  back). All three have already lost their bidirectional controls (`collapseControl`,
+  through `bidiControl`), which are never stored either: one of those would show a
+  reader the text in an order the filter never read (`TestBidiControlsAreNotStored`).
+  Markup is read as it will be shown (`markupReadings`, from `markupBlocks`): `[math]`
+  and `[eqn]` as one blank, `[code]` tags as line breaks around text that is read, and
+  `[spoiler]` tags as nothing, so a number or an app's name split by tags is read whole.
+- **Two views of the text**, each mapped byte by byte back to the source, so that a
+  match is quoted as it was written. The **plain** one folds compatibility forms, case,
+  every script's digits, dashes and a short list of lookalike letters, and drops marks
+  and invisible characters. The **loose** one also closes up spaced or dotted single
+  letters, reads leetspeak as letters and a letter written three or more times as two,
+  and reads `l` as `i`.
+- **How a rule is written.** Most are Go regexps in a table, read over both views
+  (`bothViews`, whose patterns go through `canon`, which makes the same `l` to `i`
+  change in them; `TestFilterPatternsSurviveCanon`) or over the plain one alone
+  (`plainOnly`, where an `@`, dots or slashes matter). Some are runs of words
+  (`checkedRuns`). What a pattern cannot tell is decided by a check in Go
+  (`matchCheck`), and phone and ID numbers by a scanner that reads the plain view once
+  (`firstNumber`). Where each kind is decided:
+  - Block, `contact`. Numbers: `firstNumber` (`classifyNumber`, `piecedNumber`,
+    `halvedNumber`) and `firstSpelledNumber`. Addresses: `emailRule`,
+    `providerEmailRule`, `spelledEmailRule`, `firstSpacedEmail`. Links: `linkRule` with
+    `contactLink`. Call IDs: `meetingIDRule`. Handles: `handleRules` with `handleCheck`,
+    and `appNameRule` with `appFrame`. Asks to talk elsewhere: `askRules` with
+    `askCheck`, `numbersAskRule`, and `offBoardRule` with `offBoardCheck`.
+  - Block, `id_number`: `aadhaar` (the shape and the check digit), `ssn`, either shape
+    straight after its label (`idLabelled`), and `niRule` with `validNIPrefix`.
+  - Support: `supportRules` and `supportRuns` with `supportCheck`, which asks for the
+    poster's own voice, and `asksForAMethod`.
+  - Hold, `threat`: `threatens`, which reads the fields as one text. It takes an act
+    (`threatIntentRules`, `threatFrameRules`, `threatComingRules`, `namedTargetRules`,
+    `threatSymbolRules`, `payRuns`, `explodeRuns`) within `threatWindow` of a place or a
+    time (`threatPlaceOrTimeRules`); `threatUnseenRules`, which carry their own time;
+    `threatWarningRules` beside a cue that it is a warning (`threatWarningCues`);
+    `schoolShootingRules` beside a time to come; or `menace`, a threat told by
+    implication.
+  - Hold, `self_harm`: `selfHarmRules` with `selfHarmCheck`, `selfHarmUrgeRules` and
+    `urgeRuns` with `urgeCheck`, `goads`, and `asksForAMethod` once the support screen
+    has been seen.
+  - Hold, `grooming`: a question that places the reader (`placesTheReader`: how old,
+    which school, where) beside a cue to talk privately or meet (`privateCueRules` with
+    `cueCheck`, `groomingCueRuns`), or beside contact details.
+- **Which outcome wins** (`TestFilterPrecedence`): a block, then support unless the
+  request says `support_seen`, then a hold (threat, self-harm, grooming), then
+  publishing. The one exception is contact details in a post that also places the
+  reader. It is held as grooming, because sending it back would say which half to take
+  out. A question about a method shows the support screen first and is held once the
+  poster goes on (`TestFilterAsksAboutAMethodBeforeHoldingIt`).
+- **Words a post passes on are someone else's.** Every family asks the same reading,
+  `reported`: a quotation, a quoted reply, "he said"
+  (`TestFilterReadsReportedSpeechAsSomeoneElses`). So a student who reports a threat, a
+  grooming attempt or being told to kill themselves is not held for it, while a poster
+  who puts their own threat in quotation marks is. The cost is that a threat put in
+  someone else's mouth is published. Contact details are blocked whoever they are said
+  to belong to.
+- **What it costs has to grow in step with the post**, because it runs in the server on
+  every one. `filtersearch.go` splits each pattern once into branches, finds every place
+  a branch could start in one walk of a trie, and runs a copy of Go's regexp machine
+  from those places alone. The plans are built once per process (about 4 seconds of one
+  core, with about 65 MiB kept), in the background from `Routes` (`prepareSearches`),
+  and a post that comes first waits for them; the README has the timings.
+  `TestFilterCostIsBounded` counts steps rather than time (`workPerByte`, `workPerChar`,
+  and ten times the steps at most for eight times the text), so it does not depend on
+  the machine. A new rule that trips it is rewritten, not given a bigger bound, and the
+  body that was slow goes in the test's table. A large regexp inside a check is made
+  with `newWindowSearch`. `TestFilterSearchesMatchTheirRegexps` and `FuzzFilterSearches`
+  hold every search to what Go's regexp finds, groups included, and
+  `TestFilterSearchesAreAllPlanned` holds that every one has a plan.
+  `TestFilterPlanIsBounded` holds the plans to 800,000 instructions, which they nearly
+  reach (`-v` prints how many they take), so a new pattern usually has to make room, by
+  starting at its rarest word and reading the rest in Go.
+- **Say its limits as they are**, in the code, the docs and the copy. It is easy to get
+  round: a number in words other than digit by digit, contact details inside `[math]`, a
+  username with no app named beside it, any language the tables are not written in. And
+  it stops fine posts: gaming talk and a question about a dose are held, ten digits
+  after "cell" are blocked whatever they count ("cell 2954820174"). That is why a block
+  quotes what it matched, and why a hold waits for a person. The tables are in English,
+  with some Nigerian Pidgin and some Hinglish; Devanagari and other languages are not
+  read. Student-ID formats are not built (the comment at the end of `filter.go` says
+  why). A new rule comes with true and false positives in `filter_test.go`, and the
+  false positives are the harder half.
+- **The corpus**, `testdata/filter_corpus/*.jsonl`, is 4,942 made-up posts of four kinds
+  (`academic`, `life`, `contact`, `risk`), each with the outcome it should get
+  (`expect`) and why (`why`). Label a post by what the filter should do, never by what
+  it does. One it gets wrong stays in, with `known_miss` and a `note`.
+  `TestFilterCorpus` fails on a wrong outcome, on a known miss that now comes out right,
+  on an unknown field and on a repeated id. The rules have been fitted to every post in
+  it, so the rates `-v` prints measure nothing else.
+- **Every detail in the corpus is invented, and can be seen to be**
+  (`TestFilterCorpusDetailsAreMadeUp`, which reads the tests, the README, this file and
+  the filter's comments too). An address, a username or a profile says "madeup" or is at
+  a domain RFC 2606 reserves. A North American number is in an area code never assigned
+  (N9X, such as 294), an Aadhaar number blocked by its label alone fails its check
+  digit, a roll or student number ends in zeroes, and a Steam friend code is past what
+  32 bits hold. No test can check the last rule: a number meant to be blocked is never
+  given with a name, a school or a handle.
+- **API contract** (`refuseContent`, `heldResponse`). `support_seen` is a JSON boolean,
+  or a multipart field read through `isTruthy`. A post is read the same with a badge as
+  without one (`TestBadgedPostsAreFilteredAlike`). The rules come after every check of
+  the request, the captcha answer and the cooldowns included, and before the answer is
+  spent and the cooldowns start (the whole order is under **Per-thread image cap** in
+  Attachments). So a client in a cooldown gets its `429` before its post is read, and a
+  post the rules send back starts no cooldown, keeps its captcha answer and stores no
+  file (`TestRefusedPostsCostNoCooldownAndStoreNoFile`,
+  `TestContentRulesAndTheCaptcha`). It is counted by `refusalBudget` instead, because
+  the rules are the most expensive thing a post does before it is stored: after
+  `EDUCHAN_REFUSAL_LIMIT` of them (10 by default) in a minute, on any board, that
+  client's posts are answered `429` unread until the minute is up
+  (`TestRefusalsAreBudgetedPerClient`, `TestTheRefusalBudgetKeepsTheAnswer`). A held
+  post spends its answer and starts its cooldowns as a published one does
+  (`TestHeldPostsTakeTheCooldown`). The answers:
+  - A block is `422` with `error`, `"outcome":"block"`, `rule` (`contact` or
+    `id_number`), `field` (`body`, `subject` or `name`), `match`, the words it found,
+    cut to 80 characters with an "…" (`quoteSource`), and `occurrence`, how many copies
+    of those words come before the one it means (`matchOccurrence`).
+  - Support is `422` with `error` and `"outcome":"support"`.
+  - A hold is `202` with `"held":true`, `board`, and `thread_no` for a reply. It never
+    says which rule, and gives no post number, because no number leads anywhere until
+    the post is approved.
+- **Nothing the filter read is logged**: not the text, the match or the rule
+  (`TestTheFilterLogsNothingItRead`). A post it stops leaves `requestLogger`'s ordinary
+  line and nothing more, and an approval leaves the moderation line every such action
+  does. The README says the same, so the two change together.
+- **Held posts** (`0009_held_posts.sql`). `posts.held_at` and `held_reason` are set and
+  cleared together (`posts_held_together`), and `threads.held_at` mirrors the opening
+  post's. **A held post is in no public view, and changes nothing a reader can see but
+  the number it leaves out** (`TestHeldPostsAppearInNoPublicView`, with a positive
+  control). Every public query filters it: the index's count, list, opening posts and
+  last replies, the catalog, the archive, `Thread`, `ThreadByID`, `PostThreadNo`,
+  `ReplyRefusal`, `CreateReply`, and both directions of `attachQuotes`. A new one has to
+  as well. A held reply leaves `reply_count`, `image_count`, `last_post_at` and
+  `bumped_at` alone, and the image cap counts published posts, so an approval can take a
+  thread past it. A held thread is `404` to everything but approval and deletion, pushes
+  nothing off its board, does not count against `thread_limit`, and is never archived
+  (`threads_held_not_archived`) or swept. `threads_board_public_order_idx`, on live
+  threads that are not held, replaces `threads_board_live_order_idx`. A rollback across
+  `0009` is
+  unsafe for the same reason as one across `0005`: older code ignores `held_at`, so every
+  held post and thread is public and takes replies. `deploy/README.md`'s rollback warning
+  does not say so yet; the README's **Held posts** does. The same goes for `0011`: older
+  code shows the expired threads again.
+- **The sweeper leaves a held reply to a moderator.** Deleting its archived thread would
+  decide it before anyone had read it, and keeping that thread public past the others
+  archived with it would tell a reader that a held post was there. So `SweepArchived`
+  skips such a thread, and `ExpireHeld` sets `threads.expired_at`
+  (`0011_expired_threads.sql`) on it at the sweep that would have deleted it. Every
+  public read filters that column too, an approval does not bring the thread back, and a
+  later sweep deletes it once its held replies are decided
+  (`TestHeldReplyKeepsItsThreadFromTheSweep`,
+  `TestARaisedArchivePeriodKeepsADecidedExpiredThread`).
+- **Held images.** A held post's file is stored like any other, so `serveMedia` asks
+  `MediaPublic` (one lookup on `0010`'s indexes) before it serves a file. That is true
+  only for a file an attachment row names, whose post is published and whose thread has
+  not expired. Any other file is `404` with `no-store`, except to a request with the
+  moderation key (`isModerator`), which gets it with `no-store` and never `immutable`
+  (`TestHeldImagesAreServedOnlyToModerators`, `TestFilesWhoseRowsAreGoneAreNotServed`).
+- **The queue**, behind `authorizeMod`. `GET /api/held` answers `{"posts","total"}`:
+  threats first and then oldest first, so that a backlog of other holds cannot bury one,
+  at most `heldQueueLimit` (500) of them, with `total` counting every one
+  (`TestHeldQueuePutsThreatsFirstAndCountsEverything`).
+  `POST /api/boards/{slug}/threads/{no}/posts/{post}/approve` publishes one.
+  `ApprovePost` takes the board's row before the thread's, as posting does
+  (`TestApprovalRacingTheArchivingThreadDoesNotDeadlock`), and recounts the thread
+  (`recountThread`). An approved reply does not bump its thread, since approval can come
+  hours late; an approved opening post puts its thread at the top and prunes the board
+  in the same transaction, as `CreateThread` does. A post that is not held is
+  `409 post is not held` (`errNotHeld`). Rejecting a held post is deleting it, by the
+  routes that delete any other.
+- **Not built**: reports, a place of their own in storage for held images, and any way
+  to tell a moderator that a threat is held. Somebody has to read the queue.
+
+```bash
+EDUCHAN_MOD_KEY=dev-mod-key EDUCHAN_POST_COOLDOWN=0 make run
+```
+
+```bash
+reply() { curl -s -X POST localhost:8080/api/boards/meta/threads/$TNO/posts \
+  -H 'Content-Type: application/json' -d "$1"; }
+reply '{"body":"add me on snap"}'            # 422 block
+reply '{"body":"kms"}'                       # 422 support
+reply '{"body":"kms","support_seen":true}'   # 201
+reply '{"body":"how old are you? dm me"}'    # 202 held
+curl -s localhost:8080/api/held -H 'X-Mod-Key: dev-mod-key'   # the queue; PNO is a post's "no"
+curl -s -X POST localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO/approve \
+  -H 'X-Mod-Key: dev-mod-key'                # publish it
+curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO \
+  -H 'X-Mod-Key: dev-mod-key'                # or reject it
+```
 
 ### Attachments
 
@@ -1181,9 +1453,10 @@ written on, not just the code. Section numbers are design-recommendations.md's.
   (`TestUploadsSwitchedOffRefusesALargeFileUnread`, which also counts the bytes read).
 - Files are keyed `originals/{board}/{YYYY}/{MM}/{random}.{ext}` and
   `thumbs/{board}/{YYYY}/{MM}/…`, served from `/media/original/…` and `/media/thumb/…`
-  with immutable caching. The `local` backend puts them under `$EDUCHAN_UPLOAD_DIR`; the
-  `gcs` backend puts them in `$EDUCHAN_GCS_BUCKET` under an optional
-  `$EDUCHAN_GCS_PREFIX`. The key layout is identical either way.
+  with immutable caching, but for a held post's file, which only a moderator is served
+  and nobody may cache (see Content rules and held posts). The `local` backend puts them
+  under `$EDUCHAN_UPLOAD_DIR`; the `gcs` backend puts them in `$EDUCHAN_GCS_BUCKET`
+  under an optional `$EDUCHAN_GCS_PREFIX`. The key layout is identical either way.
 - Spoilers are a flag on the attachment row (`attachments.spoiler`), accepted as
   `spoiler` in JSON and in multipart (through `isTruthy`), and returned on every
   attachment as `spoiler`, `false` included. The server still makes and serves a normal
@@ -1192,28 +1465,30 @@ written on, not just the code. Section numbers are design-recommendations.md's.
 - **Per-thread image cap.** `boards.image_limit` caps the posts with an image in one
   thread, the opening post included; thread creation is not capped (there is no
   conversation yet to cap). `CreateReply` enforces it for a reply bringing an image by
-  counting the thread's posts with attachments inside the transaction that took the
-  board row for its post number (`nextPostNo`). Every reply to the board waits on that
-  row, so concurrent replies cannot both take the last slot
+  counting the thread's published posts with attachments inside the transaction that
+  took the board row for its post number (`nextPostNo`). Every reply to the board waits
+  on that row, so concurrent replies cannot both take the last slot
   (`TestImageLimitHoldsUnderConcurrentReplies`); the thread row lock it also takes keeps
   out a moderator's lock, delete or recount, which do not touch the board row. It
-  refuses with `errImageLimit` (`403 image limit reached`). `threads.image_count` is
-  the denormalised copy the listings read for `images`/`at_image_limit`: set on thread
-  creation, set from that count on every image reply, and recounted when a post is
-  deleted. Nothing enforces the cap against the counter. The order in `createPost` is:
-  parse the body, resolve the badge, then `ReplyRefusal` — a lock-free read that
-  makes `CreateReply`'s checks in its order (missing, archived, locked, and for an
-  image the cap, counted from the posts like the real check) — then the captcha check
-  (`checkCaptcha`), then flood control's check (`notCoolingDown`), then the captcha
-  spend (`spendCaptcha`), then flood control again as the cooldowns start (`allow`),
-  then the upload is stored, then `CreateReply`. So the common refusal costs no
-  cooldown and stores nothing, and the client's "send the text on its own" goes
-  through at once (`TestRefusedRepliesCostNoCooldown`). The pre-check decides
-  nothing: replies racing for the last slot both pass it, and the check inside
-  `CreateReply`'s transaction is the one that holds (`TestCreateReplyRefusesOnItsOwn`
-  calls it with no handler in front). A reply refused there has already been charged
-  its cooldowns and stored its upload, which `discardUpload` removes. Never move the
-  enforcement into the pre-check or drop it from the transaction.
+  refuses with `errImageLimit` (`403 image limit reached`). `threads.image_count` is the
+  denormalised copy the listings read for `images`/`at_image_limit`: set on thread
+  creation, set from that count on every published image reply (a held one changes
+  nothing), and recounted from the published posts when a post is deleted or a held one
+  approved (`recountThread`). Nothing enforces the cap against the counter. The order in
+  `createPost` is: parse the body, resolve the badge, then `ReplyRefusal` — a lock-free
+  read that makes `CreateReply`'s checks in its order (missing, archived, locked, and
+  for an image the cap, counted from the posts like the real check) — then the captcha
+  check (`checkCaptcha`), then flood control's check (`notCoolingDown`), then the
+  content rules (`refuseContent`), then the captcha spend (`spendCaptcha`), then flood
+  control again as the cooldowns start (`allow`), then the upload is stored, then
+  `CreateReply`. So the common refusal costs no cooldown and stores nothing, and the
+  client's "send the text on its own" goes through at once
+  (`TestRefusedRepliesCostNoCooldown`). The pre-check decides nothing: replies racing
+  for the last slot both pass it, and the check inside `CreateReply`'s transaction is
+  the one that holds (`TestCreateReplyRefusesOnItsOwn` calls it with no handler in
+  front). A reply refused there has already been charged its cooldowns and stored its
+  upload, which `discardUpload` removes. Never move the enforcement into the pre-check
+  or drop it from the transaction.
 - Thumbnails are capped at 250px on the longest side, preserve aspect ratio, and are never
   upscaled. JPEG sources keep JPEG thumbnails; PNG, GIF, and WebP get PNG thumbnails so
   transparency survives.
@@ -1246,7 +1521,9 @@ written on, not just the code. Section numbers are design-recommendations.md's.
   logs an error naming the versions it does not know, and `App.schemaAhead` makes the
   sweeper refuse to run. A rollback across `0005` is unsafe whatever the code says —
   phase-0 code shows archived threads as live and its prune deletes them, leaving
-  their files behind (`deploy/README.md`). Under the same lock, after the migrations,
+  their files behind (`deploy/README.md`). So is one across `0009` or `0011`: older code
+  knows neither `held_at` nor `expired_at`, so it shows held posts and threads to
+  everyone, and expired threads again. Under the same lock, after the migrations,
   `renameReservedBoards` moves any board whose slug has since been reserved to
   `<slug>-board` (`TestBoardsUnderNewlyReservedSlugsAreRenamed`), so reserving a new
   word needs no migration of its own. The lock is the session's, so a connection that
@@ -1260,14 +1537,15 @@ written on, not just the code. Section numbers are design-recommendations.md's.
   (`pruneThreads`). Every live view — the index count and list, the catalog, and the
   prune subquery itself — filters `archived_at IS NULL`, which is what keeps archived
   threads from counting against the limit or being archived a second time
-  (`TestArchivedThreadsDoNotCountAgainstTheLimit`); the partial index
-  `threads_board_live_order_idx` covers exactly that set. `Thread()` still serves an
-  archived thread, with `archived_at` set, and `CreateReply` refuses it with
-  `errThreadArchived` (`403 thread is archived`), checked before the lock flag so the
-  poster is told the reason that will not change. `/api/boards/{slug}/archive` lists at
-  most `archiveLimit` (3000) of them, newest archived first, with only the start of each
-  opening post read from the database. A new query over threads has to decide which set
-  it means.
+  (`TestArchivedThreadsDoNotCountAgainstTheLimit`). Every one of them also filters
+  `held_at IS NULL` (see Content rules and held posts), and the partial index
+  `threads_board_public_order_idx` covers exactly that set, the live threads that are
+  not held. `Thread()` still serves an archived thread, with `archived_at` set, and
+  `CreateReply` refuses it with `errThreadArchived` (`403 thread is archived`), checked
+  before the lock flag so the poster is told the reason that will not change.
+  `/api/boards/{slug}/archive` lists at most `archiveLimit` (3000) of them, newest
+  archived first, with only the start of each opening post read from the database. A new
+  query over threads has to decide which set it means.
 - **The sweeper** (`educhan -sweep`, `sweep.go`) deletes archived threads once their
   board's `archive_days` have passed. It is a one-shot mode rather than a timer because
   Cloud Run only gives a service CPU during requests; in production it is a Cloud Run
@@ -1403,9 +1681,11 @@ written on, not just the code. Section numbers are design-recommendations.md's.
   captcha secret on purpose, so `New` warns about none of them: those warnings are
   `WarnServingSettings`, which only `serve` in `cmd/server` calls
   (`TestSweepModeLogsNoServerWarnings`, `TestServingWarningsAreTheServersAlone`). A new
-  warning about a server-only setting goes there, not in `New`. **Legal holds (build
-  plan 2.10) are not built**; when they are, `SweepArchived` must skip held threads, and
-  its comment says so.
+  warning about a server-only setting goes there, not in `New`. `SweepArchived` skips an
+  archived thread that has a held post in it, however long ago it was archived, so a
+  held threat cannot vanish before a moderator reads it. **Legal holds (build plan 2.10)
+  are not built**; when they are, `SweepArchived` must skip held threads the same way,
+  and its comment says so.
 - **Poster IDs** are `posterID(salt, source, thread id)`, and `posterSourceFor` in
   `identity.go` picks the source: on a badged post the credential's random id, otherwise
   the browser's poster key, otherwise the client address. The poster key is 16 random
@@ -1464,65 +1744,69 @@ written on, not just the code. Section numbers are design-recommendations.md's.
 - Config via env vars, listed in `.env.example` and the README table: `DATABASE_URL`,
   `EDUCHAN_ADDR`, `EDUCHAN_POSTER_ID_SALT`, `EDUCHAN_TRUST_PROXY`,
   `EDUCHAN_THREAD_COOLDOWN`, `EDUCHAN_POST_COOLDOWN`, `EDUCHAN_UPLOAD_COOLDOWN`,
-  `EDUCHAN_LOG_FORMAT`, `EDUCHAN_MEDIA_BACKEND`, `EDUCHAN_UPLOAD_DIR`,
-  `EDUCHAN_GCS_BUCKET`, `EDUCHAN_GCS_PREFIX`, `EDUCHAN_MAX_UPLOAD_BYTES`,
-  `EDUCHAN_MOD_KEY`, `EDUCHAN_VERIFY_SECRET`, `EDUCHAN_VERIFY_CODE_TTL`,
-  `EDUCHAN_VERIFY_CREDENTIAL_TTL`, `EDUCHAN_VERIFY_COOLDOWN`, `EDUCHAN_VERIFY_DOMAINS`,
-  `EDUCHAN_UPLOADS_ENABLED`, `EDUCHAN_MAIL_DEV`, `EDUCHAN_DB_MAX_CONNS`,
-  `EDUCHAN_CAPTCHA_SECRET`, `EDUCHAN_CAPTCHA_WORK`.
+  `EDUCHAN_REFUSAL_LIMIT`, `EDUCHAN_LOG_FORMAT`, `EDUCHAN_MEDIA_BACKEND`,
+  `EDUCHAN_UPLOAD_DIR`, `EDUCHAN_GCS_BUCKET`, `EDUCHAN_GCS_PREFIX`,
+  `EDUCHAN_MAX_UPLOAD_BYTES`, `EDUCHAN_MOD_KEY`, `EDUCHAN_VERIFY_SECRET`,
+  `EDUCHAN_VERIFY_CODE_TTL`, `EDUCHAN_VERIFY_CREDENTIAL_TTL`, `EDUCHAN_VERIFY_COOLDOWN`,
+  `EDUCHAN_VERIFY_DOMAINS`, `EDUCHAN_UPLOADS_ENABLED`, `EDUCHAN_MAIL_DEV`,
+  `EDUCHAN_DB_MAX_CONNS`, `EDUCHAN_CAPTCHA_SECRET`, `EDUCHAN_CAPTCHA_WORK`.
   `listenAddr` in `config.go` also reads `PORT` — the bare port number Cloud Run injects —
   when `EDUCHAN_ADDR` is unset, so a container listens where the platform expects. An
   explicit `EDUCHAN_ADDR` still wins, which is why the deploy config leaves it unset.
 - Flood control lives in `ratelimit.go` and is applied in `handlers.go` in two halves:
   `notCoolingDown` checks the cooldowns `postCooldowns` lists and starts nothing, and
-  `allow` checks them again and starts them all once the captcha answer is spent, so a
-  post refused as used starts none. Thread and reply cooldowns are keyed per board and
-  client, the upload cooldown per client across the whole server. A submission clears
-  every cooldown that applies to it or none is started, so a post refused by one limit
-  is not charged for the other; `allowAll` is what enforces that. It checks every
-  cooldown and starts them all while holding one lock that every admission takes
-  (`admission`), so of simultaneous requests for one key at most one is admitted, and a
-  request is refused only by a cooldown an admitted action started. It can be none, when
-  an admitted request took first another cooldown that each of them needs: two image
-  threads to one board are both refused by the upload cooldown an image reply elsewhere
-  started (`TestAllowAllRefusesOnlyForACooldownAnAdmittedRequestHolds`,
+  `allow` checks them again and starts them all once the content rules have let the post
+  through and its captcha answer is spent, so a post those rules send back, or one
+  refused because its answer was used, starts none. Thread and reply cooldowns are keyed
+  per board and client, the upload cooldown per client across the whole server. A
+  submission clears every cooldown that applies to it or none is started, so a post
+  refused by one limit is not charged for the other; `allowAll` is what enforces that.
+  It checks every cooldown and starts them all while holding one lock that every
+  admission takes (`admission`), so of simultaneous requests for one key at most one is
+  admitted, and a request is refused only by a cooldown an admitted action started. It
+  can be none, when an admitted request took first another cooldown that each of them
+  needs: two image threads to one board are both refused by the upload cooldown an image
+  reply elsewhere started (`TestAllowAllRefusesOnlyForACooldownAnAdmittedRequestHolds`,
   `TestAllowAllAdmitsOneOfARace`). Nothing is refunded once an action is admitted, so
   every refusal knowable up front comes before `allow`, such as a malformed poster key,
   the body, a badge the poster cannot have, uploads switched off, a file its header
   shows to be unusable (`media.Inspect` in `parseSubmission`, which reads the format and
-  the size without decoding), a reply the thread would refuse (`ReplyRefusal`), and a
-  captcha answer that is missing, wrong, expired or already spent (`checkCaptcha`).
+  the size without decoding), a reply the thread would refuse (`ReplyRefusal`), a
+  captcha answer that is missing, wrong, expired or already spent (`checkCaptcha`), and
+  a post the content rules send back (`refuseContent`), which is counted by
+  `refusalBudget` instead (see **API contract** under Content rules and held posts).
   Decoding the pixels is not up front, because it is the cost the upload cooldown
   limits, so an image whose pixels fail to decode is refused by `storeUpload` after
   `allow` (`TestImagesRefusedByTheirHeaderStartNoCooldown` pins both sides). Nor is a
   change to the thread after `ReplyRefusal` read it, archived, locked or deleted
   meanwhile, or its last image slot taken by a racing reply, which `CreateReply` refuses
-  after `allow` too. State is per process and in memory, the captcha's challenge count
-  (`captchaMeter`) included — a shared backend means replacing `cooldownLimiter`, which
-  nothing else depends on, and the meter.
+  after `allow` too. State is per process and in memory, the refusal budget and the
+  captcha's challenge count (`captchaMeter`) included — a shared backend means replacing
+  `cooldownLimiter` and `refusalBudget`, which nothing else depends on, and the meter.
   The client is whatever `clientIP` returns, and that is what "client address" means
   everywhere in the code and the docs: an IPv4 address as it is, or an IPv6 address cut by
   `addressKey` in `middleware.go` to the first address of its /64 (`2001:db8:1:2::`),
   which is all an in-memory key holds for an IPv6 client. Every limit that takes
-  `clientIP` is keyed on it (today the posting and upload cooldowns, the captcha's
-  challenge meter and the per-client half of the code-request cooldown, whose other half
-  is keyed on the email's hash), and so is the poster ID of a post with no poster key. A
-  subscriber is normally handed at least a /64 and can use any address in it, so keyed
-  on the whole address one client could take a fresh key with every request. Everyone in
-  one /64 shares those keys, as everyone behind one IPv4 NAT address does
-  (`TestClientIP`, and through the handlers `ipv6_grouping_test.go` and, for the
-  challenge meter, `TestCaptchaChallengesPerAddress`). The forwarded entry and the peer
-  both go through `addressKey`; a path into `clientIP` that skipped it would give an
-  IPv6 client a fresh key per request again. A holder of a shorter prefix, a /56 or a
-  /48, still has many /64s, and so many keys: a known limit, stated in the README, that
-  the code does not close.
+  `clientIP` is keyed on it (today the posting and upload cooldowns, the refusal budget,
+  the captcha's challenge meter and the per-client half of the code-request cooldown,
+  whose other half is keyed on the email's hash), and so is the poster ID of a post with
+  no poster key. A subscriber is normally handed at least a /64 and can use any address
+  in it, so keyed on the whole address one client could take a fresh key with every
+  request. Everyone in one /64 shares those keys, as everyone behind one IPv4 NAT
+  address does (`TestClientIP`, and through the handlers `ipv6_grouping_test.go` and,
+  for the challenge meter, `TestCaptchaChallengesPerAddress`). The forwarded entry and
+  the peer both go through `addressKey`; a path into `clientIP` that skipped it would
+  give an IPv6 client a fresh key per request again. A holder of a shorter prefix, a /56
+  or a /48, still has many /64s, and so many keys: a known limit, stated in the README,
+  that the code does not close.
   The keys carry client addresses, so the limiters are also a privacy surface: `New`
-  builds a `cooldownSweep` over all four limiters and the captcha's challenge meter
-  (`captchaMeter`, anything with `sweepExpired` is `expiring`) and starts its timer,
-  which drops every expired entry each `cooldownSweepInterval` (one minute), and `Close`
-  stops it. The meter counts in one-minute windows and forgets an address's count when
-  its window ends, so it is a one-minute cooldown for this bound
-  (`TestCaptchaMeterForgetsAddresses`).
+  builds a `cooldownSweep` over all four limiters, the refusal budget and the captcha's
+  challenge meter (`captchaMeter`; anything with `sweepExpired` is `expiring`) and
+  starts its timer, which drops every expired entry each `cooldownSweepInterval` (one
+  minute), and `Close` stops it. The meter counts in one-minute windows of the clock and
+  the budget in a minute that starts at an address's first refusal; each forgets the
+  address's count when that minute ends, so each is a one-minute cooldown for this bound
+  (`TestCaptchaMeterForgetsAddresses`, `TestRefusalBudget`).
   **While the process has CPU, an address is held in memory no longer than the longest
   cooldown that applies to it plus one minute**, counted from its last action that
   started one, busy server or quiet. A host that gives CPU only during requests, which is
@@ -1550,16 +1834,18 @@ written on, not just the code. Section numbers are design-recommendations.md's.
   configured depth or a non-IP entry falls back to the peer address. Setting it higher than
   the real chain hands clients control of their own rate-limit bucket, their captcha
   challenge count, and their poster ID when they send no poster key.
-- Moderation is one shared key rather than accounts: `authorizeMod` in `moderation.go` is
-  the single gate, so replacing it with real janitor roles later touches only that file.
-  Deleting a post or thread removes the attachment blobs after the transaction commits; a
-  failure there is logged and leaves an orphaned file rather than a broken post.
-  `removeBlobs` ignores the caller's cancellation, because the rows are already gone and
-  nothing would come back for the files later. Sticky and lock apply to live threads
-  only: `SetThreadFlag` refuses an archived one with `errThreadArchived` (`403 thread is
-  archived`), because nothing brings a thread back from the archive and a sticky that
-  answered success would not keep it out of the sweep
-  (`TestArchivedThreadsCannotBeStickiedOrLocked`).
+- Moderation is one shared key rather than accounts: `authorizeMod` in `moderation.go`
+  is the single gate, so replacing it with real janitor roles later touches only that
+  file. Deleting a post or thread removes the attachment blobs after the transaction
+  commits; a failure there is logged and leaves an orphaned file rather than a broken
+  post, and `serveMedia` answers that file `404` to all but a moderator, because no row
+  names it. `removeBlobs` ignores the caller's cancellation, because the rows are
+  already gone and nothing would come back for the files later. Approving a held post
+  goes through the same gate (`handleApprovePost`), and logs where it was, never what.
+  Sticky and lock apply to live threads only: `SetThreadFlag` refuses an archived one
+  with `errThreadArchived` (`403 thread is archived`), because nothing brings a thread
+  back from the archive and a sticky that answered success would not keep it out of the
+  sweep (`TestArchivedThreadsCannotBeStickiedOrLocked`).
 - **Routes.** The UI reads any first path segment it does not recognise as a board's
   slug, so `reservedBoardSlugs` in `boards.go` holds every first segment that means
   something else — the server's own routes, `lib` (the vendored libraries), the UI's
@@ -1969,39 +2255,41 @@ written on, not just the code. Section numbers are design-recommendations.md's.
   `internal/app/verify_api_test.go`, `internal/app/verify_transport_test.go`,
   `internal/app/migrate_test.go`, `internal/app/markup_api_test.go`,
   `internal/app/logging_test.go`, `internal/app/media_backend_test.go`,
-  `internal/app/captcha_api_test.go`, and `TestClientKnowsTheServersImageRefusals`,
+  `internal/app/captcha_api_test.go`, `internal/app/filter_api_test.go`, and
+  `TestClientKnowsTheServersImageRefusals`,
+  `TestClientReadsTheContentRulesAnswersTheServerGives`,
   `TestClientKnowsWhenNoCodeIsPending` and `TestAnExpiredCodeIsSaidToHaveExpired` in
   `internal/app/web_invariants_test.go`) run the whole app against an isolated schema in
   `TEST_DATABASE_URL` (falling back to `DATABASE_URL`), so they are safe to run against
-  the development database. `testServer` builds its `Config` directly, which leaves every
-  cooldown at zero unless a test asks for one, and gives the client a cookie jar so the
-  two-step verification exchange behaves as it does in a browser. `verifyServer` adds a
-  secret and a capturing `mailer.Sender`, which is how a test reads the code back; the
-  credential it returns is then presented explicitly with `postWithCredential`, because
-  nothing attaches it on a caller's behalf. Poster ID tests post through `browser`
-  (`poster_id_test.go`), which sends what the client sends: the credential alone on a
-  post that asks for a badge, and the poster key on any other. A post carrying both is
-  never sent by the client, and the tests that cover it set the headers explicitly.
-  Tests post to boards they create with `addBoard` (`api_test.go`), never to seeded
-  ones, so they do not depend on which boards the migrations seed; `TestBoardsAreSeeded`
-  is the one test that names the seeded set.
-  A migration's effect on existing data is tested by stopping a schema at an earlier
-  version with `databaseAt` (`migrate_test.go`), writing rows into it with plain SQL, and
-  starting a server on it with `serverOn`, which applies the rest. Sweep tests call
-  `app.sweep` with a small batch to cover the loop, and backdate `archived_at` with
-  `archiveThread` rather than waiting. `cmd/server/main_test.go` runs the `-sweep` mode as
-  a whole process against its own schema in the same database.
-  The two packages' tests share that database, and `go test ./...` runs the packages at
-  once, so each can hold off the other's vacuums: a statement in the database still
-  running from before a sweep's rewrite committed, a transaction there reading from one
-  snapshot taken by then, or a transaction anywhere on the instance that had written
-  something by then keeps the sweep's vacuum trying again. `cmd/server`'s tests give
-  each sweep 65 seconds and a minute of slack for that (`sweepsOwnTime`). The other way
-  round, the app package's tests whose vacuum has a few seconds of patience or less, or
-  whose deadline after the vacuum is a few seconds, take the advisory lock
-  `horizonLockID` exclusive (`keepOtherHoldersAway`), and `cmd/server`'s tests that keep
-  a transaction open in the database for more than a second, as those that stop a sweep
-  whose database has stopped answering it do, take it shared for as long as they do
-  (`holdingTheHorizon`). Both ask again and again (`pg_try_advisory_lock`, or its shared
-  form) rather than wait for the lock in a statement, which would hold a snapshot
-  itself; both packages' tests define the key, which must stay the same in each.
+  the development database. `testServer` builds its `Config` directly, which leaves
+  every cooldown at zero unless a test asks for one, and gives the client a cookie jar
+  so the two-step verification exchange behaves as it does in a browser. `verifyServer`
+  adds a secret and a capturing `mailer.Sender`, which is how a test reads the code
+  back; the credential it returns is then presented explicitly with
+  `postWithCredential`, because nothing attaches it on a caller's behalf. Poster ID
+  tests post through `browser` (`poster_id_test.go`), which sends what the client sends:
+  the credential alone on a post that asks for a badge, and the poster key on any other.
+  A post carrying both is never sent by the client, and the tests that cover it set the
+  headers explicitly. Tests post to boards they create with `addBoard` (`api_test.go`),
+  never to seeded ones, so they do not depend on which boards the migrations seed;
+  `TestBoardsAreSeeded` is the one test that names the seeded set. A migration's effect
+  on existing data is tested by stopping a schema at an earlier version with
+  `databaseAt` (`migrate_test.go`), writing rows into it with plain SQL, and starting a
+  server on it with `serverOn`, which applies the rest. Sweep tests call `app.sweep`
+  with a small batch to cover the loop, and backdate `archived_at` with `archiveThread`
+  rather than waiting. `cmd/server/main_test.go` runs the `-sweep` mode as a whole
+  process against its own schema in the same database. The two packages' tests share
+  that database, and `go test ./...` runs the packages at once, so each can hold off the
+  other's vacuums: a statement in the database still running from before a sweep's
+  rewrite committed, a transaction there reading from one snapshot taken by then, or a
+  transaction anywhere on the instance that had written something by then keeps the
+  sweep's vacuum trying again. `cmd/server`'s tests give each sweep 65 seconds and a
+  minute of slack for that (`sweepsOwnTime`). The other way round, the app package's
+  tests whose vacuum has a few seconds of patience or less, or whose deadline after the
+  vacuum is a few seconds, take the advisory lock `horizonLockID` exclusive
+  (`keepOtherHoldersAway`), and `cmd/server`'s tests that keep a transaction open in the
+  database for more than a second, as those that stop a sweep whose database has stopped
+  answering it do, take it shared for as long as they do (`holdingTheHorizon`). Both ask
+  again and again (`pg_try_advisory_lock`, or its shared form) rather than wait for the
+  lock in a statement, which would hold a snapshot itself; both packages' tests define
+  the key, which must stay the same in each.

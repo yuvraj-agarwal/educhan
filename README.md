@@ -22,7 +22,9 @@ The prototype in this repository implements the imageboard end to end: boards,
 anonymous posting with tripcodes and per-thread poster IDs, one image per post
 (switched off by default), a paginated board index, a catalog view, threads with
 quote links, optional institutional verification, a self-hosted proof-of-work
-captcha, and key-authenticated moderation. Janitor accounts, bans, and reports
+captcha, content rules that send back posts with contact details or ID numbers
+and hold possible threats, self-harm encouragement and grooming cues for a
+moderator, and key-authenticated moderation. Janitor accounts, bans, and reports
 are not built yet.
 
 ## Verified Anonymity
@@ -280,10 +282,12 @@ these off by default; leave them off.
   rewrite](#transaction-ids-and-the-nightly-rewrite) spells out. But requesting
   a code and confirming one are writes, and each takes a transaction id from the
   counter posts take theirs from. Posts keep theirs beside their `created_at`,
-  and nothing rewrites them, so the ids a request and a confirmation took stay
-  missing from the posts' sequence, between the two posts written around each.
-  One plain query on `posts`, which needs no superuser and no secret, finds
-  those gaps, in the live database and in every backup
+  and the one write that rewrites a post's row is a moderator's approval of a
+  held post, which gives that post the approval's id and leaves the one it was
+  written with as one more gap. So the ids a request and a confirmation took
+  stay missing from the posts' sequence, between the two posts written around
+  each. One plain query on `posts`, which needs no superuser and no secret,
+  finds those gaps, in the live database and in every backup
   (`TestIssuanceLeavesGapsAmongThePostsTransactionIDs`). Before the sweep, and
   in a backup, the credential's own transaction id places the issuance the same
   way, and the write-ahead log the server keeps for crash recovery dates it
@@ -404,11 +408,13 @@ verification replaced.
 
 The same ids date a verification from the posts' side, and that no rewrite of
 the verification tables can undo. A code request and a confirmation are writes,
-so each takes the next id, and the posts written either side keep theirs: the
-ids the verification used are missing from the posts' sequence for as long as
-those posts exist. What the sweep below takes away is the credential row's own
-id, the direct link from a row to a time; what the posts' gaps still say is the
-second point under "What that protects, exactly".
+so each takes the next id, and the posts written either side keep theirs, but
+for a held post a moderator approves later: the approval rewrites its row, which
+then carries the approval's id, and the id it was written with becomes one more
+gap. Either way the ids the verification used are missing from the posts'
+sequence for as long as those posts exist. What the sweep below takes away is
+the credential row's own id, the direct link from a row to a time; what the
+posts' gaps still say is the second point under "What that protects, exactly".
 
 PostgreSQL keeps statistics about each table too, and two kinds would say more
 than the rows. `ANALYZE`, which autovacuum runs by itself after enough writes,
@@ -674,12 +680,14 @@ What that protects, exactly:
   [captcha](#captcha) answer's, just before every post without a badge and every
   code request while the captcha is on, a moderator's, a refused reply's, the
   sweep's, autovacuum's on other tables, another database's on the same
-  instance — so a gap alone proves nothing; but a request's gap, a
-  confirmation's within the code's lifetime (fifteen minutes by default), then a
-  badged post, is the shape of an issuance, and on a quiet instance the gaps are
-  exact. What the rewrite takes away is the direct link from a credential row to
-  a time, not the time. Transaction ids belong to the whole PostgreSQL instance,
-  so only verification tables on an instance of their own would close this.
+  instance, and a held post's own once a moderator approves it, since the
+  approval rewrites the post's row under its own id — so a gap alone proves
+  nothing; but a request's gap, a confirmation's within the code's lifetime
+  (fifteen minutes by default), then a badged post, is the shape of an issuance,
+  and on a quiet instance the gaps are exact. What the rewrite takes away is the
+  direct link from a credential row to a time, not the time. Transaction ids
+  belong to the whole PostgreSQL instance, so only verification tables on an
+  instance of their own would close this.
 - **A credential issued since the last sweep** carries its own transaction id
   and can be placed between two timed posts until the next sweep rewrites it.
   Until then, too, the pending row its confirmation deleted can still be in the
@@ -880,6 +888,175 @@ tripcode can only be produced through this server. The salt is also what keeps
 tripcodes stable: rotate `EDUCHAN_POSTER_ID_SALT` and every one of them changes,
 along with every poster ID.
 
+## Content rules
+
+Every post is read by a filter that runs inside the server
+(`internal/app/filter.go`) before anything about it is stored: its body, its
+subject, and the part of its name that is shown. The tripcode secret after `#`
+is never read. Direction controls (the Unicode characters that make text show in
+a different order from the one it is stored in) are taken out of every field
+first, and are never stored, so a reader sees the text in the order the filter
+read it. Markup is read the way the page shows it: `[math]` and `[eqn]` blocks
+are skipped, because TeX has a use for every character; `[code]` is read as its
+own lines; and `[spoiler]` tags are read as nothing, so a number or a username
+split across them reads whole, as it does once the spoiler is opened. The text
+is first normalised (full-width digits and styled letters read as plain ones,
+lower case, accents, keycaps and zero-width characters dropped, every script's
+digits read as 0–9, spaced or dotted-out letters closed up, and leetspeak beside
+letters read as letters) and then checked against tables of patterns with a few
+small validators. Each rule has one outcome:
+
+| Outcome | Rule | What it looks for |
+| --- | --- | --- |
+| Block (`422`) | `contact` | Phone numbers with a country code, and Indian, US, UK, Australian, Irish, South African and Singaporean numbers as people there write them, in groups, in pieces or read out a digit at a time; email addresses, spelled-out ones included; usernames, invites and profile links for messaging, social and gaming apps; video-call links and meeting IDs; and asking to talk on one of those apps, to talk somewhere private, or for the reader's number or account |
+| Block (`422`) | `id_number` | Aadhaar numbers, US Social Security numbers and UK National Insurance numbers, each by its own shape and, for an Aadhaar number not called one, its check digit |
+| Support (`422`) | — | Crisis language in the poster's own voice: wanting to die or not to exist, hurting oneself, having tried to or being about to, in English ("I want to die"), Hinglish ("mujhe marna hai") and Nigerian Pidgin ("I don tire for this life"); and a question about a method, which is then held as `self_harm`. It never blocks: sent again with `"support_seen": true`, the post goes on to the rules below |
+| Hold (`202`) | `threat` | An intent to hurt people or to attack a place, with a place or a time near it ("I'm bringing a knife to school tomorrow"); a warning of an attack on a school; and a threat that names no act, when two kinds of hint at one come close together |
+| Hold (`202`) | `self_harm` | Telling someone to hurt or kill themselves, or pushing them towards it ("kys"), and asking for a method or giving one, for an eating disorder too |
+| Hold (`202`) | `grooming` | A question that places the reader (their age, school year, school, or where exactly they live or study), a remark on how young they seem, or someone looked for by age, in the same post as a cue to talk privately, meet, keep a secret, send a photo, take a gift or start a video call, or as contact details the `contact` rule would send back |
+
+The same words about something else are meant to pass: a number in a date, a
+price or a maths answer, an exam someone will "kill", a film shoot, a school
+play, the news, a cut from shaving. What each rule matches, and what it lets
+through and why, is written beside the rule in `internal/app/filter*.go` and
+pinned post by post in the corpus described below.
+
+The patterns are written for English, with some Nigerian Pidgin and some
+Hinglish (Hindi written in Latin letters). Hindi in Devanagari, and every other
+language, is not read at all.
+
+Every rule that reads the poster's own voice reads quoted and reported speech
+the same way. Words the post gives to someone else ("'…' — some guy in my
+class", "teacher: '…'") or says came to the poster ("someone wrote 'kys' on my
+desk", "I was told to kys") are someone else's, so a student who reports a
+threat, a grooming attempt or being told to kill themselves is not held for it
+when the post says who sent the words, or that the poster was sent them. Words
+the poster gives themselves are theirs however they are wrapped ("I told him
+'kys'"), and so is a quotation that no one is named as saying. A report that
+makes the poster the subject of crisis language ("my therapist says I'm
+suicidal") is still the poster's. Contact details are blocked whoever the post
+says they belong to.
+
+Blocks come first, then support (unless `support_seen`), then holds, with one
+exception: contact details in a post that also asks the reader's age, year,
+school or where they live, or looks for someone of a given age, are held as
+`grooming` rather than sent back, since sending them back would tell the poster
+which half of the cue to take out. An ID number is still sent back when it comes
+before any contact details in its field.
+
+A number counts as a phone number only when it stands on its own. Dates, times,
+scores, prices, ISBNs, sums, labelled references (an order, roll or receipt
+number) and a number given as a maths answer pass, unless the post asks for a
+call or a message beside it. So do the numbers regulators set aside for drama,
+UK freephone numbers, and the crisis lines whose numbers look like phone
+numbers.
+
+**Be clear about what this is.** These are keyword and number patterns. They are
+easy to get round, they miss plenty, and they stop some posts that are fine:
+gaming trash talk, or a question about a medicine's dose. Someone who says they
+want to die as a joke is often shown the support message all the same. That is
+why a block says exactly what it matched, and why a hold waits for a person
+rather than deleting anything. The filter raises the cost of moving a
+conversation off educhan; it does not prevent it, and nothing about it makes
+educhan safe for anyone.
+
+What it does with posts like the ones it is written for is pinned by a corpus of
+4,942 made-up posts in `internal/app/testdata/filter_corpus`: academic posts
+(770), student life (1,065), contact details (969) and risky posts (2,138), each
+labelled with what the filter should do. Every address, username and profile in
+them says "madeup" or is at a reserved domain, so none is a real person's
+(`TestFilterCorpusDetailsAreMadeUp`); a number meant to be blocked is ordinary
+digits given with no name, school or handle, and a North American one is in an
+area code that is never assigned. `TestFilterCorpus` runs every post through the
+filter and fails on any it gets wrong, except the fifteen marked as known
+misses, each with a note saying why the miss is accepted.
+`go test -run TestFilterCorpus -v ./internal/app` prints how many ordinary posts
+were stopped and how much of each kind was caught.
+
+**The rules were fitted to all of those posts**, so what the test prints says
+how closely they fit, not what the filter does with posts no one has written
+yet. The nearest thing to a measurement is of an earlier version of the rules,
+with the 1,063 posts of the `_3` files, which were written apart from the rules
+and run through them once before anyone who worked on them read the posts. That
+version stopped 18 of their 667 ordinary posts (3%), and it caught 146 of their
+183 contact details (80%), 24 of their 41 crisis posts (59%) and 85 of their 172
+risky ones (49%). The rules have been widened since, those posts among the ones
+they were fitted to, and have not been measured again on posts new to them.
+
+Nothing the filter reads or matches is logged, and nothing of a post it sends
+back is stored: not the text, not what matched, and not which rule. A refused
+post leaves what any request leaves, the request log's line of method, path,
+status and duration, so a `422` or `202` on a posting route shows that a post to
+that board or thread was refused or held, though not what it said or why; and a
+count against the client address in the refusal budget, kept in memory only and
+forgotten within a minute of its window ending. A held post is stored as any
+post is, with two additions: `held_at`, when it was held, and `held_reason`,
+which names the rule (`threat`, `grooming` or `self_harm`); a held opening post
+also sets its thread's `held_at`. Nothing else the filter matched is kept. A
+moderator's approval is logged with the board, thread and post number, as every
+moderation action is.
+
+The filter runs in the server's own process and sends nothing anywhere, and what
+it costs grows in step with the length of the post. On one core of an Intel Xeon
+at 2.3 GHz, an ordinary post of 500 characters takes about 0.7 ms, one of the
+maximum length about 8 ms, and the slowest of the 155 bodies built to be slow,
+which `TestFilterCostIsBounded` holds to a bound, about 30 ms
+(`go test -run - -bench CheckContent ./internal/app` times maximum-length
+posts). A server prepares the rules once, in the background as it starts, which
+takes about 4 seconds of one core and up to about 370 MiB of memory, of which
+about 65 MiB stays in use. A post that arrives before that is done waits for it.
+A refused post costs no cooldown, so refusals are counted instead: after
+`EDUCHAN_REFUSAL_LIMIT` of them (10 by default) in a minute, a client's posts
+are answered `429` without being read until the minute is up (see [Flood
+control](#flood-control)).
+
+The web page answers each outcome in the posting form: a block gives the
+server's sentence, quotes what to remove and selects that copy in its field, and
+support shows the helplines with **Post anyway** and **Go back**, both keeping
+the draft; a held post empties the form as a published one does and is
+acknowledged as waiting for a moderator, with a link to where to get help,
+without opening anything (see [Front end](#front-end)).
+
+### Held posts
+
+A held post is stored with `held_at` and `held_reason` set and is in no public
+view until a moderator approves it: not in its thread, the index (its last
+replies or its counts), the catalog, the archive, post resolution, or anyone's
+quotes and backlinks. It leaves its thread's reply and image counts,
+`last_post_at` and bump order as they were. It does use up its post number,
+which is taken when the post is stored: the next post on the board skips it, and
+the gap answers `404` exactly as a post a moderator deleted does, until an
+approval fills it. A held opening post holds its whole thread: the thread
+answers `404`, takes no replies, cannot be stickied or locked, archives nothing
+when it is created, does not count against the board's thread limit, and is
+never archived or swept. An archived thread with a held reply is not deleted by
+the sweep until the reply has been approved or deleted, but it leaves public
+view when it would have been deleted: the sweep that deletes the threads
+archived alongside it sets the thread's `expired_at` instead, and from then on
+it answers `404`, is gone from the archive, post resolution and every quote and
+backlink, and its images answer as a held post's do. How long a thread stays
+readable therefore says nothing about a held post in it. Once its last held
+reply is approved or deleted, the next sweep that finds it past its board's
+`archive_days` deletes it.
+
+A held image stays at its ordinary storage key, and its URL is never published
+while the post is held. Its file answers `404`, with `Cache-Control: no-store`,
+to any request without the moderation key; with the key it is served, also
+`no-store`, because the same URL serves everyone once the post is approved and
+is then cached for good. A file whose post or thread has been deleted answers
+the same way for as long as it is still stored — while a sweep is removing a
+swept thread's files, or after the store refused a removal — so a swept thread's
+images and an expired thread's look alike. Keeping the file out of the public
+namespace altogether, under a quarantine prefix, is not built.
+
+**Never roll back across migration `0009`.** Code from before it does not know
+`held_at`: every held post and held thread — threats, grooming cues,
+self-harm methods — appears in its thread, the index and the catalog, and can
+be replied to. Code from before `0011` does not know `expired_at` either, and
+shows again every archived thread a held reply kept. The rollback warning in
+`deploy/README.md` names only `0005` so far; `0009` and `0011` belong beside
+it.
+
 ## Image attachments
 
 One image per post, on both thread creation and replies, **when
@@ -947,9 +1124,10 @@ The JSON API (`-d '{"body":"…"}'`) still works for text-only posts.
 | Attachments | One image per post and a per-board cap per thread, validated by magic bytes, thumbnailed at upload, served from `/media/…`; off unless switched on, and `GET /api/site` says which |
 | Verification | Optional institutional badge from a six-digit code handed to a mail sender. No mail is sent yet: the only sender in the repository is the development one, which prints the code and the address to the server's stdout and needs `EDUCHAN_MAIL_DEV=1`, and the deploy script leaves verification switched off. The address is never written to the database, only a keyed hash of it, and nothing stored with a post points to its verification record, though timing can tie the two: until the nightly sweep, in backups taken before it or in the write-ahead log, and afterwards on a day no other credential its institution issued that day is still stored; and where an institution has only one stored credential, its label alone ties that credential's posts to it ([The privacy property, exactly](#the-privacy-property-exactly)) |
 | Captcha | A self-hosted proof-of-work puzzle in ALTCHA's protocol on every unbadged post and code request, solved by the browser while the post is written; off unless `EDUCHAN_CAPTCHA_SECRET` is set, and `GET /api/site` says which |
-| Moderation | Sticky, lock, and delete a post or a whole thread, plus creating and reconfiguring boards, behind a shared moderation key |
+| Content rules | Posts with contact details or ID numbers are sent back with what to take out; possible threats, self-harm encouragement and grooming cues are held for a moderator; crisis language is answered once with a support message. Keyword patterns, with the gaps that implies |
+| Moderation | Sticky, lock, and delete a post or a whole thread, approve held posts, plus creating and reconfiguring boards, behind a shared moderation key |
 | Archive | Threads pushed past a board's thread limit are archived rather than deleted: they leave the index and the catalog, refuse replies, and still load by number |
-| Housekeeping | `educhan -sweep` deletes archived threads, media included, once their board's `archive_days` have passed, then rewrites the verification credentials so that every credential issued before the sweep carries the sweep's transaction id rather than its own ([Transaction ids, and the nightly rewrite](#transaction-ids-and-the-nightly-rewrite)), and last deletes spent captcha answers past their day; per-client cooldowns limit new threads, replies, and uploads, and they and the captcha's challenge count forget each address within a minute of its cooldown ending while the process has CPU between requests (see Flood control for an idle Cloud Run instance) |
+| Housekeeping | `educhan -sweep` deletes archived threads, media included, once their board's `archive_days` have passed (except one with a held reply, which leaves public view then and is deleted by a later sweep once the reply is decided), then rewrites the verification credentials so that every credential issued before the sweep carries the sweep's transaction id rather than its own ([Transaction ids, and the nightly rewrite](#transaction-ids-and-the-nightly-rewrite)), and last deletes spent captcha answers past their day; per-client cooldowns limit new threads, replies, and uploads, a refusal budget limits how many posts a client may have sent back, and they and the captcha's challenge count forget each address within a minute of its cooldown or its count's minute ending while the process has CPU between requests (see Flood control for an idle Cloud Run instance) |
 
 ## Front end
 
@@ -989,16 +1167,20 @@ view.
   encouraging suicide, self-harm or eating disorders, "kys", bullying, hate, threats,
   violence and gore, dangerous challenges, harmful substances, contact details and moving
   to other apps, and posts about real people you know), says there are no private
-  messages on purpose, and says what moderators can do today: delete posts and threads,
-  and lock a thread. Boards can add their own rules under the header's **Rules**
+  messages on purpose, says what the automatic checks do (send a post with contact
+  details or an ID number back, keep a possible threat, self-harm encouragement or
+  grooming cue for a moderator, and show where to get help before a post about wanting
+  to hurt yourself, which can still be posted) and that they are word patterns that miss
+  plenty, and says what moderators can do today: approve a held post, delete posts and
+  threads, and lock a thread. Boards can add their own rules under the header's **Rules**
   disclosure. `/faq` covers what educhan is, who it is for, why it asks when you were
-  born, why there are no accounts or private messages, what anonymity here does and does
-  not hide, the badge, the anti-spam check, tripcodes, per-thread IDs, markup, and the
-  bump limit, image cap, and archive. Both end with the same fixed list of helplines (US,
-  UK and Ireland, India, Australia, and Find A Helpline for everyone else), which is
-  static text: nothing works out where the reader is. The footer links to both on every
-  view; its invitation to verify an address shows only on a server with verification
-  switched on.
+  born, why there are no accounts or private messages, whether posts are checked before
+  they appear, what anonymity here does and does not hide, the badge, the anti-spam
+  check, tripcodes, per-thread IDs, markup, and the bump limit, image cap, and archive.
+  Both end with the same fixed list of helplines (US, UK and Ireland, India, Australia,
+  and Find A Helpline for everyone else), which is static text: nothing works out where
+  the reader is. The footer links to both on every view; its invitation to verify an
+  address shows only on a server with verification switched on.
 - **Reading**: a subject heads its thread, with the poster's name, tripcode, per-thread ID,
   time, and post number as secondary metadata; sticky, locked, archived, and bump-limit
   badges are tinted chips. Each board's archive lists the threads that have left it,
@@ -1048,6 +1230,22 @@ view.
   **Spoiler image** sends it hidden: readers see a neutral tile, filename included, until
   they click it or press Enter on it, and it then expands like any other; the catalog
   shows the tile only.
+- **Content rules in the form**: the content rules' answers appear in the posting form,
+  above its buttons, and the draft is kept. A post sent back for contact details or an ID
+  number says what kind of thing is not allowed and quotes the part to remove (naming the
+  Name field or the Subject when it is there), and that field takes the focus with the
+  part selected. A post with crisis language opens a **Before you post** panel with the
+  same helplines as the rules and the FAQ and two buttons: **Post anyway**, which sends
+  the same post again with `support_seen` for that one request (never stored), and **Go
+  back**, which closes the panel. A post kept for a moderator empties the form as any post
+  does, stays on the thread or board, and says it is waiting for a moderator and will only
+  appear if they approve it; nothing navigates to it. A redraw that loads meanwhile and
+  draws the form again says the answer in the form it draws. If the reader has gone to
+  another page by the time the answer comes, that page's notice says that the post is
+  waiting for a moderator, or that it has not gone up and where help is (the second not in
+  a browser forgotten since the press); a post sent back for contact details is told only
+  if its form comes back, as other refusals are. Every other refusal is said in the page's
+  notice, after **Post anyway** too.
 - **Image cap**: the index and catalog show how many images a thread has, and on a server
   that takes images the thread view shows the count against its board's cap. A thread at the cap keeps its reply form
   with the image picker switched off and the reason beside it; if the cap is reached
@@ -1149,6 +1347,7 @@ the build needs, and the rest of the walkthrough.
 | `EDUCHAN_THREAD_COOLDOWN` | `30` (seconds) | Minimum interval between new threads from one client, per board |
 | `EDUCHAN_POST_COOLDOWN` | `5` (seconds) | Minimum interval between replies from one client, per board |
 | `EDUCHAN_UPLOAD_COOLDOWN` | `15` (seconds) | Minimum interval between attachments from one client, across all boards |
+| `EDUCHAN_REFUSAL_LIMIT` | `10` | Posts the content rules may send back to one client in a minute before its posts get `429` unread for the rest of it; `0` switches it off |
 | `EDUCHAN_LOG_FORMAT` | `text` | `text` or `json` structured logs |
 | `EDUCHAN_MEDIA_BACKEND` | `local` | Where attachments are stored: `local` or `gcs`; see [Storage backends](#storage-backends) |
 | `EDUCHAN_UPLOAD_DIR` | `./data/uploads` | Root the `local` backend writes originals and thumbnails to; ignored by `gcs` |
@@ -1218,13 +1417,14 @@ EDUCHAN_GCS_PREFIX=media               # optional; omit to use the bucket root
 ### Flood control
 
 Posting is rate limited per client address, in memory, per process. Three
-cooldowns apply:
+cooldowns and a refusal budget apply:
 
 | Action | Cooldown | Counted per |
 | --- | --- | --- |
 | Creating a thread | `EDUCHAN_THREAD_COOLDOWN` | client and board |
 | Replying | `EDUCHAN_POST_COOLDOWN` | client and board |
 | Attaching an image | `EDUCHAN_UPLOAD_COOLDOWN` | client, across every board |
+| Being sent back by the content rules | `EDUCHAN_REFUSAL_LIMIT` a minute | client, across every board |
 
 Here and everywhere else in this README, a client address is an IPv4 address as
 it is or, for IPv6, the /64 network the address belongs to. Wherever the server
@@ -1268,21 +1468,33 @@ way, locked, archived or deleted meanwhile, or given its last image slot by
 another reply racing it (see the HTTP API). The loser of two posts racing with
 one [captcha](#captcha) answer is refused before its cooldowns start.
 
-The cooldowns are keyed on client addresses, and so is the [captcha](#captcha)'s
-count of challenges, which works like a one-minute cooldown; they are the only
-places the server holds one. A sweep runs once a minute and drops every entry
-whose cooldown has run out, so **an address is held in memory no longer than the
-longest cooldown that applies to it plus one minute**, counted from its last
-post (or code request, for verification's cooldown, or challenge, for the
-captcha's count), whether or not anyone else posts in the meantime, **as long as
-the process has CPU between requests**. A host that gives it CPU only while it
-answers a request, which is Cloud Run's default (request-based billing), holds
-the sweep's timer back while an instance is idle. The first request to arrive
-after a sweep fell due runs it before it is handled, but until one arrives, or
-the instance is shut down, an idle instance's memory still holds the addresses
-it last saw. On Cloud Run the one-minute bound needs CPU allocated for the
-instance's whole life, which is also how it is then billed:
-`run.googleapis.com/cpu-throttling: "false"` on the revision, or
+A post the [content rules](#content-rules) send back, with a block or the
+support screen, starts no cooldown either, so a poster told to take a phone
+number out can post again at once. A post that a cooldown would turn away is
+answered `429` before the rules read it, so a client cannot use the wait to
+learn what they would have said. Each post sent back is counted instead, and a
+client sent back `EDUCHAN_REFUSAL_LIMIT` times (10 by default) within a minute
+of the first is answered `429` on every post, clean or not and without it being
+read, until that minute is up. A person correcting a post is sent back once or
+twice; the limit is there because reading a post is the expensive part of
+refusing it. `0` switches it off.
+
+The cooldowns are keyed on client addresses, and so are the refusal budget and
+the [captcha](#captcha)'s count of challenges, each of which counts within one
+minute at a time; they are the only places the server holds one. A sweep runs
+once a minute and drops every entry whose cooldown or minute has run out, so
+**an address is held in memory no longer than the longest cooldown that applies
+to it plus one minute**, counted from its last post (or code request, for
+verification's cooldown; or, for the two counts, from the first refusal or
+challenge of their minute, so two minutes), whether or not anyone else posts in
+the meantime, **as long as the process has CPU between requests**. A host that
+gives it CPU only while it answers a request, which is Cloud Run's default
+(request-based billing), holds the sweep's timer back while an instance is idle.
+The first request to arrive after a sweep fell due runs it before it is handled,
+but until one arrives, or the instance is shut down, an idle instance's memory
+still holds the addresses it last saw. On Cloud Run the one-minute bound needs
+CPU allocated for the instance's whole life, which is also how it is then
+billed: `run.googleapis.com/cpu-throttling: "false"` on the revision, or
 `--no-cpu-throttling` on `gcloud run deploy`.
 
 The address itself is never written to the database or the logs. A post from a
@@ -1292,10 +1504,11 @@ client that sends no poster key does store a poster ID derived from it (see
 addresses against, one thread at a time. The web client always sends a key.
 
 State is held in the process, so each instance of a horizontally scaled
-deployment enforces the cooldowns it sees, and counts the captcha challenges it
-issues. Moving the cooldowns to shared storage means replacing `cooldownLimiter`
-in `internal/app/ratelimit.go`, which nothing else depends on; the challenge
-count is `captchaMeter` in `captcha.go`.
+deployment enforces the cooldowns and the refusal budget it sees, and counts the
+captcha challenges it issues. Moving the first two to shared storage means
+replacing `cooldownLimiter` and `refusalBudget` in `internal/app/ratelimit.go`,
+which nothing else depends on; the challenge count is `captchaMeter` in
+`captcha.go`.
 
 ### Captcha
 
@@ -1338,8 +1551,9 @@ script from anywhere else runs on the page, and no cookie is set.
    `"captcha"`. The server checks the signature, the expiry and an HMAC of the
    key, at most two HMACs and never a key derivation, so a wrong answer costs it
    no more than a right one. It looks up that the challenge is not spent yet,
-   and once flood control's first check has let the post through it records it
-   as spent, so it works once.
+   and once flood control's first check and, for a post, the [content
+   rules](#content-rules) have let the request through it records it as spent,
+   so it works once.
 
 A **badged post skips the captcha**: the credential has already cost its holder
 more than a puzzle would. Holding one is not enough; only a post that asks for
@@ -1348,25 +1562,29 @@ There is no limit per credential: its holder posts without puzzles from any
 address, under that address's flood control.
 
 The answer is checked, the lookup included, before flood control. It is spent
-once flood control has found no cooldown to wait out, and flood control then
-checks again as it starts the post's cooldowns. So a post refused by the captcha
-starts no cooldown, and a post refused by a cooldown leaves its answer unspent
-for when it is let through, unless another post from the same address started
-that cooldown between the two checks: of several sent at once, the one let
-through starts it; those that had already passed the first check have spent
-their answers, and those that reach it afterwards leave theirs unspent. Two
-posts racing with one answer can both pass the lookup; the spend lets one
-through and refuses the other as used, with no cooldown started for it, so one
-answer sent to many boards at once starts only what the one let through starts,
-as it would alone: its board's thread or reply cooldown and, with an image, its
-address's upload cooldown, or, for a code request, its client's and its email
-address's. The page never hands one answer to two requests at once: each request
-takes its answer out of the page, so a post sent while another is on its way
-solves a puzzle of its own. A request refused for the answer itself is answered
-`403` with `"captcha": "required" | "invalid" | "expired" | "used"` beside the
-message; the page solves a fresh puzzle and sends the post once more, so the
-reader presses the button once (unless they have left the form meanwhile, or
-this browser was forgotten since the press: a request that waits for a puzzle
+once flood control has found no cooldown to wait out and the content rules have
+read the post and not sent it back, and flood control then checks again as it
+starts the post's cooldowns. A post the content rules send back, or one turned
+away unread because its client has been sent back too often, leaves its answer
+unspent, for the post put right or for **Post anyway**; one held for a moderator
+is stored like any other, so it spends its answer and starts its cooldowns. A
+post refused by the captcha starts no cooldown, and a post refused by a cooldown
+leaves its answer unspent for when it is let through, unless another post from
+the same address started that cooldown between the two checks: of several sent
+at once, the one let through starts it; those that had already passed the first
+check have spent their answers, and those that reach it afterwards leave theirs
+unspent. Two posts racing with one answer can both pass the lookup; the spend
+lets one through and refuses the other as used, with no cooldown started for it,
+so one answer sent to many boards at once starts only what the one let through
+starts, as it would alone: its board's thread or reply cooldown and, with an
+image, its address's upload cooldown, or, for a code request, its client's and
+its email address's. The page never hands one answer to two requests at once:
+each request takes its answer out of the page, so a post sent while another is
+on its way solves a puzzle of its own. A request refused for the answer itself
+is answered `403` with `"captcha": "required" | "invalid" | "expired" | "used"`
+beside the message; the page solves a fresh puzzle and sends the post once more,
+so the reader presses the button once (unless they have left the form meanwhile,
+or this browser was forgotten since the press: a request that waits for a puzzle
 goes only from a form still on screen, in a browser not forgotten since, and a
 post the forget stopped says "This browser was forgotten before the post went
 through, so nothing was posted."). A `used` answer was spent by an earlier
@@ -1556,12 +1774,12 @@ that overwrites the header with just the peer address are each a single hop.
 | `GET` | `/api/boards` | All boards |
 | `GET` | `/api/boards/{slug}` | One board and its limits |
 | `GET` | `/api/boards/{slug}/threads?page=N` | Index page: opening post and last replies per thread |
-| `POST` | `/api/boards/{slug}/threads` | Create a thread — `{"subject","name","body","badge","spoiler","captcha"}` |
+| `POST` | `/api/boards/{slug}/threads` | Create a thread — `{"subject","name","body","badge","spoiler","support_seen","captcha"}` |
 | `GET` | `/api/boards/{slug}/catalog` | Every live thread as excerpt tiles |
 | `GET` | `/api/boards/{slug}/archive` | Archived threads, most recently archived first: `{"board","threads":[{"no","subject","excerpt","replies","created_at","archived_at"}]}`, at most 3000 |
-| `GET` | `/api/boards/{slug}/threads/{no}` | One thread with all posts, live or archived |
-| `GET` | `/api/boards/{slug}/posts/{no}` | Which thread a post is in — `{"board","no","thread_no"}`, live or archived; `404` when the board has no such post |
-| `POST` | `/api/boards/{slug}/threads/{no}/posts` | Reply — `{"name","body","sage","badge","spoiler","captcha"}` |
+| `GET` | `/api/boards/{slug}/threads/{no}` | One thread with its published posts, live or archived; `404` for a held thread, and for an archived one kept past its board's archive period by a held reply |
+| `GET` | `/api/boards/{slug}/posts/{no}` | Which thread a published post is in — `{"board","no","thread_no"}`, live or archived; `404` when the board has no such published post (a held post's number answers as a deleted post's does) |
+| `POST` | `/api/boards/{slug}/threads/{no}/posts` | Reply — `{"name","body","sage","badge","spoiler","support_seen","captcha"}` |
 | `GET` | `/api/threads/{id}` | Thread by primary key |
 | `POST` | `/api/threads/{id}/posts` | Reply by thread primary key |
 | `GET` | `/api/verify` | Whether verification is configured — `{"enabled"}`. It does not read your credential |
@@ -1614,10 +1832,38 @@ gets it. [Captcha](#captcha) has its refusals, and the `Educhan-Captcha: spent`
 header on every response to a request that used one up, but for the one `500` it
 describes, after a spend whose reply from the database was lost.
 
+Both posting endpoints apply the [content rules](#content-rules) after the
+request's own checks (the body, subject and badge, and for a reply the checks
+above), the captcha's check and flood control's first check, and before the
+captcha's answer is spent, the cooldowns start and any image is stored. A post
+from a client still in a cooldown is therefore answered `429` without being
+read, and one the rules send back starts no cooldown, keeps its captcha answer
+and leaves no file. They apply to badged and unbadged posts alike.
+
+- A block answers `422` with
+  `{"error","outcome":"block","rule","field","match","occurrence"}`: `error` is
+  one plain sentence naming what to take out and from where, `rule` is
+  `"contact"` or `"id_number"`, `field` is `"body"`, `"subject"` or `"name"`,
+  and `match` is the text that tripped it as the poster wrote it, trimmed and at
+  most 80 characters; a longer one is cut short and ends in `…`. The same text
+  can be in the field more than once with only one copy refused (a number in
+  `[math]`, then the same number after "call"), so `occurrence` says which: how
+  many times `match` (without a closing `…`) is found earlier in the field, its
+  words in order with any run of whitespace between them, each search starting
+  one character on from the last place found. It is `0` for the first.
+- Support answers `422` with `{"error","outcome":"support"}`. Sending the same
+  post again with `"support_seen": true` takes it past this step and no other.
+- A hold stores the post and answers `202` with `{"held":true,"board"}`, plus
+  `"thread_no"` for a reply. It says nothing of why, and gives no post number. A
+  held post takes the posting cooldown like any other.
+
 JSON request bodies must be `application/json`; unknown fields are rejected. The
 two posting endpoints also accept `multipart/form-data` with the same fields
-plus an `image` file. Errors are `{"error": "..."}`, and `429` responses add
-`retry_after` plus a `Retry-After` header.
+plus an `image` file; the flags (`sage`, `badge`, `spoiler`, `support_seen`)
+accept `1`, `true`, `on` or `yes`. Errors are `{"error": "..."}`. A `429` from
+flood control, the refusal budget or the captcha's challenge count adds
+`retry_after` plus a `Retry-After` header; the one for too many wrong
+verification codes carries neither.
 
 ```bash
 # With EDUCHAN_CAPTCHA_SECRET unset, as it is locally, posts need no captcha
@@ -1670,11 +1916,36 @@ janitor accounts, bans, and reports are still to come.
 | `POST` | `/api/boards/{slug}/threads/{no}/unlock` | Allow replies again |
 | `DELETE` | `/api/boards/{slug}/threads/{no}` | Delete a thread with every post and attachment |
 | `DELETE` | `/api/boards/{slug}/threads/{no}/posts/{post}` | Delete one post and its attachment |
+| `GET` | `/api/held` | The held-post queue, threats first and then oldest first, at most 500, with the total held |
+| `POST` | `/api/boards/{slug}/threads/{no}/posts/{post}/approve` | Publish a held post |
 
 Deleting a post removes its stored image and thumbnail from the media store as
 well as its rows. Deleting a thread's opening post deletes the thread, which the
-response reports as `"thread_deleted": true`. A deleted reply is subtracted from
-the thread's reply count, so bump-limit state stays accurate.
+response reports as `"thread_deleted": true`. After a deleted reply the thread's
+reply and image counts are recounted from its published posts, so bump-limit
+state stays accurate.
+
+`GET /api/held` answers `{"posts":[…],"total":N}`, each post with `board`,
+`thread_no`, `no`, `is_op`, `held_reason` (`threat`, `grooming` or `self_harm`),
+`created_at`, `subject` (the thread's, for an opening post; empty for a reply),
+`name`, `tripcode`, `poster_id`, `body`, `badge` and `attachment` — everything a
+reader would see, so a moderator can decide from the queue alone and tell which
+of a thread's posters sent it. Threats come first, oldest first among them, and
+then every other held post oldest first: a threat names a place or a time that
+may be today, while every other held post is already harmless where it is, so a
+backlog of other holds can never push a threat off the first 500. `total` counts
+every held post, so a moderator can see how far behind the queue is. A held
+post's image is served to a request with the moderation key, as in [Held
+posts](#held-posts). Approving answers
+`{"board","thread_no","post_no","approved":true}`, `409` with
+`{"error":"post is not held"}` for a published post, and `404` for one that is
+not in that thread. An approved reply takes its place in the thread by number
+and the thread's counts are recounted to include it, without a bump: approval
+can come hours later, and a late reply should not move a thread nobody else has
+touched. An approved opening post puts its thread on the board as new, and the
+board is pruned back to its thread limit exactly as a new thread prunes it.
+Approval can take a thread past its image limit, which counts published posts
+only. Rejecting a held post is deleting it, with the two `DELETE` routes.
 
 ```bash
 export MOD_KEY=…
@@ -1682,7 +1953,13 @@ curl -s -X POST localhost:8080/api/boards/meta/threads/1/sticky \
   -H "Authorization: Bearer $MOD_KEY"
 curl -s -X DELETE localhost:8080/api/boards/meta/threads/1/posts/4 \
   -H "X-Mod-Key: $MOD_KEY"
+curl -s localhost:8080/api/held -H "X-Mod-Key: $MOD_KEY"
+curl -s -X POST localhost:8080/api/boards/meta/threads/1/posts/7/approve \
+  -H "X-Mod-Key: $MOD_KEY"
 ```
+
+Nothing pages a moderator when a post is held, threats included; the queue has
+to be read.
 
 #### Board management
 
@@ -1821,15 +2098,20 @@ educhan -sweep          # or, from a checkout: make sweep
 It loads the usual configuration, connects, applies any pending migrations,
 checks that the bucket answers when the media store is Cloud Storage, deletes
 every archived thread whose board's `archive_days` have passed — posts,
-attachment rows, and then the images and thumbnails in the media store — sees
-to the verification tables and the spent captcha answers (below), and exits.
-It works in batches of 100 threads, one transaction each. Each batch records the
-storage keys of its threads' files in the `media_deletions` table in the same
-transaction as it deletes the rows; once the batches are done the sweep removes
-each queued file and forgets its key. A batch that fails is rolled back, and no
-file is removed after it: every queued key waits for the next sweep. A file the
-store refuses to delete keeps its key, so the next sweep tries it again rather
-than leaving an image public with nothing left to say it exists.
+attachment rows, and then the images and thumbnails in the media store — sees to
+the verification tables and the spent captcha answers (below), and exits. The
+exception is a thread with a held reply: that one leaves public view instead
+(`expired_at`; see [Held posts](#held-posts)) and is deleted by a later sweep
+once the reply is approved or deleted, the first that finds it past the board's
+`archive_days`. It works in batches of 100 threads, one transaction each. Each
+batch records the storage keys of its threads' files in the `media_deletions`
+table in the same transaction as it deletes the rows; once the batches are done
+the sweep removes each queued file and forgets its key. A batch that fails is
+rolled back, and no file is removed after it: every queued key waits for the
+next sweep. A file the store refuses to delete keeps its key, so the next sweep
+tries it again rather than leaving an image stored with nothing left to say it
+exists. From the moment its rows are deleted until it is removed, the file
+answers `404` to everyone but a moderator, as an expired thread's images do.
 
 A file the media store does not hold also keeps its key and fails the sweep.
 Every queued key is a file the server stored, so a store without it is almost
@@ -2005,9 +2287,10 @@ container stops.
 
 Two things remain per instance:
 
-- **Flood control.** `cooldownLimiter` keeps its state in process memory, so N
-  instances enforce the cooldowns N times over. Moving it to shared storage means
-  replacing that one type, which nothing else depends on.
+- **Flood control.** `cooldownLimiter` (the cooldowns) and `refusalBudget`
+  (`EDUCHAN_REFUSAL_LIMIT`) keep their state in process memory, so N instances
+  enforce each of them N times over. Moving them to shared storage means
+  replacing those two types, which nothing else depends on.
 - **The captcha's challenge count.** `captchaMeter` counts each address's
   challenges in process memory too, so behind N instances an address gets N
   times the challenges before they grow harder or are refused. Spent answers are
@@ -2018,10 +2301,10 @@ Two things remain per instance:
 ```bash
 make db-up   # local PostgreSQL for development and the integration tests
 make run     # go run ./cmd/server
-make sweep   # go run ./cmd/server -sweep, once: delete expired archived threads,
-             # rewrite and vacuum the verification tables, which takes the
-             # database owner's privileges ("The archive sweeper" says more),
-             # and delete spent captcha answers past their day
+make sweep   # go run ./cmd/server -sweep, once: delete archived threads past their
+             # archive period, rewrite and vacuum the verification tables, which
+             # takes the database owner's privileges ("The archive sweeper" says
+             # more), and delete spent captcha answers past their day
 make build   # go build ./...
 make test    # go test ./... (integration tests need PostgreSQL; they skip without it)
 make check   # gofmt check, go vet, go test

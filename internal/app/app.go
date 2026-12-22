@@ -31,14 +31,17 @@ type App struct {
 	postLimiter   *cooldownLimiter
 	uploadLimiter *cooldownLimiter
 	verifyLimiter *cooldownLimiter
+	// refusals counts the posts the content rules sent back to each client.
+	refusals *refusalBudget
 	// captcha issues and checks the captcha's puzzles; nil when the captcha is
 	// off. captchaMeter counts each address's challenges, to make them harder
 	// for an address asking fast.
 	captcha      captchaVerifier
 	captchaMeter *captchaMeter
-	// cooldownSweep drops the limiters' and the meter's expired entries, which
-	// are client addresses: on a timer, and before a request when the timer has
-	// fallen behind. stopCooldownSweep stops the timer; Close calls it.
+	// cooldownSweep drops the expired entries of the limiters, the refusal
+	// budget and the meter, which are client addresses: on a timer, and before
+	// a request when the timer has fallen behind. stopCooldownSweep stops the
+	// timer; Close calls it.
 	cooldownSweep     *cooldownSweep
 	stopCooldownSweep func()
 
@@ -127,6 +130,7 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 		postLimiter:   newCooldownLimiter(cfg.PostCooldown),
 		uploadLimiter: newCooldownLimiter(cfg.UploadCooldown),
 		verifyLimiter: newCooldownLimiter(cfg.VerifyCooldown),
+		refusals:      newRefusalBudget(cfg.RefusalLimit, refusalWindow),
 		captcha:       newCaptcha(cfg),
 		captchaMeter:  newCaptchaMeter(),
 		schemaAhead:   schemaAhead,
@@ -136,7 +140,7 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 		every = cooldownSweepInterval
 	}
 	a.cooldownSweep = newCooldownSweep(every,
-		a.threadLimiter, a.postLimiter, a.uploadLimiter, a.verifyLimiter, a.captchaMeter)
+		a.threadLimiter, a.postLimiter, a.uploadLimiter, a.verifyLimiter, a.refusals, a.captchaMeter)
 	a.stopCooldownSweep = a.cooldownSweep.start()
 	return a, nil
 }
@@ -256,6 +260,10 @@ func closeMediaStore(blobs media.Store, log *slog.Logger) {
 
 // Routes returns the HTTP handler for the whole application.
 func (a *App) Routes() http.Handler {
+	// The content filter plans its searches once, which takes a moment of
+	// one core; a server starts on it now, so that the first post does not
+	// wait for all of it.
+	go prepareSearches()
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", a.handleHealth)
@@ -294,6 +302,8 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/unlock", a.handleUnlock)
 	mux.HandleFunc("DELETE /api/boards/{slug}/threads/{no}", a.handleDeleteThread)
 	mux.HandleFunc("DELETE /api/boards/{slug}/threads/{no}/posts/{post}", a.handleDeletePost)
+	mux.HandleFunc("GET /api/held", a.handleListHeld)
+	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/posts/{post}/approve", a.handleApprovePost)
 
 	mux.HandleFunc("GET /media/original/{path...}", a.handleMediaOriginal)
 	mux.HandleFunc("GET /media/thumb/{path...}", a.handleMediaThumb)

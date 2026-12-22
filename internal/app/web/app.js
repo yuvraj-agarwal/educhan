@@ -260,6 +260,11 @@ function errorMessage(err, { hasText = true, hasImage = true, imageOff = "", act
   if (err.status === 403) {
     return `${err.message}.`;
   }
+  // The content rules sent the post back to have something taken out. The
+  // server's own sentence stands in if the refusal says less than usual.
+  if (err.status === 422 && err.payload && err.payload.outcome === "block") {
+    return blockedMessage(err.payload) || err.message;
+  }
   return err.message;
 }
 
@@ -283,6 +288,36 @@ function imageTakenOff(message, reason, { hasText, isThread, closed = false }) {
   }
   const next = hasText ? "" : isThread ? " Write something to post text instead." : " Write a reply to post text instead.";
   return `${said} The image has been taken off your post. ${reason}${next}`;
+}
+
+// blockedMessage says why the content rules sent a post back and what to take
+// out: the server's own sentence, which names what it found (a phone number,
+// a request to talk on another app) and the field it is in, followed by the
+// text it matched, quoted as the poster wrote it. A refusal without the
+// sentence gets this page's words for its rule, with the field when that is
+// not the message. "" when the refusal does not say what matched, or names a
+// rule this page has no words for.
+function blockedMessage({ error, rule, field: where, match }) {
+  const quoted = typeof match === "string" ? match.trim() : "";
+  if (!quoted) {
+    return "";
+  }
+  if (typeof error === "string" && error.trim()) {
+    return `${error.trim()} The part to take out is “${quoted}”.`;
+  }
+  let why;
+  switch (rule) {
+    case "contact":
+      why = "Posts can't include contact details like phone numbers, email addresses, or usernames and links for other apps.";
+      break;
+    case "id_number":
+      why = "Posts can't include ID numbers, like Aadhaar, Social Security or National Insurance numbers.";
+      break;
+    default:
+      return "";
+  }
+  const from = where === "name" ? " from the Name field" : where === "subject" ? " from the Subject" : "";
+  return `${why} Remove “${quoted}”${from} and try again.`;
 }
 
 /* Storage ------------------------------------------------------------------ */
@@ -1379,6 +1414,11 @@ function postHTML(post, context) {
 
 // Only one posting form is on screen at a time, so these ids are unique.
 const FIELD_IDS = { subject: "f-subject", name: "f-name", body: "f-body", image: "f-image" };
+// The form's own notice, above its buttons, for what the content rules said
+// about the post just sent: what to take out, or that it is waiting for a
+// moderator. It sits where the poster is looking, which on a long thread the
+// page's notice at the top is not.
+const FORM_NOTICE_ID = "f-notice";
 
 // What a posting form says beside its button while the captcha is on: a form
 // that offers the badge says a badged post skips the check, and one without
@@ -1485,6 +1525,7 @@ function formHTML({ kind, slug, thread = null, open = false }) {
             purpose.</p>
         </div>
         ${image}
+        <div class="form-notice" id="${FORM_NOTICE_ID}" data-form-notice role="alert" hidden></div>
         <div class="actions">
           <button class="btn primary" type="submit">${isThread ? "Create thread" : "Post reply"}</button>
           ${sage}
@@ -1537,6 +1578,12 @@ function badgeOffered(form) {
 // at the press, so a box ticked meanwhile would show a badge the post does not
 // carry. A box taken out of a held form stays out. It says whether the box it
 // drew over was ticked.
+//
+// A ticked box drawn over takes an open support panel with it (closeSupport).
+// The panel hides the form's own buttons, the box among them, so the box to
+// tick again could not be seen, and Post anyway would have gone on without the
+// badge the post was written to carry. A focus in the panel goes where the
+// box's would.
 function drawBadgeOption(form) {
   const held = state.verification.badge;
   const number = held ? held.number : "";
@@ -1544,7 +1591,9 @@ function drawBadgeOption(form) {
   if (!slot || slot.dataset.badgeOption === number) return false;
   const box = slot.querySelector('input[name="badge"]');
   const ticked = Boolean(box && box.checked);
-  const focused = slot.contains(document.activeElement);
+  const panel = ticked ? form.querySelector("[data-support]") : null;
+  const focused = slot.contains(document.activeElement) || Boolean(panel && panel.contains(document.activeElement));
+  if (panel) closeSupport(form);
   slot.dataset.badgeOption = number;
   slot.innerHTML = badgeOptionHTML(held);
   const drawn = slot.querySelector('input[name="badge"]');
@@ -2126,8 +2175,11 @@ function redrawThreadCounts() {
 }
 
 // archiveKeptFor says how long an archived thread stays, when the board says.
+// "Removed", not "deleted": a thread with a post still waiting for a moderator
+// leaves view on time but is deleted only once the post is decided (the FAQ's
+// archive answer says so).
 function archiveKeptFor(board) {
-  return board.archive_days > 0 ? `, and is deleted after ${plural(board.archive_days, "day", "days")} in the archive` : "";
+  return board.archive_days > 0 ? `, and is removed after ${plural(board.archive_days, "day", "days")} in the archive` : "";
 }
 
 async function renderArchive(route) {
@@ -2157,7 +2209,7 @@ async function renderArchive(route) {
     })
     .join("");
 
-  const kept = board.archive_days > 0 ? ` for ${plural(board.archive_days, "day", "days")}, then deleted` : "";
+  const kept = board.archive_days > 0 ? ` for ${plural(board.archive_days, "day", "days")}, then removed` : "";
   el.main.innerHTML = `
     ${boardHeadHTML(board, "archive")}
     <p class="archive-intro">Threads that have left ${esc(label)} are kept here, read-only${kept}.
@@ -3271,7 +3323,10 @@ function audienceText() {
 // HELPLINES_HTML is where to get help, the same on the rules and the FAQ. It is
 // one fixed list for everyone, because educhan never works out where a reader
 // is: it names the countries and lets each reader find their own. The numbers
-// are the build plan's (2.12), and the links leave without a referrer.
+// are the build plan's (2.12), and the links leave without a referrer. The one
+// link that leaves the site opens in a new tab: this list is also the support
+// panel's, over a post the poster has not sent yet, and following the link in
+// the same tab would take that draft with it.
 const HELPLINES_HTML = `
   <p class="callout">If someone is in danger right now, call your local emergency number.</p>
   <p>If something here upsets or worries you, step away and talk to someone you trust. If
@@ -3285,12 +3340,18 @@ const HELPLINES_HTML = `
     <li><strong>Australia:</strong> Lifeline, <a href="tel:131114">13 11 14</a>, and Kids
       Helpline, <a href="tel:1800551800">1800 55 1800</a></li>
     <li><strong>Anywhere else:</strong> find one near you at
-      <a href="https://findahelpline.com" rel="noopener noreferrer">findahelpline.com</a></li>
+      <a href="https://findahelpline.com" target="_blank" rel="noopener noreferrer">findahelpline.com<span
+        class="sr-only"> (opens in a new tab)</span></a></li>
   </ul>`;
 
 // The rules name every kind of post that is not allowed, for everyone on every
-// board, and say what happens to one using only what is built: moderators can
-// delete posts and threads and lock a thread, and nothing else yet.
+// board, and say what happens to one using only what is built: the server's
+// checks send some posts back, hold others for a moderator, and show where to
+// get help before a post about wanting to hurt yourself (filter.go, and the
+// form's handling of each in the submit handler), and moderators can approve
+// a held post, delete posts and threads, and lock a thread, and nothing else
+// yet. The checks are described as what they are, pattern matching that
+// misses things, never as something that keeps anyone safe.
 function renderRules() {
   el.main.innerHTML = `
     <article class="page" aria-labelledby="page-title">
@@ -3320,9 +3381,9 @@ function renderRules() {
         <li><strong>No pushing drugs or other harmful substances.</strong> Don't encourage
           anyone to take anything that could harm them.</li>
         <li><strong>No contact details, and no moving to other apps.</strong> Never post a
-          phone number, an email address, a home or school address, or a Discord, Snapchat,
-          Instagram, Telegram or WhatsApp name or link, yours or anyone else's. Don't ask
-          anyone to talk to you somewhere else.</li>
+          phone number, an email address, a home or school address, a link to a video call,
+          or a Discord, Snapchat, Instagram, Telegram or WhatsApp name or link, yours or
+          anyone else's. Don't ask anyone to talk to you somewhere else.</li>
         <li><strong>Don't name or point out real people you know.</strong> Never name a
           classmate, teacher or anyone else from your own life, or describe them so they could
           be recognised. You can ask for advice about a friend or teacher, as long as nobody
@@ -3343,6 +3404,24 @@ function renderRules() {
         you on your own usually starts by asking to talk somewhere private. If anyone asks you
         to move to another app, you don't have to reply.</p>
       <h2>When a post breaks the rules</h2>
+      <p>Every post is checked automatically for a few things before it goes up:</p>
+      <ul>
+        <li>A post with contact details (a phone number, an email address, or a username or
+          link for another app), a video call's link or meeting ID, a request to talk on
+          another app, or an ID number such as an Aadhaar number is sent back to you, showing
+          the part to take out. Take it out and post again.</li>
+        <li>A post that might be a threat, that might hurt someone who is struggling (by
+          telling them to hurt or kill themselves, say, or by talking about ways to do it), or
+          that asks someone's age or where they live and also asks to talk privately, waits
+          until a moderator has checked it, and so does one that asks their age or where they
+          live and has contact details in it, instead of being sent back. It only appears if
+          they approve it.</li>
+        <li>If your post talks about wanting to hurt yourself or to die, you'll see
+          <a href="#help">where to get help</a> first. You can still post it.</li>
+      </ul>
+      <p>These checks are simple: they only look for certain words and number patterns. They
+        miss plenty, and they sometimes stop a post that was fine, so the rules above apply to
+        everything, whether a check catches it or not.</p>
       <p>Moderators can delete posts and whole threads that break these rules, and can lock a
         thread so it takes no more replies. There's no report button yet, but one is
         coming.</p>
@@ -3366,7 +3445,7 @@ const FAQ_SECTIONS = [
         without an account. There are boards for school and university subjects, and for
         student life, such as admissions, exams, careers and studying abroad.</p>
       <p>Threads don't last forever. A reply moves its thread to the top of its board, and
-        threads that stop getting replies sink, move to the board's archive, and are deleted
+        threads that stop getting replies sink, move to the board's archive, and are removed
         after a while.</p>`,
   },
   {
@@ -3413,6 +3492,44 @@ const FAQ_SECTIONS = [
         has no private messages, and its <a href="/rules">rules</a> don't allow contact
         details or asking people to move to other apps. If anyone asks you to, you don't have
         to reply.</p>`,
+  },
+  {
+    id: "faq-checks",
+    question: "Are posts checked before they appear?",
+    answer: `
+      <p>Yes, for a few things. When you post, the server checks your post automatically
+        before anyone else can see it:</p>
+      <ul>
+        <li><strong>Contact details and ID numbers.</strong> A post with a phone number, an
+          email address, a username or link for another app, a video call's link or meeting
+          ID, a request to talk on another app, or an ID number such as an Aadhaar number is
+          sent back to you, showing the part to take out. Take it out and post again.</li>
+        <li><strong>Posts that wait for a moderator.</strong> A post that might be a threat,
+          that might hurt someone who is struggling (by telling them to hurt or kill
+          themselves, say, or by talking about ways to do it), or that asks someone's age or
+          where they live, or looks for someone of a certain age, and also asks to talk
+          privately or meet, is kept back until a moderator has checked it. So is one that asks
+          someone's age or where they live and has contact details in it, instead of being
+          sent back to you. It only appears if they approve it. Words you say someone else
+          said or sent you, like a threat you were sent or being told to hurt yourself, aren't
+          read as yours when you say who sent or left them ("got this from an unknown
+          number", "someone left this in my locker") or that you keep getting them ("i keep
+          getting texts like this"), so you can ask for advice about them. Said in other
+          ways, such as only where you found them ("this was scratched into my desk"), they
+          may wait for a moderator. They are read as yours if you also say they're yours, or
+          that you'll bring, use or carry out what they say.</li>
+        <li><strong>If you're having a hard time.</strong> If your post talks about wanting to
+          hurt yourself or to die, you'll see <a href="#faq-help">where to get help</a> before
+          it goes up. You can still post it.</li>
+      </ul>
+      <p>These checks are simple: they only look for certain words and number patterns, in
+        English (with a little Nigerian Pidgin) and some Hinglish (Hindi typed in English
+        letters). They don't read Hindi in Devanagari or any other language. They miss
+        plenty, and they sometimes stop a
+        post that was fine. So the
+        <a href="/rules">rules</a> apply to everything, whether a check catches it or not, and
+        moderators can still delete posts that break them. The checks don't keep a copy of
+        what they read, and a post that's sent back isn't saved.</p>`,
   },
   {
     id: "faq-anonymity",
@@ -3582,7 +3699,9 @@ const FAQ_SECTIONS = [
         <li><strong>The archive.</strong> Each board holds a set number of threads. When a new
           thread pushes the least recently bumped one off the board, that thread moves to
           the board's archive, where it can still be read and linked to but takes no
-          replies. It's deleted after the number of days the archive page shows.</li>
+          replies. After the number of days the archive page shows, it's removed and
+          deleted. A thread with a post still waiting for a moderator is removed on time
+          too, but kept out of sight until they've decided, and deleted after that.</li>
       </ul>`,
   },
   {
@@ -4199,6 +4318,13 @@ async function render({ draft = captureDraft() } = {}) {
       if (unsaid && unsaid.focused && (!document.activeElement || document.activeElement === document.body)) {
         draft.held.querySelector('button[type="submit"]')?.focus({ preventScroll: true });
       }
+      // What the content rules said while the form was off the screen goes in
+      // the form, not in the notice (rulesAnswers).
+      const ruled = unsaid && rulesAnswers.get(draft.held);
+      if (ruled) {
+        ruled(draft.held);
+        rulesAnswers.set(draft.held, ruled);
+      }
       return;
     }
     // An error drawn in the page's place takes off a refusal said before
@@ -4554,7 +4680,7 @@ function restoreDraft(draft) {
   const refused = answeredForm ? refusalNotices.get(answeredForm) : undefined;
   const text = Boolean(draft.body.trim());
   const words = unsaid ? unsaid.word(form, text, Boolean(draft.file)) : "";
-  if (unsaid) {
+  if (words) {
     showNotice(words);
   }
   const said = noticeSaid();
@@ -4619,6 +4745,13 @@ function restoreDraft(draft) {
       : refocusedForms.has(answeredForm);
   if (focused && (!document.activeElement || document.activeElement === document.body)) {
     form.querySelector('button[type="submit"]')?.focus({ preventScroll: true });
+  }
+  // What the content rules said in the old form, or had yet to say there, is
+  // said in this one, last, with the form open and its values back.
+  const ruled = answeredForm && rulesAnswers.get(answeredForm);
+  if (ruled) {
+    ruled(form);
+    rulesAnswers.set(form, ruled);
   }
 }
 
@@ -4837,6 +4970,24 @@ document.addEventListener("click", (event) => {
     return;
   }
 
+  // Go back on the support panel closes it and leaves the draft as it is,
+  // with the cursor in the message. Closing the panel shortens the page, which
+  // can leave the message on screen but under the sticky header (three rows
+  // deep on a phone), where a plain focus() would not scroll; so it is brought
+  // out from under it, as a block's field is.
+  const supportBack = event.target.closest('[data-action="support-back"]');
+  if (supportBack) {
+    event.preventDefault();
+    const form = supportBack.closest("form");
+    closeSupport(form);
+    const message = form && field(form, "body");
+    if (message) {
+      message.focus({ preventScroll: true });
+      revealClearOfHeader(message);
+    }
+    return;
+  }
+
   const clearFile = event.target.closest('[data-action="clear-file"]');
   if (clearFile) {
     event.preventDefault();
@@ -5038,6 +5189,14 @@ el.main.addEventListener("change", (event) => {
   }
 });
 
+// A field the form's notice pointed at stops being flagged once the poster
+// edits it; the notice itself stays until the next press, as a reminder.
+el.main.addEventListener("input", (event) => {
+  if (event.target instanceof Element && event.target.getAttribute("aria-invalid") === "true") {
+    clearInvalid(event.target);
+  }
+});
+
 // The Name each form held when its badge box was ticked, to put back if the
 // box is unticked before posting. It lives with the form, so a re-render
 // forgets it and an unticked box then leaves the field as it is.
@@ -5180,6 +5339,257 @@ function posterKey() {
   }
   return pagePosterKey;
 }
+
+/* Content rules ------------------------------------------------------------ */
+
+// The server reads every post before it keeps it (filter.go), and answers in
+// one of three ways besides publishing it. A post with contact details or an
+// ID number is sent back with the text to take out (422, "block"), and the
+// form says what and selects it; contact details beside a question about the
+// reader's age or whereabouts are held instead. A post with crisis language in
+// the poster's own voice is sent back once (422, "support") so the poster sees
+// where to get help; "Post anyway" sends it again and it goes on. A post a
+// moderator has to read first is kept but not shown (202, held), and the form
+// says so. None of it is a feature to sell: the checks are word patterns that
+// miss plenty, and the copy here and on the rules and FAQ says no more than
+// that.
+
+// showFormNotice puts a message in the form's notice, above its buttons. html
+// is markup the caller has built with esc(); info is for news that is not a
+// problem, such as a post waiting for a moderator.
+function showFormNotice(form, html, { info = false } = {}) {
+  const notice = form.querySelector("[data-form-notice]");
+  if (!notice) {
+    return;
+  }
+  notice.innerHTML = html;
+  notice.classList.toggle("info", info);
+  notice.hidden = false;
+}
+
+// clearFormNotice empties the form's notice, and with it the marks on the
+// field it was about.
+function clearFormNotice(form) {
+  const notice = form.querySelector("[data-form-notice]");
+  if (notice) {
+    notice.hidden = true;
+    notice.textContent = "";
+    notice.classList.remove("info");
+  }
+  form.querySelectorAll('[aria-invalid="true"]').forEach(clearInvalid);
+}
+
+// markInvalid flags a field the form's notice is about, and points the field
+// at the notice, so a screen reader that lands on it hears why.
+function markInvalid(input) {
+  input.setAttribute("aria-invalid", "true");
+  const ids = (input.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean);
+  if (!ids.includes(FORM_NOTICE_ID)) {
+    input.setAttribute("aria-describedby", [FORM_NOTICE_ID, ...ids].join(" "));
+  }
+}
+
+// clearInvalid undoes markInvalid, once the poster has started to edit.
+function clearInvalid(input) {
+  input.removeAttribute("aria-invalid");
+  const ids = (input.getAttribute("aria-describedby") || "").split(/\s+/).filter((id) => id && id !== FORM_NOTICE_ID);
+  if (ids.length > 0) {
+    input.setAttribute("aria-describedby", ids.join(" "));
+  } else {
+    input.removeAttribute("aria-describedby");
+  }
+}
+
+// pointAtMatch takes the poster to what a block quoted: the field it is in,
+// focused, with the text selected so it can be deleted in one go. The server
+// quotes the post as it kept it, trimmed and with its line ends tidied, so
+// the search lets any run of spaces and line breaks stand for another. The
+// same text can be in the field more than once, and only one copy refused —
+// a number in [math] is allowed, the same number after "call" is not — so the
+// server says which copy it means (occurrence: how many places the search
+// finds it before that one, each search starting one character on from the
+// last), and that one is selected; the last copy found stands in if there
+// are fewer. A match too long to quote whole comes with its start and "…":
+// the start is looked for, and the selection runs on to the end of the run of
+// text it is in, so deleting it takes the whole of a long link rather than
+// its first 80 characters. A field it cannot find the text in still gets the
+// focus.
+function pointAtMatch(form, { field: where, match, occurrence }) {
+  if (!["subject", "name", "body"].includes(where)) {
+    return;
+  }
+  const input = field(form, where);
+  if (!input) {
+    return;
+  }
+  markInvalid(input);
+  // The field and the notice under it are brought into view together where
+  // they fit, which on a phone they do not always do by themselves; where
+  // they do not, the field wins.
+  input.focus({ preventScroll: true });
+  form.querySelector("[data-form-notice]")?.scrollIntoView({ block: "nearest" });
+  revealClearOfHeader(input);
+  let quoted = typeof match === "string" ? match.trim() : "";
+  const cut = quoted.endsWith("…") && !input.value.includes(quoted);
+  if (cut) {
+    quoted = quoted.slice(0, -1).trimEnd();
+  }
+  if (!quoted) {
+    return;
+  }
+  const words = quoted.split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const search = new RegExp(words.join("\\s+"), "g");
+  const copies = Number.isInteger(occurrence) && occurrence > 0 ? occurrence + 1 : 1;
+  let found = null;
+  for (let i = 0; i < copies; i++) {
+    const next = search.exec(input.value);
+    if (!next) {
+      break;
+    }
+    found = next;
+    search.lastIndex = next.index + 1;
+  }
+  if (!found) {
+    return;
+  }
+  const start = found.index;
+  let end = start + found[0].length;
+  if (cut) {
+    end += /^\S*/.exec(input.value.slice(end))[0].length;
+  }
+  try {
+    input.setSelectionRange(start, end);
+  } catch {
+    // A field that takes no selection keeps the focus alone.
+  }
+}
+
+// supportPanelHTML is what a post with crisis language is answered with
+// before it goes up: the server's sentence, where to get help (the one list
+// every reader gets), and the choice, which is the poster's. It promises
+// nothing, and never suggests that anyone is watching.
+function supportPanelHTML(message) {
+  return `
+    <h2 class="support-title" id="f-support-title" tabindex="-1">Before you post</h2>
+    <p>${esc(message || "You don't have to go through this on your own.")}</p>
+    ${HELPLINES_HTML}
+    <p>Saying you're having a hard time is fine on educhan. You can post this as it is, or
+      go back and change it.</p>
+    <div class="support-actions">
+      <button class="btn secondary" type="submit" data-action="post-anyway">Post anyway</button>
+      <button class="btn secondary" type="button" data-action="support-back">Go back</button>
+    </div>`;
+}
+
+// showSupport opens the panel in the form, above where its buttons were. The
+// form's own buttons step aside while it is open, so the panel's two are the
+// only way on, and the draft stays exactly as it was. "Post anyway" is a
+// submit button of the form, so the post goes again through the submit
+// handler, and nowhere else.
+function showSupport(form, message) {
+  closeSupport(form);
+  clearFormNotice(form);
+  const actions = form.querySelector(".actions");
+  const panel = document.createElement("section");
+  panel.className = "support-panel";
+  panel.dataset.support = "";
+  panel.setAttribute("aria-labelledby", "f-support-title");
+  panel.innerHTML = supportPanelHTML(message);
+  const anchor = form.querySelector("[data-form-notice]") || actions;
+  if (anchor) {
+    anchor.before(panel);
+  } else {
+    form.append(panel);
+  }
+  if (actions) {
+    actions.hidden = true;
+  }
+  panel.scrollIntoView({ block: "start" });
+  panel.querySelector(".support-title").focus({ preventScroll: true });
+}
+
+// closeSupport puts the form back as it was before the panel opened, and a
+// redraw loading meanwhile does not open it again (rulesAnswers). A focus in
+// the panel goes to the form's own button rather than being lost with it.
+function closeSupport(form) {
+  const panel = form && form.querySelector("[data-support]");
+  if (!panel) {
+    return;
+  }
+  const focused = panel.contains(document.activeElement);
+  panel.remove();
+  rulesAnswers.delete(form);
+  const actions = form.querySelector(".actions");
+  if (actions) {
+    actions.hidden = false;
+  }
+  if (focused) {
+    form.querySelector('.actions button[type="submit"]')?.focus({ preventScroll: true });
+  }
+}
+
+// heldNoticeHTML is what a poster is told when their post is kept for a
+// moderator: that it arrived and will not show yet. Never why — the server
+// does not say — and never a number, since nothing can be linked to yet. It
+// ends with where to get help, on every held post alike, so it says nothing
+// about which rule held this one: a post about hurting yourself can be held,
+// and the person who wrote it is the one the helplines are for.
+function heldNoticeHTML(isThread) {
+  const where = isThread ? "on the board" : "in the thread";
+  return `Your ${isThread ? "thread" : "reply"} was received, but it won't show up yet: it's waiting
+    for a moderator to check it, and it only appears ${where} if they approve it.
+    <a href="/faq#faq-checks">Why some posts wait</a>. If you're having a hard time,
+    <a href="/faq#faq-help">here's where to get help</a>.`;
+}
+
+// How each posting form's last press was answered by the content rules, by
+// form, as a function that says it in the form it is given. The answer sits in
+// the form rather than in the page's notice, so a redraw that was loading when
+// it came, and then draws the form again, says it again in the form it draws
+// (restoreDraft), and a form answered off the screen is told by the redraw that
+// brings it back (unsaidNotices). Every press takes its form out first
+// (submit), and so does closing the support panel.
+const rulesAnswers = new WeakMap();
+
+// rulesAnswer is how the content rules answered a post, as such a function:
+// kept for a moderator (created), sent back with what to take out, or sent back
+// once with where to get help (err). null when the answer is not one of theirs.
+// imageOff is why release took the image off, or "" (holdForm).
+function rulesAnswer({ created = null, err = null, isThread, hasText = true, imageOff = "" }) {
+  if (created) {
+    return created.held
+      ? (form) => {
+          closeSupport(form);
+          showFormNotice(form, heldNoticeHTML(isThread), { info: true });
+          form.querySelector("[data-form-notice]").scrollIntoView({ block: "nearest" });
+        }
+      : null;
+  }
+  const payload = err.status === 422 && err.payload ? err.payload : {};
+  if (payload.outcome === "support") {
+    return (form) => showSupport(form, payload.error);
+  }
+  if (payload.outcome === "block") {
+    return (form) => {
+      closeSupport(form);
+      showFormNotice(form, esc(imageTakenOff(errorMessage(err), imageOff, { hasText, isThread })));
+      pointAtMatch(form, payload);
+    };
+  }
+  return null;
+}
+
+// What the page's notice says of a post answered by the content rules after its
+// form left the screen, wherever the reader is now. Any other post that went is
+// there to be seen, and any other refusal is told if the form comes back, but a
+// post kept for a moderator would seem to have been lost, and someone who wrote
+// about wanting to die is told where help is whether or not they go back,
+// unless the browser has been forgotten since: whoever sits at it then may be
+// someone else.
+const HELD_ELSEWHERE =
+  "Your post was received, but it won't show up yet: it's waiting for a moderator to check it. The FAQ says why some posts wait, and where to get help if you're having a hard time.";
+const SUPPORT_ELSEWHERE =
+  "Your last post hasn't gone up. If you're having a hard time, you don't have to go through it on your own: the FAQ says where to get help.";
 
 /* Captcha ----------------------------------------------------------------- */
 
@@ -5993,7 +6403,15 @@ el.main.addEventListener("submit", async (event) => {
   presses.set(form, (presses.get(form) ?? 0) + 1);
   refocusedForms.delete(form);
   refusalNotices.delete(form);
-  const button = form.querySelector('button[type="submit"]');
+  rulesAnswers.delete(form);
+  clearFormNotice(form);
+  // "Post anyway" on the support panel is a submit button of this form, and
+  // says the poster has been shown where to get help. It is read from the
+  // button that sent this submission and kept nowhere else, not on the form, in
+  // the draft or in storage, so it goes with this one request only, and a later
+  // post with the same words is asked again.
+  const supportSeen = Boolean(event.submitter && event.submitter.matches('[data-action="post-anyway"]'));
+  const button = event.submitter || form.querySelector('button[type="submit"]');
   const data = new FormData(form);
   const name = String(data.get("name") || "");
   const body = String(data.get("body") || "");
@@ -6070,6 +6488,10 @@ el.main.addEventListener("submit", async (event) => {
     payload.sage = data.get("sage") === "on";
     path = `/api/boards/${encodeURIComponent(route.slug)}/threads/${form.dataset.thread}/posts`;
   }
+  if (supportSeen) {
+    payload.support_seen = true;
+    data.set("support_seen", "1");
+  }
 
   const label = button.textContent;
   const sending = file ? "Uploading…" : "Posting…";
@@ -6145,8 +6567,31 @@ el.main.addEventListener("submit", async (event) => {
     release(false);
     // A reader who left while the post was on its way has a page of their own
     // choosing on screen now, perhaps another post being written: the post
-    // went, and that page is left as it is.
+    // went, and that page is left as it is. One kept for a moderator is not
+    // there to be seen, so the reader is told so wherever they are, and again
+    // in the form if a redraw brings it back (rulesAnswers).
+    const kept = rulesAnswer({ created, isThread });
+    if (kept) {
+      button.textContent = label;
+      rulesAnswers.set(form, kept);
+    }
     if (!onScreen()) {
+      if (kept) {
+        unsaidNotices.set(form, { word: () => "", focused, badgeRefused: false, imageRefused: false, limitReached: false });
+        showNotice(HELD_ELSEWHERE);
+      }
+      return;
+    }
+    // A held post has no number to go to, and the thread or board drawn again
+    // would not have it. The poster stays where they are, with the form emptied
+    // as after any post, and is told it is waiting. "Post anyway" goes with its
+    // panel, so the form's own button takes the focus.
+    if (kept) {
+      kept(form);
+      rulesAnswers.set(form, kept);
+      if (focused && (!document.activeElement || document.activeElement === document.body)) {
+        form.querySelector('.actions button[type="submit"]')?.focus({ preventScroll: true });
+      }
       return;
     }
     await navigate(`${threadPath(created.board, created.thread_no)}#p${created.no}`);
@@ -6294,6 +6739,10 @@ el.main.addEventListener("submit", async (event) => {
           : errorMessage(err, { hasText: text, hasImage: image, imageOff: off });
     const notice = (off, on = form, text = hasText, image = hasImage) =>
       imageTakenOff(said(off, on, text, image), off, { hasText: text, isThread, closed });
+    // The content rules answer in the form, where the poster is looking, and
+    // leave the draft as it was (rulesAnswer): crisis language opens the
+    // support panel, and a block says what to take out and selects it.
+    const ruled = rulesAnswer({ err, isThread, hasText, imageOff });
     // A form that has left the screen, with or without its post sent, is said
     // nothing about on the page the reader went to, and that page is changed
     // for it only as above, for the badge the refusal forgot: its posting forms
@@ -6318,8 +6767,13 @@ el.main.addEventListener("submit", async (event) => {
         clearFileField(fileField);
       }
       const word = (on, text, image) =>
-        imageRefused ? errorMessage(err, { hasText: text, imageOff }) : notice(imageOff, on, text, image);
-      if (!imageRefused && !stoppedByForget) {
+        ruled ? "" : imageRefused ? errorMessage(err, { hasText: text, imageOff }) : notice(imageOff, on, text, image);
+      if (ruled) {
+        rulesAnswers.set(form, ruled);
+        if (err.payload.outcome === "support" && !forgotten()) {
+          showNotice(SUPPORT_ELSEWHERE);
+        }
+      } else if (!imageRefused && !stoppedByForget) {
         refusalNotices.set(form, { notice, replaced: replacedNow, off: imageOff, told: "", after: "" });
       }
       unsaidNotices.set(form, {
@@ -6329,6 +6783,11 @@ el.main.addEventListener("submit", async (event) => {
         imageRefused,
         limitReached,
       });
+      return;
+    }
+    if (ruled) {
+      ruled(form);
+      rulesAnswers.set(form, ruled);
       return;
     }
     // A post sendWithCaptcha did not send from a form still on screen was
