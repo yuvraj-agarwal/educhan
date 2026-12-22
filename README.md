@@ -28,9 +28,10 @@ are not built yet.
 ## Verified Anonymity
 
 A poster can prove they hold an address at a real institution and carry a badge
-for it — `[Verified: IIT Bombay]` — without that address being kept with the
-post. It is entirely optional, off by default on every individual post, and
-switched off for the whole server unless `EDUCHAN_VERIFY_SECRET` is set.
+for it — `[Verified: IIT Bombay]` — without the address itself ever being
+written to the database. It is entirely optional, off by default on every
+individual post, and switched off for the whole server unless
+`EDUCHAN_VERIFY_SECRET` is set.
 
 ```
   you@iitb.ac.in   + "I confirm I am 18 or over"
@@ -292,9 +293,9 @@ these off by default; leave them off.
   row, which can be the one the sweep's own rewrite wrote to; [Transaction ids,
   and the nightly rewrite](#transaction-ids-and-the-nightly-rewrite) says
   exactly when. In the application's log, for as long as it is kept, to the
-  millisecond, because the request line for `POST /api/verify/confirm` and a
-  bare `verification issued` line each carry a time. Neither the gaps nor those
-  lines say which institution or address the credential was for
+  millisecond or finer, because the request line for `POST /api/verify/confirm`
+  and a bare `verification issued` line each carry a time. Neither the gaps nor
+  those lines say which institution or address the credential was for
   (`TestIssuanceIsLoggedWithoutTheInstitution`), but a badged post made soon
   after an issuance does name the institution, and its time is kept to the
   microsecond. So an issuance followed by a badged post ties that post to its
@@ -316,8 +317,10 @@ these off by default; leave them off.
   expired and been deleted; a guessed address that matches the row then names
   their poster. Where a few rows carry it, each such post is one of theirs, and,
   unless it was made under a credential since replaced or deleted, only of those
-  issued by the day it was made, since a row's expiry gives the day it was
-  issued: a post made before all but one of them were issued is then that one's.
+  issued by the day it was made and not expired by then, since a row's expiry
+  gives the day it was issued: a post made before all but one of them were
+  issued is then that one's, and so are its poster's other badged posts in that
+  thread, which share its ID.
 - Which badged posts in one thread came from the same credential, because they
   share a poster ID there, as any poster's posts in a thread do. In different
   threads the same credential's IDs differ.
@@ -334,8 +337,9 @@ these off by default; leave them off.
   you@iitb.ac.in verified?" and "who on this list is verified?" — it does not
   answer "who is verified?" for an address nobody thought to list, nor "which
   posts are theirs?" except for a post tied to its record by the issuance times
-  above, or by the label, where only one of its institution's stored credentials
-  had been issued by the day of the post.
+  above, or by the label where that record is its institution's only stored
+  credential or the only one of them issued by the day of the post, and for the
+  same poster's other badged posts in that thread.
 
 **What they cannot do**
 
@@ -951,7 +955,7 @@ The JSON API (`-d '{"body":"…"}'`) still works for text-only posts.
 | Index | Paginated, newest bump first, showing each thread's opening post and last three replies |
 | Catalog | Every live thread on one page as excerpt tiles with thumbnails; an excerpt shows a spoiler as `[spoiler]`, never what it hides |
 | Attachments | One image per post and a per-board cap per thread, validated by magic bytes, thumbnailed at upload, served from `/media/…`; off unless switched on, and `GET /api/site` says which |
-| Verification | Optional institutional badge from a six-digit code handed to a mail sender. No mail is sent yet: the only sender in the repository is the development one, which prints the code and the address to the server's stdout and needs `EDUCHAN_MAIL_DEV=1`, and the deploy script leaves verification switched off. The address is never written to the database, only a keyed hash of it, and nothing stored with a post points to its verification record, though timing can tie the two: until the nightly sweep, in backups taken before it or in the write-ahead log, and afterwards on a day no other credential its institution issued that day is still stored; and where an institution has only one stored credential, its label alone ties that credential's posts to it; where it has more, the label and the day still tie it to the posts made before the others were issued ([The privacy property, exactly](#the-privacy-property-exactly)) |
+| Verification | Optional institutional badge from a six-digit code handed to a mail sender. No mail is sent yet: the only sender in the repository is the development one, which prints the code and the address to the server's stdout and needs `EDUCHAN_MAIL_DEV=1`, and the deploy script leaves verification switched off. The address is never written to the database, only a keyed hash of it, and nothing stored with a post points to its verification record, though timing can tie the two: until the nightly sweep, in backups taken before it or in the write-ahead log, and afterwards on a day no other credential its institution issued that day is still stored; and where an institution has only one stored credential, its label alone ties that credential's posts to it; where it has more, a post made before the others were issued is still tied to the one that had been, unless it was made under a credential since replaced or deleted ([The privacy property, exactly](#the-privacy-property-exactly)) |
 | Captcha | A self-hosted proof-of-work puzzle in ALTCHA's protocol on every unbadged post and code request, solved by the browser while the post is written; off unless `EDUCHAN_CAPTCHA_SECRET` is set, and `GET /api/site` says which |
 | Moderation | Sticky, lock, and delete a post or a whole thread, plus creating and reconfiguring boards, behind a shared moderation key |
 | Archive | Threads pushed past a board's thread limit are archived rather than deleted: they leave the index and the catalog, refuse replies, and still load by number |

@@ -23,9 +23,10 @@ import (
 // which address wrote which post — or, without testing a guessed address, which
 // address any record belongs to at all. That is a property of what is kept,
 // with the limits README.md sets out under "The privacy property, exactly":
-// timing, the label where only one of the institution's stored credentials had
-// been issued by the day of the post, a guessed address tested with the secret,
-// and whoever changes the server or records the requests it is sent.
+// timing, the label where the credential is its institution's only stored one
+// or the only one of them issued by the day of the post, a guessed address
+// tested with the secret, and whoever changes the server or records the
+// requests it is sent.
 //
 // Four rules hold that up, and every function in this file is written to keep
 // them true:

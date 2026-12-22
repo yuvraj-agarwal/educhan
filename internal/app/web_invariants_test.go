@@ -3275,8 +3275,8 @@ func TestVerifyCodeBoxShowsWhileACodeIsPending(t *testing.T) {
 			"if (!v.enabled) {",
 			"return `",
 			`<div class="board-head"><h1>Institutional verification</h1></div>`,
-			"${VERIFY_INTRO}",
 			`<p class="empty">${v.answered ? "Verification is not configured on this server." : esc(UNREACHABLE)}</p>`,
+			"${VERIFY_INTRO}",
 			"${forgetBrowserHTML()}`;",
 			"}",
 			"const busy = verifyBusy === verifyStep;",
@@ -3608,7 +3608,7 @@ func TestVerifyCodeBoxShowsWhileACodeIsPending(t *testing.T) {
 				"post with ${verifiedBadgeHTML(held.label)}</label>",
 			`<span class="hint" id="f-badge-hint">Your badged posts share an ID of their own in each`,
 			"thread. A name or tripcode you also use without the badge would tie your other posts to",
-			"them, so the badge starts with the name empty.</span>`;",
+			"them, so ticking the box empties the Name field.</span>`;",
 			"}",
 		}},
 		{"storageGet", []string{
