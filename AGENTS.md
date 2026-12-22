@@ -1868,8 +1868,9 @@ written on, not just the code. Section numbers are design-recommendations.md's.
     cookie fallback, and never read the credential from a handler that is not creating a
     post — `TestCredentialIsReadOnlyOnTheBadgePath` parses this package and pins the call
     graph (header read in `credential`, called only by `postBadge`, called only by the
-    two posting handlers), and `TestCredentialHasNoEffectOffTheBadgePath` presents a
-    valid credential to every other endpoint and diffs the responses
+    two posting handlers), and `TestCredentialHasNoEffectOffTheBadgePath` sends a valid
+    credential with a thread and a reply that ask for no badge, which get none, and with a
+    `GET` to each of ten read-only endpoints, whose answers it must not change
     (`TestCredentialHasNoEffectOnTheCaptcha` for `GET /api/captcha`, whose challenges are
     random). In particular `GET /api/verify` reports whether the feature is configured
     and nothing about the caller: answering "am I verified?" would mean the credential
@@ -1880,8 +1881,9 @@ written on, not just the code. Section numbers are design-recommendations.md's.
   - The trade-off `localStorage` buys that with is documented in the README: it is
     JS-readable where an HttpOnly cookie was not, which is acceptable because the CSP
     forbids inline scripts (`TestWebAssetsHaveNoInlineStylesOrScripts` keeps it that
-    way) and a stolen credential grants only posting under that label — no account, no
-    history, no PII, and no route back to the address.
+    way) and a stolen credential grants only posting under that label, and under the
+    poster ID the owner's badged posts have in each thread — no account, no list of the
+    owner's posts, no PII, and no route back to the address.
   - **Storage is `localStorage`, not `sessionStorage`, and that was a deliberate
     reversal.** Per-tab storage looks like the safer default, but the server issues a
     credential once and cannot reissue it, so a closed tab costs a full email round
