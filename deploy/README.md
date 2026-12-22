@@ -522,13 +522,32 @@ gcloud logging sinks update _Default \
   --add-exclusion='name=no-request-logs,description=Request logs carry client IPs,filter=LOG_ID("run.googleapis.com/requests") OR resource.type="http_load_balancer"'
 ```
 
-Check it took: the first command lists the exclusion, and the second, run after
-a few requests to the service, prints nothing. It looks for a request log entry
-of either kind.
+Check that it took. The first command below lists the exclusion. For the other
+two, open the site from a phone or a laptop and learn that device's address: on
+the device, <https://checkip.amazonaws.com> shows its IPv4 address, the only one
+that a site behind the load balancer sees. (A site on `run.app` can be reached
+over IPv6 as well, so look there for the device's IPv6 address too, if it has
+one; a search for "what is my ip" shows it.) Wait a minute, then run both with
+the address in place of `YOUR.IP.ADDRESS`:
 
 ```bash
 gcloud logging sinks describe _Default --format='yaml(exclusions)'
-gcloud logging read 'httpRequest.remoteIp:*' --freshness=10m --limit=1
+gcloud logging read '"YOUR.IP.ADDRESS" AND NOT logName:"cloudaudit.googleapis.com"' --freshness=1d --limit=5
+gcloud logging read 'httpRequest.remoteIp:*' --freshness=1d --limit=5
+```
+
+The last two must print nothing. One looks for the address anywhere but the
+audit logs, which record what the project's own people do, with the address they
+did it from, and nothing a visitor does. The other looks for any request log
+entry at all.
+
+Behind the load balancer (section 2.10), ask for its two redirects before the
+wait: it answers those by itself, without the service, and a browser that knows
+the site no longer asks for the first. Each of these prints `301`:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' http://educhan.org/
+curl -sS -o /dev/null -w '%{http_code}\n' https://www.educhan.org/
 ```
 
 An exclusion stops entries from being stored; it does not delete the ones
@@ -751,7 +770,8 @@ load balancer, which has no IPv6 address, and a visitor whose network has
 IPv6, as many mobile networks do, goes to an `AAAA` record first. A proxied
 record shows up in that warning too: Cloudflare answers for it with IPv6
 addresses of its own (`2606:4700:…`), which are no record of yours and go when
-the record is **DNS only**.
+the record is **DNS only**. On a machine with no `dig`, which Cloud Shell also
+has, the script says that it did not look for `AAAA` records.
 
 Two settings in Cloudflare are worth changing once the site answers on the
 domain. Raise the TTL of both records from **Auto**, which is five minutes, to
@@ -805,30 +825,31 @@ All of these belong to Compute Engine, so with a domain the script enables one
 API more, `compute.googleapis.com`, which a site on `run.app` alone does not
 need.
 
-**Nothing here keeps a visitor's address.** A load balancer's request log has
-an entry for every request with the visitor's address and the time (section
-2.8), so on every run, not only the first, the script switches the backend's
-request logging off again, puts its policy and its `Strict-Transport-Security`
-header back, and puts the exclusion of section 2.8 back, enabled and with its
-filter, in case any of them was changed by hand. Any other response header
-that someone added to the backend is kept. The Armor rule is the one thing
-here that a run does not put back: where the rule is no longer the limit the
-script made (every request counted by its address, `429` past the limit, and
-enforced rather than in preview), the run says so in a note at the end, and
-`EDGE_RATE` sets the script's own again. An update may not write over
-everything a hand has put on a rule: where something survives it, or Cloud
+**Nothing here keeps a visitor's address.** A load balancer's request log has an
+entry for every request with the visitor's address and the time (section 2.8),
+so on every run, not only the first, the script switches the backend's request
+logging off again, puts its policy and its `Strict-Transport-Security` header
+back, and puts the exclusion of section 2.8 back, enabled and with its filter,
+in case any of them was changed by hand. The request logging and the exclusion
+are put right before the deploy, so a run that stops further down has still done
+both. Any other response header that someone added to the backend is kept. The
+Armor rule is the one thing here that a run does not put back: where the rule is
+no longer the limit the script made (every request counted by its address, `429`
+past the limit, and enforced rather than in preview), the run says so in a note
+at the end, and `EDGE_RATE` sets the script's own again. An update may not write
+over everything a hand has put on a rule: where something survives it, or Cloud
 Armor refuses the update, the run says so, and how to replace the rule. Cloud
-Armor, as this policy is built, writes no log entry of its own: what it
-decides goes into that same request log, so with the log off it uses the
-visitor's address for the count and the address goes into no log. (Adaptive
-Protection is a separate switch on the policy, which the script never turns
-on, and it logs separately.) The two redirects, from `http://` and from
-`www.`, are answered by the URL maps and never reach the backend service, so
-its logging switch, the Armor rule and the `Strict-Transport-Security` header
-do not apply to them; whatever Google logs of them is the load balancer's
+Armor, as this policy is built, writes no log entry of its own: what it decides
+goes into that same request log, so with the log off it uses the visitor's
+address for the count and the address goes into no log. (Adaptive Protection is
+a separate switch on the policy, which the script never turns on, and it logs
+separately.) The two redirects, from `http://` and from `www.`, are answered by
+the URL maps and never reach the backend service, so its logging switch, the
+Armor rule and the `Strict-Transport-Security` header do not apply to them;
+whatever Google logs of them is the load balancer's
 (`resource.type="http_load_balancer"`), which the exclusion keeps out of the
-`_Default` bucket. The exclusion also covers Cloud Run's own request log,
-which is still written for requests that come through the load balancer.
+`_Default` bucket. The exclusion also covers Cloud Run's own request log, which
+is still written for requests that come through the load balancer.
 
 **Moving visitors from `run.app` to the domain is two updates, in a fixed
 order.** The app finds the visitor's address in `X-Forwarded-For` by counting
@@ -847,6 +868,16 @@ request from Cloud Shell to `run.app` is refused, and only then raises the
 count to two. For the few minutes in between, visitors share one bucket; at no
 point can a client choose its own. A run that stops between the two leaves
 `run.app` closed with the count at one, and the next run finishes the move.
+
+A run that stops part of the way, on an error or on Ctrl-C, ends with a few
+lines about it wherever it may have left something that should not wait: every
+visitor in one bucket, traffic still pinned to an older revision ("Later runs",
+below), or a count that went up and that nobody has checked. They say "may",
+because `gcloud` asks Cloud Run for a change first and then waits for it, so a
+command that failed can still have done its work. Put right whatever stopped the
+run, and run the script again. Where the count may have gone up, make the check
+below once that next run has gone through: it can find the count at two already,
+and then does not ask for it.
 
 Every later run makes the same two checks before it deploys, and the count is
 two only where both pass: Cloud Run reports `run.app` closed, and a request
@@ -895,7 +926,7 @@ each and of its name:
 
 ```bash
 gcloud compute ssl-certificates list --global \
-  --format='table(name,managed.status,managed.domainStatus)'
+  --format='table(name,managed.status,managed.domainStatus.list())'
 ```
 
 `ACTIVE` is issued, and the load balancer can take half an hour more to start
@@ -939,7 +970,7 @@ gcloud compute target-https-proxies update educhan-https --global \
 
 # 2. Wait until this says ACTIVE, and then half an hour more.
 gcloud compute ssl-certificates describe educhan-cert-spare --global \
-  --format='value(managed.status,managed.domainStatus)'
+  --format='value(managed.status,managed.domainStatus.list())'
 
 # 3. Take the failed certificate off the proxy, delete it, and run the script,
 #    which makes it again and leaves the spare where it is.
@@ -966,9 +997,10 @@ of every line, and put `DOMAIN=` and the name in front of the script in step
 certificates and that step leaves it none. It goes by what is left instead,
 and stops if that serves another name than `DOMAIN`: the URL map, which
 redirects `www.` to the bare name only where `DOMAIN` was a bare name, and
-otherwise the `www.` names on the certificates the proxy still holds. Until
-step 4 the script notes, at the end of every run, that the proxy holds a
-certificate it did not make.
+otherwise the `www.` names on the certificates the proxy still holds. It stops
+as well where neither gives a name, as with a spare made for the wrong one, and
+says how to go on. Until step 4 the script notes, at the end of every run, that
+the proxy holds a certificate it did not make.
 
 **Later runs** find the load balancer from `educhan-cert`, or from
 `educhan-cert-www` while the bare name's certificate is being replaced, and
@@ -991,10 +1023,13 @@ of deploying each treat the two settings differently:
   script afterwards, which waits for the domain and makes the move again.
 - A rollback made in the console, by sending traffic to an older revision,
   brings back that revision's count while the ingress stays as it is now. So
-  never send traffic to a revision from the other side of the move. The script
-  ends any such pin it finds, after saying so before the build starts, since a
-  run of the script ships its checkout. Where the revision that then serves
-  counts two, the run ends by asking for the check below once more.
+  never send traffic to a revision from the other side of the move: one that
+  counts two lets a client choose its own bucket while `run.app` is open, and
+  one that counts one puts everyone in the same bucket while it is closed. The
+  script does not read a pinned revision's count. It ends any pin it finds,
+  after saying so before the build starts, since a run of the script ships its
+  checkout. Where the revision that then serves counts two, the run ends by
+  asking for the check below once more.
 - `first-deploy.sh` from a checkout older than this section knows nothing of
   the load balancer: it sets the count back to `1` and leaves `run.app`
   closed. The current script puts that right on its next run.
@@ -1003,12 +1038,15 @@ of deploying each treat the two settings differently:
   anything, and says how to open it again.
 
 **Check the count once it is live**, before the address is given to anyone.
-The app writes no address anywhere, so the check is what flood control does: a
-second new thread on one board from one address within 30 seconds is refused
-with `429`. It needs a second device, a phone or a laptop on whatever network
-it has, and a quiet site, since each instance keeps its own count (section 5)
-and a quiet site runs one. On that device, open `https://educhan.org/meta/`,
-write a new thread and do not post it yet. Then, in Cloud Shell:
+The run that raises the count to two ends by asking for this check, and so does
+one that cannot tell whether it raised it, because it ended a pin or could not
+read the count that was there. The app writes no address anywhere, so the check
+is what flood control does: a second new thread on one board from one address
+within 30 seconds is refused with `429`. It needs a second device, a phone or a
+laptop on whatever network it has, and a quiet site, since each instance keeps
+its own count (section 5) and a quiet site runs one. On that device, open
+`https://educhan.org/meta/`, write a new thread and do not post it yet. Then, in
+Cloud Shell:
 
 ```bash
 SITE=https://educhan.org
@@ -1027,6 +1065,14 @@ thread on the other device.
 | `201` | `201` | either | The count is too high: the app read the entry the client wrote, so a client can pick its own bucket |
 | `201` | `429` | refused as too quick | The app is not finding the visitor's address, and every visitor shares one bucket |
 
+Whatever the result, delete the test threads before anything else, with each
+one's number:
+
+```bash
+MOD_KEY="$(gcloud secrets versions access latest --secret=educhan-mod-key)"
+curl -sS -X DELETE "${SITE}/api/boards/meta/threads/NUMBER" -H "X-Mod-Key: ${MOD_KEY}"
+```
+
 A first `post` that is not `201` is another matter, and its answer says what.
 The second or third row means the count the script sets behind the load
 balancer is wrong for this service. That is a fault in
@@ -1035,13 +1081,7 @@ should not be opened to the public as it stands. Go back to `run.app`
 meanwhile, with the first block of commands under "Going back to `run.app`"
 below, and then either take the load balancer down with the second block or
 leave the script alone until it is mended: a run of it moves visitors behind
-the load balancer again. Delete the test threads afterwards, with each one's
-number:
-
-```bash
-MOD_KEY="$(gcloud secrets versions access latest --secret=educhan-mod-key)"
-curl -sS -X DELETE "${SITE}/api/boards/meta/threads/NUMBER" -H "X-Mod-Key: ${MOD_KEY}"
-```
+the load balancer again.
 
 **Cost.** About $25 a month before any traffic, at the list prices of November
 2026, and billed around the clock whether or not anyone visits. The forwarding
@@ -1063,20 +1103,28 @@ run without `DOMAIN` notes it and says how to give it up safely.
 **Moving to another domain** is not a re-run, because the badge, the poster key
 and anything else a browser keeps belong to the address it was kept under, and
 none of it follows readers to a new one. If that is still what you want, run
-both blocks under "Going back to `run.app`" below, the two updates and then
+both blocks under "Going back to `run.app`" below, the three updates and then
 the deletions, and only then run the script with the new `DOMAIN` and add the
 DNS records it prints. The address can stay reserved meanwhile, and the new
 records then point at the same one; the old domain's records are yours to
 delete.
 
 **Going back to `run.app`** is the move in reverse: the count is lowered
-first, and only then is `run.app` opened.
+first, and only then is `run.app` opened. Run these one at a time, and go on
+only once each has gone through:
 
 ```bash
 REGION=asia-south1
 gcloud run services update educhan --region "$REGION" --update-env-vars EDUCHAN_TRUST_PROXY=1
+gcloud run services update-traffic educhan --region "$REGION" --to-latest
 gcloud run services update educhan --region "$REGION" --ingress all
 ```
+
+The second is for a service whose traffic is pinned to an older revision, as a
+rollback made in the console leaves it. The first does not reach that revision,
+which keeps the count it was made with: two, say, which is not safe once
+`run.app` is open. So the second ends the rollback, and where there is none it
+changes nothing.
 
 That alone brings the site back on `run.app`, but only until the next run of
 the script: while either of its certificates exists, the script takes the load
