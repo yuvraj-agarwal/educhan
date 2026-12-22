@@ -1595,11 +1595,11 @@ written on, not just the code. Section numbers are design-recommendations.md's.
   `archive_days` (gone at the next sweep).
 - **Verified Anonymity is a privacy guarantee before it is a feature, and the README
   states it in full.** Three rules make it true, and a change that breaks any of them
-  breaks the promise rather than just the code: the address is never written anywhere
-  (only `HMAC(EDUCHAN_VERIFY_SECRET, normalised address)` is, as a uniqueness key); the
-  credential carries only a label, an expiry, and a random id; and nothing stored links a
-  credential to a post (within the limits the README states). Practical consequences when
-  editing `verify.go`, `store.go`, `0004_verification.sql`,
+  breaks the promise rather than just the code: the address is never written to the
+  database (only `HMAC(EDUCHAN_VERIFY_SECRET, normalised address)` is, as a uniqueness
+  key); the credential carries only a label, an expiry, and a random id; and nothing
+  stored links a credential to a post (within the limits the README states). Practical
+  consequences when editing `verify.go`, `store.go`, `0004_verification.sql`,
   `0015_verification_statistics.sql`, or `0016_vacuum_probe.sql`:
   - Never add a column to `verification_pending` or `verification_credentials` that could
     be joined to a post, and never add `created_at` or a "last used" — an issuance or use
@@ -1881,9 +1881,10 @@ written on, not just the code. Section numbers are design-recommendations.md's.
   - The trade-off `localStorage` buys that with is documented in the README: it is
     JS-readable where an HttpOnly cookie was not, which is acceptable because the CSP
     forbids inline scripts (`TestWebAssetsHaveNoInlineStylesOrScripts` keeps it that
-    way) and a stolen credential grants only posting under that label, and under the
-    poster ID the owner's badged posts have in each thread — no account, no list of the
-    owner's posts, no PII, and no route back to the address.
+    way) and a stolen credential grants only posting under that label, without the
+    captcha, and under the poster ID the owner's badged posts have in each thread — no
+    account, no list of the owner's posts, no PII, and nothing in it that gives the
+    address.
   - **Storage is `localStorage`, not `sessionStorage`, and that was a deliberate
     reversal.** Per-tab storage looks like the safer default, but the server issues a
     credential once and cannot reissue it, so a closed tab costs a full email round

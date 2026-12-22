@@ -1775,8 +1775,8 @@ func TestForgettingTheBrowserReachesEveryTab(t *testing.T) {
 	// What it says on /verify is what happened, and that what the browser held
 	// then is gone, not what the browser holds: a badge or a key stored since
 	// the forget stays, whenever the tab hears, and the page drawn may show
-	// that badge's panel under the notice. The words that say what the browser
-	// holds are said only under the button, in the tab it was pressed in.
+	// that badge's panel under the notice. The tab the button was pressed in
+	// says BROWSER_FORGOTTEN instead, under the button and nowhere else.
 	said := regexp.MustCompile(`\nconst BROWSER_FORGOTTEN_ELSEWHERE =\s+"([^"\\]*)";\n`).FindStringSubmatch(code)
 	if said == nil || !strings.Contains(said[1], "forgotten in another tab") || !strings.Contains(said[1], "held then") ||
 		strings.Contains(said[1], "no longer holds") || strings.Contains(said[1], "holds no") {
@@ -1786,7 +1786,7 @@ func TestForgettingTheBrowserReachesEveryTab(t *testing.T) {
 	if n := len(regexp.MustCompile(`\bBROWSER_FORGOTTEN\b`).FindAllString(code, -1)); n != 2 ||
 		!strings.Contains(code, "done.textContent = BROWSER_FORGOTTEN;") {
 		t.Errorf("app.js names BROWSER_FORGOTTEN %d times; want twice, the words and confirmBrowserForgotten, which "+
-			"says them under the button: said in a tab that hears the forget, they can be untrue of a badge stored since", n)
+			"says them under the button; a tab that hears the forget says BROWSER_FORGOTTEN_ELSEWHERE", n)
 	}
 	if fn := withoutComments(jsFunction(t, script, "forgetOnThisPage")); strings.Contains(strings.ToLower(fn), "storage") ||
 		strings.Contains(fn, "Credential(") {
@@ -3552,7 +3552,7 @@ func TestVerifyCodeBoxShowsWhileACodeIsPending(t *testing.T) {
 		}},
 		{"verifiedBadgeHTML", []string{
 			"function verifiedBadgeHTML(label) {",
-			"return `<span class=\"badge verified\" title=\"Institutional email verified; the address is not kept with the post\">" +
+			"return `<span class=\"badge verified\" title=\"Institutional email verified; the address itself is never stored\">" +
 				"Verified: ${esc(label)}</span>`;",
 			"}",
 		}},
@@ -3606,9 +3606,9 @@ func TestVerifyCodeBoxShowsWhileACodeIsPending(t *testing.T) {
 			`if (!held) return "";`,
 			"return `<label class=\"sage\"><input type=\"checkbox\" name=\"badge\" aria-describedby=\"f-badge-hint\" /> " +
 				"post with ${verifiedBadgeHTML(held.label)}</label>",
-			`<span class="hint" id="f-badge-hint">A badged post gets its own ID in each thread. A name or`,
-			"tripcode you also use without the badge would tie those posts to it, so the badge starts",
-			"with the name empty.</span>`;",
+			`<span class="hint" id="f-badge-hint">Your badged posts share an ID of their own in each`,
+			"thread. A name or tripcode you also use without the badge would tie your other posts to",
+			"them, so the badge starts with the name empty.</span>`;",
 			"}",
 		}},
 		{"storageGet", []string{

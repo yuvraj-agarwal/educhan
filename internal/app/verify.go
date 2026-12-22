@@ -23,11 +23,11 @@ import (
 // which address wrote which post — or, without testing a guessed address, which
 // address any record belongs to at all. That is a property of what is kept,
 // with the limits README.md sets out under "The privacy property, exactly":
-// timing, the label of an institution with only one stored credential, a
-// guessed address tested with the secret, and whoever changes the server or
-// records the requests it is sent.
+// timing, the label where only one of the institution's stored credentials had
+// been issued by the day of the post, a guessed address tested with the secret,
+// and whoever changes the server or records the requests it is sent.
 //
-// Three rules hold that up, and every function in this file is written to keep
+// Four rules hold that up, and every function in this file is written to keep
 // them true:
 //
 //  1. The address is never stored. It exists in memory for the length of one
@@ -43,14 +43,14 @@ import (
 //     that row.
 //  3. Nothing stored with a post refers to a credential but its badge, copied
 //     onto the post as text: a label every stored row of its institution
-//     shares, so it names a row only where the institution has no other. The
-//     verification tables reference no post, and using a credential updates no
-//     row, so there is no timestamp to line up against. A badged post's poster
-//     ID is derived from the random id inside the credential as presented,
-//     never from what the database keeps of it, so it ties a credential's posts
-//     together within one thread — as any poster's ID does — and can be
-//     recomputed only by someone holding the credential itself as well as the
-//     salt.
+//     shares, so it names a row only where no other of them had been issued by
+//     the day of the post. The verification tables reference no post, and using
+//     a credential updates no row, so there is no timestamp to line up against.
+//     A badged post's poster ID is derived from the random id inside the
+//     credential as presented, never from what the database keeps of it, so it
+//     ties a credential's posts together within one thread — as any poster's ID
+//     does — and can be recomputed only by someone holding the credential
+//     itself as well as the salt.
 //  4. The credential travels only when it is being used. It is handed to the
 //     client once and presented in a header on the posts that ask for a badge,
 //     so it is absent from every anonymous post, every page load, and every
@@ -106,7 +106,8 @@ var (
 // credential is what a verified poster holds. It is signed by the server and
 // opaque to everyone else, though not secret from its holder: the label and the
 // expiry are both things they already know. The address is not among them, and
-// neither is anything derived from it — id is random, not a hash of a mailbox.
+// neither is anything derived from it but the institution the label names — id
+// is random, not a hash of a mailbox.
 type credential struct {
 	Label   string `json:"label"`
 	ID      string `json:"id"`
@@ -526,10 +527,10 @@ func (a *App) credentialMAC(value string) []byte {
 	return hmacSum([]byte(a.cfg.VerifySecret), "credential:"+value)
 }
 
-// emailHash is the uniqueness key: the only thing derived from an address that
-// educhan keeps. It is keyed by the server secret, so a stolen database cannot
-// be tested against a list of addresses without it, and it is stored in a table
-// that references nothing.
+// emailHash is the uniqueness key: but for the institution's label, the only
+// thing derived from an address that educhan keeps. It is keyed by the server
+// secret, so a stolen database cannot be tested against a list of addresses
+// without it, and it is stored in a table that references nothing.
 func (a *App) emailHash(key string) []byte {
 	return hmacSum([]byte(a.cfg.VerifySecret), "email:"+key)
 }
