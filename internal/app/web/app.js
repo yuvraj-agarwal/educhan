@@ -78,9 +78,11 @@ const state = {
   route: { view: "home" },
   // The thread on screen, in the thread view.
   thread: null,
-  // enabled comes from the server; badge is read out of the credential this
-  // browser holds, which the server is never asked about outside of using it.
-  verification: { enabled: false, badge: null },
+  // enabled comes from the server, and answered says whether it has said yet:
+  // until it has, enabled is false only for want of an answer
+  // (loadVerification). badge is read out of the credential this browser
+  // holds, which the server is never asked about outside of using it.
+  verification: { answered: false, enabled: false, badge: null },
   // What this server takes, from GET /api/site: whether it accepts images at
   // all, the largest it accepts, and whether a post needs the captcha. Until
   // that answers, or if it never does, the picker is offered as it always was,
@@ -110,6 +112,12 @@ const el = {
 // when attempting to fetch resource") and says nothing a reader can use.
 const UNREACHABLE = "Couldn't reach educhan. Check your connection and try again.";
 
+function unreachableError() {
+  const err = new Error(UNREACHABLE);
+  err.unreachable = true;
+  return err;
+}
+
 // The server's own words for the two refusals of a post's image that the form
 // recovers from by taking the image off. web_invariants_test.go checks them
 // against what the server answers.
@@ -133,12 +141,19 @@ async function api(path, options = {}) {
   try {
     res = await fetch(path, init);
   } catch {
-    // No answer at all: offline, a dropped connection, a blocked request.
-    const err = new Error(UNREACHABLE);
-    err.unreachable = true;
-    throw err;
+    // No answer at all: offline, a dropped connection, a blocked request, or
+    // one given up when its signal fired (verifyDeadline).
+    throw unreachableError();
   }
-  const payload = res.status === 204 ? null : await res.json().catch(() => null);
+  // A request given up while its answer was still coming in has had no answer
+  // either, however much of it came: its body ends unread.
+  const payload =
+    res.status === 204
+      ? null
+      : await res.json().catch(() => {
+          if (init.signal && init.signal.aborted) throw unreachableError();
+          return null;
+        });
   if (!res.ok) {
     const err = new Error((payload && payload.error) || `${res.status} ${res.statusText}`);
     err.status = res.status;
@@ -153,17 +168,24 @@ async function api(path, options = {}) {
 // own message is kept; only the cases where it needs context are rewritten.
 // What was being sent stays in its form after a refusal, as far as the form
 // still holds it, so these say what it holds: hasText, whether it holds text,
-// and imageOff, why the image is gone when a redraw while the post was held
-// had release take it off ("" when it did not: holdForm). The caller adds
-// that to anything but the two refusals of the image itself (imageTakenOff).
-// action is what was refused — "post", or "code" for a verification code
-// request — so a cooldown tells the reader to do that again, not something
-// they were not doing.
-function errorMessage(err, { hasText = true, imageOff = "", action = "post" } = {}) {
-  // A post of only an image, which release took off: nothing is left of it.
-  const nothingLeft = !hasText && imageOff !== "";
+// hasImage, whether it holds an image, and imageOff, why the image is gone when
+// a redraw while the post was held had release take it off ("" when it did not:
+// holdForm). The caller adds that to anything but the two refusals of the image
+// itself (imageTakenOff). A form holds what it sent at the answer, but for what
+// release took off; a notice worded later, by a redraw or in place
+// (rewordRefusal), reads what the reader has left in it since, its text erased,
+// say, or its image taken out. action is what was refused — "post", or "code"
+// for a verification code request — so a cooldown tells the reader to do that
+// again, not something they were not doing. kept is false for a refusal said
+// over a form that was not the one sent, and so does not hold what was written:
+// a Verify step drawn again while its request was out (sayVerifyRefusal).
+function errorMessage(err, { hasText = true, hasImage = true, imageOff = "", action = "post", kept = true } = {}) {
+  // Nothing is left of the post, neither text nor image: an image-only post
+  // whose image release took off, say, or a text-only post whose text the
+  // reader has erased since.
+  const nothingLeft = !hasText && (imageOff !== "" || !hasImage);
   if (err.unreachable) {
-    return nothingLeft
+    return nothingLeft || !kept
       ? UNREACHABLE
       : hasText
         ? `${UNREACHABLE} What you wrote is still in the box.`
@@ -198,12 +220,13 @@ function errorMessage(err, { hasText = true, imageOff = "", action = "post" } = 
       ? `${UPLOADS_OFF_REASON} The image has been taken off your post. Post again to send the text on its own.`
       : `${UPLOADS_OFF_REASON} Write something to post text instead.`;
   }
-  // The captcha refused the fresh answer sent after it refused the first,
-  // which a working server does not: nothing was posted or sent, and pressing
-  // the button again solves another. A first refusal is answered by that
-  // second send or, when the form has gone or the browser was forgotten since
-  // the press, by an error marked notSent instead, which the callers answer
-  // without coming here.
+  // The captcha refused the fresh answer sent after it refused the first, which
+  // a working server does not: nothing was posted or sent, and pressing the
+  // button again solves another. A first refusal is answered by that second
+  // send or, when the form has gone or the browser was forgotten since the
+  // press, by an error marked notSent instead, which the callers answer without
+  // coming here, but for a post whose form had gone, in a browser not forgotten
+  // since the press (below).
   if (err.status === 403 && err.payload && err.payload.captcha) {
     if (action === "code") {
       return "The anti-spam check didn't go through, so no code was sent. Request a code again.";
@@ -214,6 +237,21 @@ function errorMessage(err, { hasText = true, imageOff = "", action = "post" } = 
     return hasText
       ? "The anti-spam check didn't go through, so nothing was posted. Your text is still in the box; post again."
       : "The anti-spam check didn't go through, so nothing was posted. Your image is still attached; post again.";
+  }
+  // A post not sent because its form had left the screen, the reader having
+  // gone to another page, is told so only by a redraw that carries its form
+  // held (captureDraft), after a post link's lookup into its thread say, as it
+  // puts its values back into its own page (restoreDraft) or keeps that page
+  // (render): on screen it would have gone, so it is told that nothing was
+  // posted and, unless it is left with nothing to post, neither text nor image,
+  // to post again.
+  if (err.notSent) {
+    if (nothingLeft) {
+      return "You left this page before the post went through, so nothing was posted.";
+    }
+    return hasText
+      ? "You left this page before the post went through, so nothing was posted. Your text is still in the box; post again."
+      : "You left this page before the post went through, so nothing was posted. Your image is still attached; post again.";
   }
   if (err.status === 403 && err.message === "thread is archived") {
     const kept = hasText ? " Your text is still in the box." : "";
@@ -356,6 +394,11 @@ function showNotice(message) {
 function clearNotice() {
   el.notice.hidden = true;
   el.notice.textContent = "";
+}
+
+// noticeSaid is what the notice on screen says, or "" when none is up.
+function noticeSaid() {
+  return el.notice.hidden ? "" : el.notice.querySelector(".notice-text").textContent;
 }
 
 // announce names the page for assistive tech, which otherwise gets no signal
@@ -1337,7 +1380,7 @@ const FIELD_IDS = { subject: "f-subject", name: "f-name", body: "f-body", image:
 
 // What a posting form says beside its button while the captcha is on: a form
 // that offers the badge says a badged post skips the check, and one without
-// the option, drawn so or with it since taken out (dropBadgeOption), does not.
+// the option, drawn so or with it since taken out (drawBadgeOption), does not.
 const CHECK_HINT = "Your browser does a quick anti-spam check first.";
 const CHECK_HINT_WITH_BADGE = "Unless the post carries your badge, your browser does a quick anti-spam check first.";
 
@@ -1391,18 +1434,11 @@ function formHTML({ kind, slug, thread = null, open = false }) {
     : `<label class="sage"><input type="checkbox" name="sage" /> sage (reply without bumping)</label>`;
   // Off by default and per post: a verified poster is anonymous unless they
   // say otherwise on this particular post, and the credential is sent only
-  // when they do.
+  // when they do. The box sits in a slot that says which badge it offers, or
+  // that it offers none, so that the post goes out under the badge the box
+  // named or not at all (offerHeldBadge).
   const held = state.verification.badge;
-  // A badged post takes its ID from the credential rather than the poster key,
-  // which is worth saying where the choice is made — and so is the one thing
-  // that would tie it to the unbadged posts all the same: a name or tripcode
-  // used on both. Ticking the box empties the Name field (badgeToggled).
-  const badge = held
-    ? `<label class="sage"><input type="checkbox" name="badge" aria-describedby="f-badge-hint" /> post with ${verifiedBadgeHTML(held.label)}</label>
-       <span class="hint" id="f-badge-hint">A badged post gets its own ID in each thread. A name or
-         tripcode you also use without the badge would tie those posts to it, so the badge starts
-         with the name empty.</span>`
-    : "";
+  const badge = `<span class="badge-option" data-badge-option="${held ? held.number : ""}">${badgeOptionHTML(held)}</span>`;
 
   // A site that takes no images gets no image field at all, rather than a
   // picker that every post using it would be refused for.
@@ -1457,55 +1493,137 @@ function formHTML({ kind, slug, thread = null, open = false }) {
     </details>`;
 }
 
-// dropBadgeOption takes the option to post with the badge out of a posting
-// form, with the hint under it, and words the form's note on the anti-spam
-// check as on a form drawn without the option: a note that still offered the
-// badge would describe an option that has gone, and tell whoever reads it
-// next that this browser held one. Focus on the box would go with it, to
-// nowhere, so it goes to the form's button, beside where the box was.
-function dropBadgeOption(form) {
-  const box = field(form, "badge");
-  const option = box && box.closest("label");
-  if (!option) {
-    if (box) box.checked = false;
-    return;
+// badgeOptionHTML is the posting form's badge box, for the badge held, or
+// nothing when there is none. A badged post takes its ID from the credential
+// rather than the poster key, which is worth saying where the choice is made —
+// and so is the one thing that would tie it to the unbadged posts all the
+// same: a name or tripcode used on both. Ticking the box empties the Name
+// field (badgeToggled).
+function badgeOptionHTML(held) {
+  if (!held) return "";
+  return `<label class="sage"><input type="checkbox" name="badge" aria-describedby="f-badge-hint" /> post with ${verifiedBadgeHTML(held.label)}</label>
+       <span class="hint" id="f-badge-hint">A badged post gets its own ID in each thread. A name or
+         tripcode you also use without the badge would tie those posts to it, so the badge starts
+         with the name empty.</span>`;
+}
+
+// badgeOffered is the number (from readBadge) of the badge a posting form's
+// box offers, or "" when the form offers none.
+function badgeOffered(form) {
+  const slot = form.querySelector("[data-badge-option]");
+  return slot ? slot.dataset.badgeOption : "";
+}
+
+// drawBadgeOption brings a posting form's badge box into line with the badge
+// this browser holds now. A form offers the badge held when it was drawn, and
+// the badge can change under it: Verify pressed for another address, and the
+// reader gone on to a board before the answer came, say, or the badge
+// forgotten, refused or replaced in another tab. That form went on saying "post
+// with" the badge before, while a post sent from it carried the new credential,
+// so a box ticked for one institution put the post out under another. Now a box
+// naming a badge no longer held is drawn again, unticked, for the badge held
+// now, or taken out when there is none, and the half-written post is left where
+// it is. The form's note on the anti-spam check is worded again to match, since
+// only a form that offers a badge says a badged post skips it. A box that had
+// the focus hands it to the box drawn in its place, or to the form's button
+// when there is none, rather than dropping it to the page. The Name field is
+// left as it is too: a remembered name or tripcode put back on a post written
+// to go out badged would tie it to the reader's unbadged posts. A box drawn
+// into a form held while its request is pending, whether or not it had a box
+// before, is drawn switched off, as holdForm switched off the controls that
+// were on, and switched on with them when the hold ends: what is sent was read
+// at the press, so a box ticked meanwhile would show a badge the post does not
+// carry. A box taken out of a held form stays out. It says whether the box it
+// drew over was ticked.
+function drawBadgeOption(form) {
+  const held = state.verification.badge;
+  const number = held ? held.number : "";
+  const slot = form.querySelector("[data-badge-option]");
+  if (!slot || slot.dataset.badgeOption === number) return false;
+  const box = slot.querySelector('input[name="badge"]');
+  const ticked = Boolean(box && box.checked);
+  const focused = slot.contains(document.activeElement);
+  slot.dataset.badgeOption = number;
+  slot.innerHTML = badgeOptionHTML(held);
+  const drawn = slot.querySelector('input[name="badge"]');
+  if (drawn && heldForms.has(form)) {
+    drawn.disabled = true;
+    heldForms.get(form).push(drawn);
   }
-  const focused = option.contains(document.activeElement);
-  option.remove();
-  form.querySelector("#f-badge-hint")?.remove();
   const check = form.querySelector("[data-check-hint]");
-  if (check) {
-    check.textContent = CHECK_HINT;
+  if (check) check.textContent = held ? CHECK_HINT_WITH_BADGE : CHECK_HINT;
+  const next = drawn || form.querySelector('button[type="submit"]');
+  if (focused && next) next.focus({ preventScroll: true });
+  return ticked;
+}
+
+// The posting forms whose ticked badge went from under them: their box drawn
+// again for the badge held now, unticked, or taken out (drawBadgeOption),
+// because another tab forgot, refused or replaced the badge
+// (followCredentialStorage), or this tab replaced it, refused it on a post from
+// another page or heard it was switched off or had run out, whether the form
+// was idle or its badged post was on its way, or by a press that found the page
+// holding a badge other than the one the box was drawn for (badgeOffered), or
+// drawn again by a redraw that offers another badge or none (restoreDraft), or
+// because the server refused it on the form's own post while the form was off
+// the screen, where the refusal says nothing then (submit); a redraw that
+// carries the form held says the refusal instead, as it puts its values back
+// into its own page, not carrying the note (restoreDraft), or keeps that page,
+// dropping it (render), unless a press refused before the note could refuse it,
+// as empty say, has dropped that refusal first, when the note stays, for the
+// form that redraw draws or the page it keeps. Said nothing, the form's next
+// press would post without the badge, under the ID the reader's other posts in
+// the thread without one share, which is what a badged post's own ID is there
+// to keep apart. So that press is refused, once, saying so (submit), and the
+// one after it posts. A badged post that goes through takes the note with it,
+// as does a refusal of it that tells the form, on screen, that its badge was
+// replaced, that notice being its one refusal (submit), or that notice worded
+// again, in place or by a redraw for the form it draws (rewordRefusal,
+// restoreDraft), and so does the reader ticking or unticking the box. Each is
+// kept with the number of the badge that went (badgeNumber), and the poster key
+// storage held then, for the notice to name that ID only while the key is the
+// same (badgeWithdrawnNotice). It lives with the form, and a draft carries it
+// across a re-render (formDraft, restoreDraft). Forget this browser drops it:
+// the key goes too, so the next post has an ID of its own.
+const badgeWithdrawn = new WeakMap();
+
+// withdrawBadgeOption is drawBadgeOption for a form whose badge has gone from
+// under it, noting the form in badgeWithdrawn if its box was ticked. A ticked
+// box drawn again unticked, in a form with some of the post in it, also starts
+// the puzzle the form now needs, as the reader's own untick would
+// (captchaBadgeToggled), so the press after the one the note refuses usually
+// finds it solved; but not with startNothing: as /verify is drawn over the form
+// (loadVerification), or a redraw puts a held form back (restoreDraft), since
+// drawing a page starts nothing, or as the form's own badged post is refused
+// while the form is off the screen, where nobody is writing in it (submit). A
+// form noted then starts it at the press the note refuses (submit). A box drawn
+// again for another badge or none, ticked or not, has a refusal the form was
+// told worded again for it while that is still the notice on screen
+// (rewordRefusal).
+function withdrawBadgeOption(form, startNothing) {
+  const offered = badgeOffered(form);
+  const key = storageGet(POSTER_KEY_STORAGE_KEY) || "";
+  const ticked = drawBadgeOption(form);
+  if (ticked) {
+    badgeWithdrawn.set(form, { number: offered, key });
   }
-  if (focused) {
-    form.querySelector('button[type="submit"]')?.focus({ preventScroll: true });
+  // A box drawn again, ticked or not, changes what a refusal the form was told
+  // can say about it (rewordRefusal).
+  if (badgeOffered(form) !== offered) {
+    rewordRefusal(form);
+  }
+  if (ticked && !startNothing && captchaFormNeedsIt(form) && captchaFormHasWriting(form)) {
+    prepareCaptcha();
   }
 }
 
-// The posting forms whose ticked badge went from under them: their option to
-// post with it taken out because another tab forgot, refused or replaced it
-// (followCredentialStorage), whether the form was idle or its badged post was
-// on its way, or drawn again by a redraw that offers another badge or none
-// (restoreDraft). Said nothing, the form's next press would post without the
-// badge, under the ID the reader's other posts in the thread without one
-// share, which is what a badged post's own ID is there to keep apart. So that
-// press is refused, once, saying so (submit), and the one after it posts. Each
-// is kept with the badge that went, by its token, and the poster key storage
-// held then, for the notice to name that ID only while the key is the same
-// (badgeWithdrawnNotice). It lives with the form, and a draft carries it
-// across a re-render (formDraft, restoreDraft). Forget this browser drops
-// it: the key goes too, so the next post has an ID of its own.
-const badgeWithdrawn = new WeakMap();
-
-// withdrawBadgeOption is dropBadgeOption for a badge that has gone from under
-// the form, offered, the one the page held and the box was drawn for, noting
-// the form in badgeWithdrawn if its box was ticked.
-function withdrawBadgeOption(form, offered) {
-  const box = field(form, "badge");
-  if (box && box.checked) {
-    badgeWithdrawn.set(form, { token: offered.token, key: storageGet(POSTER_KEY_STORAGE_KEY) || "" });
+// offerHeldBadge brings every posting form on screen but except into line
+// with the badge this browser holds now, whatever changed it, noting each form
+// whose ticked box that unticks (withdrawBadgeOption).
+function offerHeldBadge(startNothing = false, except = null) {
+  for (const form of el.main.querySelectorAll("form[data-kind]")) {
+    if (form !== except) withdrawBadgeOption(form, startNothing);
   }
-  dropBadgeOption(form);
 }
 
 // What a posting form says when its badge has gone from the browser and it
@@ -1513,24 +1631,88 @@ function withdrawBadgeOption(form, offered) {
 const BADGE_GONE = "Your badge is no longer available in this browser — verify again to post with it.";
 
 // badgeWithdrawnNotice is what the press of a form in badgeWithdrawn is told:
-// that the badge has gone, and what pressing again does. A reply then goes out
-// under the same ID as the reader's posts in the thread without a badge while
-// storage holds the poster key it held when the badge went, the key that ID is
-// made from: a forget in another tab that this one hears of only as the badge
-// going, in a browser without BroadcastChannel, takes the key away too, and a
-// new thread has no posts yet to share an ID with. A badge another tab stored
-// since is not offered on a form drawn before it, and on one drawn since it is
-// not ticked: ticking it is the reader's choice, and takes the note off.
+// that the badge has gone, and what pressing again does (pressedWithoutBadge).
+// The form offers the badge held now, if there is one, not ticked: ticking it
+// is the reader's choice, and takes the note off.
 function badgeWithdrawnNotice(form, { key }) {
-  const gone = !state.verification.badge
-    ? BADGE_GONE
-    : field(form, "badge")
-      ? "The badge you ticked for this post has gone from this browser, and the one this form now offers is not ticked."
-      : "The badge this form offered has gone from this browser, and the form offers no other.";
+  const held = state.verification.badge;
+  const gone = held
+    ? `The badge you ticked for this post has gone from this browser, and the one this form now offers, Verified: ${held.label}, is not ticked.`
+    : BADGE_GONE;
+  return `${gone} ${pressedWithoutBadge(form, key)}`;
+}
+
+// pressedWithoutBadge says what the next press of a form that has lost its
+// badge does: it posts without one. A reply then goes out under the same ID as
+// the reader's posts in the thread without a badge while storage holds key, the
+// poster key it held when the badge went, the key that ID is made from: a
+// forget in another tab that this one hears of only as the badge going, as a
+// tab does where storage would not take the emptying and the browser has no
+// BroadcastChannel (FORGET_CHANNEL), takes the key away too, and a new thread
+// has no posts yet to share an ID with.
+function pressedWithoutBadge(form, key) {
   const sameID = form.dataset.kind === "reply" && key !== "" && key === storageGet(POSTER_KEY_STORAGE_KEY);
   return sameID
-    ? `${gone} Pressing again posts this without a badge, under the same ID as the posts you make in this thread without one.`
-    : `${gone} Pressing again posts this without a badge.`;
+    ? "Pressing again posts this without a badge, under the same ID as the posts you make in this thread without one."
+    : "Pressing again posts this without a badge.";
+}
+
+// What a posting form says when the server refuses its badged post as expired
+// or revoked while storage holds another badge, verified since in this browser,
+// in another tab or in this one by a confirmation answered after the reader
+// left /verify, and the browser has not been forgotten since the press by the
+// time the form is told: storage holding that badge at the answer, or by the
+// time the notice is worded again, in place while it is on screen
+// (rewordRefusal) or by a redraw that draws the form again (restoreDraft), and
+// for a form answered off the screen, by the time a redraw tells it
+// (unsaidNotices). A badge stored after a forget is someone else's, so the form
+// is then told the server's words (submit).
+const BADGE_REPLACED = "The badge this post carried was replaced by one verified since in this browser, so nothing was posted.";
+
+// badgeReplacedNotice is that form's notice, in place of the server's, which
+// says to verify again: that would cost another emailed code, and replace the
+// badge the browser already holds. It is the form's one refusal for the badge
+// that went, so it says what pressing again does (pressedWithoutBadge), and how
+// to post with the new badge: the form offers it, not ticked (drawBadgeOption).
+// A post left with nothing in it, neither text nor image (errorMessage's
+// hasImage), has nothing to press again for, and the notice then says only what
+// went (imageTakenOff adds why, and to write something, for an image release
+// took off). It reads the badge held, the box of the form it is given, the
+// poster key and what the post holds when it is worded, as it is said: on
+// screen at the answer; for a form answered off the screen, by the redraw that
+// tells it, for the form drawn or kept then (unsaidNotices); again by a redraw
+// loading meanwhile that draws the form again while the notice is still up,
+// Update say, or that takes the image off, for the form it draws and the text
+// and image put back into it (restoreDraft); and again in place while it is
+// still the notice on screen, when the form's box is drawn again for another
+// badge or none, a badge verified or forgotten in another tab say, or the
+// browser is forgotten (rewordRefusal). Each time, the form loses a note left
+// on it since, the notice being its one refusal. Each of those can change by
+// then: with no badge held by then, forgotten since, it ends with what pressing
+// again does, there being no box to tick; with another, verified since, it
+// names that one, which the form offers; with the new badge's box ticked since,
+// it says that pressing again posts with that badge; and for a post left with
+// nothing in it since, its text erased say, it says only what went. The
+// reader's own changes to the form while the notice is on screen, a tick of its
+// box or its text erased say, do not word it again: the reader makes them with
+// the form in sight, the box ticked as the notice says to, and the notice, an
+// alert, would be heard again at each; the next wording reads them. In a
+// browser forgotten since the press, the form is told the server's words
+// instead (submit).
+function badgeReplacedNotice(form, { hasText, hasImage, imageOff }) {
+  if (!hasText && (imageOff !== "" || !hasImage)) {
+    return BADGE_REPLACED;
+  }
+  const held = state.verification.badge;
+  const box = field(form, "badge");
+  if (held && box && box.checked && badgeOffered(form) === held.number) {
+    return `${BADGE_REPLACED} The box for the new badge, Verified: ${held.label}, is ticked, so pressing again posts this with that badge.`;
+  }
+  const press = pressedWithoutBadge(form, storageGet(POSTER_KEY_STORAGE_KEY) || "");
+  if (!held) {
+    return `${BADGE_REPLACED} ${press}`;
+  }
+  return `${BADGE_REPLACED} ${press} To post it with the new badge, Verified: ${held.label}, tick its box.`;
 }
 
 /* File field behaviour ------------------------------------------------------ */
@@ -1540,8 +1722,9 @@ function isAcceptedImage(file) {
 }
 
 // setFile puts a dropped file into the form's file input, and says whether it
-// took it. Assigning a FileList needs a DataTransfer, which is also how the
-// draft is carried across a re-render.
+// took it, for the caller to show it (updateFileField). Assigning a FileList
+// needs a DataTransfer, which is also how the draft is carried across a
+// re-render.
 function setFile(field, file) {
   const input = field.querySelector(".file-input");
   if (!input || !file) {
@@ -1567,7 +1750,6 @@ function setFile(field, file) {
   } catch {
     return false;
   }
-  updateFileField(field);
   return true;
 }
 
@@ -1609,6 +1791,35 @@ function unblockFileField(field) {
   note.textContent = "";
   note.hidden = true;
   field.classList.remove("blocked");
+}
+
+// blockRefusedPicker switches off the picker of a form whose image the server
+// refused itself, the thread's image limit reached (limitReached) or uploads
+// switched off, with the reason, and puts the thread on screen, the form's own,
+// in step with what the refusal taught the page: on screen at the refusal
+// (submit), or for a form answered off the screen meanwhile on the page a
+// failed redraw keeps, form and all (render), or at the form's next press if
+// that comes first, unless an image has been attached since (submit). A page
+// drawn afresh draws both from what the server says by then, and needs neither.
+function blockRefusedPicker(form, limitReached) {
+  const fileField = form.querySelector("[data-file-field]");
+  const thread = state.thread;
+  if (limitReached) {
+    if (fileField) {
+      blockFileField(fileField, imageLimitReason(thread && thread.board));
+    }
+    // The summary line was drawn before the thread filled up; it says so now,
+    // as a fresh render of the thread would.
+    if (thread) {
+      thread.at_image_limit = true;
+      if (thread.board && thread.board.image_limit > 0) {
+        thread.images = Math.max(Number(thread.images) || 0, thread.board.image_limit);
+      }
+    }
+  } else if (fileField) {
+    blockFileField(fileField, UPLOADS_OFF_REASON);
+  }
+  redrawThreadCounts();
 }
 
 function clearFileField(field) {
@@ -1957,29 +2168,168 @@ async function renderArchive(route) {
 
 // Which half of the verification page is on screen. A code has been sent when
 // this is "code"; nothing about the address is kept here, only the badge it
-// would earn, so a reload starts over rather than resuming.
+// would earn, so a reload starts over rather than resuming. replacing is for
+// the address step alone: it was asked for over a badge this browser holds
+// ("Verify another address"), where the page would otherwise show that badge.
+// While a code is pending the code box shows whatever is held. ended is for the
+// address step too: why the code box it replaced has gone, when the server
+// dropped the code being typed (CODE_ENDED_NOTES). A request out from a step
+// marks it without changing it: solving, while a code request waits on its
+// puzzle, for the step drawn again to say so (verifyViewHTML); confirming,
+// while a code is being confirmed, and spentElsewhere, once another tab's
+// verification has put that code past use (codeSpentElsewhere). Nothing else
+// edits a step in place, and a change of step puts a new object here:
+// submitVerification tells an answer that is still wanted from one the reader
+// has moved on from by whether verifyStep is the object it was sent from.
 let verifyStep = { step: "email", label: "" };
 
-// Why the badge that was here has gone, when it is worth saying: it ran out, or
-// the server refused it. Shown once on the verification page, which is the only
-// page that can do anything about it.
+// The step a Verify request is out from, while it is out, and null otherwise
+// (submitVerification). The wait is kept here as well as on the buttons of the
+// form that sent it, because a reader who leaves the page and comes back before
+// the answer gets the step drawn afresh, and verifyViewHTML draws it waiting
+// from this. Drawn with live buttons, it let the reader give the step up while
+// the server was issuing its badge — for the same address, retiring the badge
+// held here — or send a second code while the page went on to show the first
+// one's box.
+let verifyBusy = null;
+
+// The last Verify request submitVerification took on, as a promise that settles
+// once it is done with that request, whatever the answer was and whether or not
+// it was sent. The next request, from whichever step, waits for it before it is
+// sent. An answer from a step the reader has left is dropped, but not the
+// cookie it carries: the server checks a code against the pending-code cookie
+// the browser holds, and the browser holds whichever one landed last. Sent side
+// by side, a code asked for from the address step that Forget this browser drew
+// could land before one still out from the step it replaced, and the code box
+// then on screen refused its own right code, spending its attempts, while the
+// server checked it against the other address. So the wait has to end, and
+// every request it can wait on is given up once its time is out
+// (verifyDeadline), and so is the puzzle a code request solves in its turn: its
+// challenge is asked for within the same time, and its workers give up after
+// CAPTCHA_TIMEOUT_MS (solveCaptcha). Without that, one request whose answer
+// never came, over a connection gone silent, held every later one from any step
+// until a reload, the fresh step Forget this browser draws included, while the
+// page said only that it was sending.
+let verifyRequest = Promise.resolve();
+
+// VERIFY_TIMEOUT_MS is how long a Verify request is given, from when it is
+// sent, before the page gives it up. Send code and Verify then say they
+// couldn't reach educhan (UNREACHABLE); the GET that asks whether verification
+// is on leaves the page with what the server said last (loadVerification), so a
+// badge just issued is still drawn and offered. It is longer than the server
+// takes to answer or give up — ten seconds to read a request's headers and
+// thirty to write its answer, in cmd/server/main.go — so a request given up is
+// one whose answer was not coming. Giving it up cancels it: an answer that
+// comes after is not taken, the pending-code cookie with it, so the request
+// that goes next still sets the cookie the browser keeps.
+const VERIFY_TIMEOUT_MS = 45000;
+
+// verifyDeadline is the signal a Verify request is sent with, which fires once
+// VERIFY_TIMEOUT_MS has passed, timed from when the request is sent: a code
+// request's puzzle before it is not counted (submitVerification). It is a
+// controller and a timer rather than AbortSignal.timeout, which Safari has only
+// since 16: the page opens on iPhones whose last update is iOS 15 (the age
+// screen's <dialog> needs 15.4), and there that call would throw before Send
+// code went out. The challenge a puzzle is solved from is asked for with it
+// too, following the signal that stops the puzzle (stop), since AbortSignal.any
+// is newer still: a code request waits for that puzzle in its turn, and every
+// Verify request after it waits for that turn (verifyRequest).
+function verifyDeadline(stop) {
+  const deadline = new AbortController();
+  setTimeout(() => deadline.abort(), VERIFY_TIMEOUT_MS);
+  if (stop) stop.addEventListener("abort", () => deadline.abort(), { once: true });
+  return deadline.signal;
+}
+
+// The step the Verify page was last drawn for, the first element of that
+// drawing, and when it was drawn (drawVerifyStep). Anything drawn into the
+// page since — the loading skeleton, or a page the reader left whose answer
+// came in late — takes that element out of it, which is how verifyStepOnScreen
+// tells a step still on screen from one that was drawn and then drawn over.
+// When it was drawn is how the page's click listener tells a press aimed at
+// the drawing from one aimed at what was there before it (VERIFY_SETTLE_MS).
+// A refusal said in the drawing moves it under the reader as a drawing does,
+// and that time is then when the refusal was said (refuseVerification).
+let verifyShown = { step: null, node: null, at: -Infinity };
+
+// VERIFY_SETTLE_MS is how long the Verify page's own buttons, each of which
+// moves the page to another step or forgets what this browser holds
+// (VERIFY_MOVES), take no press once a step has been drawn. A step is drawn in
+// place, so the button just pressed is gone from under the reader's finger,
+// and another can be drawn where it was: the second tap of a double tap, or a
+// second tap from a reader who thought the first did nothing, pressed that
+// one. On a phone, a double tap on Use a different address pressed Keep my
+// badge, drawn where it had been, and undid the reader's choice; on a wide
+// screen, a double click on Verify another address pressed Forget this
+// browser, which the shorter address step had brought up into its place, and
+// took the badge, the post key and the name. A press that soon after a drawing
+// was aimed at what was there before it — nobody reads a new step and aims at
+// one of its buttons in half a second — so it is let go, and a reader who did
+// mean it presses again. A refusal said in a step's form moves its buttons
+// too, and starts the same wait (refuseVerification).
+const VERIFY_SETTLE_MS = 500;
+const VERIFY_MOVES = [
+  '[data-action="forget-verification"]',
+  '[data-action="forget-browser"]',
+  '[data-action="verify-keep"]',
+  '[data-action="verify-again"]',
+  '[data-action="verify-restart"]',
+].join(", ");
+
+// VERIFY_ATTESTATION is the 18+ attestation, the one box the Verify page
+// draws. Its label holds the box and the sentence, so a press anywhere on it
+// ticks the box. The box is ticked by the reader alone and starts unticked on
+// every drawing (build plan 2.14), and a step drawn in place can put it where
+// the button just pressed was, so it lets a press go for VERIFY_SETTLE_MS as
+// the buttons do. Before, a double click on Use a different address ticked it
+// on a wide screen, where the address step, brought clear of the header,
+// moved the label under the pointer; and a double tap on Verify another
+// address could land on it on a phone. So could a double tap on Send code
+// with the box unticked, on a phone, once the refusal saying why scrolled the
+// label down into the button's place.
+const VERIFY_ATTESTATION = "label.attest";
+
+// A refusal of the request sent from a step, as its form says it: what it
+// says, the field it is about, and how (refuseVerification). It is kept with
+// the step so that the step drawn again says it again. The page can be drawn
+// again while an answer is on its way — the reader presses Verify in the
+// header, or leaves and comes back — and then the form that sent the request
+// has gone, and the step may not be drawn yet, when the refusal comes in. Like
+// the notice it belongs to one visit to the page: render() puts it away, and
+// sending the form again does too (clearVerifyRefusal).
+let verifyRefusal = null;
+
+// Why the badge that was here has gone, when it is worth saying: it ran out,
+// the server refused it, or the reader forgot it (CREDENTIAL_FORGOTTEN). Shown
+// once on the verification page, which is the only page that can do anything
+// about it: in the first step drawn there after it went (drawVerifyStep).
 let badgeLost = "";
 
-// How many times "Forget this browser" has been pressed, on this page or, where
-// the browser has BroadcastChannel, on any other educhan page open in it. A
-// request notes it at the press: one still waiting on its puzzle after another
-// press is not sent, and an answer that arrives after one keeps nothing.
-// Forgetting has to cover what was already on its way.
+const CREDENTIAL_FORGOTTEN = "This browser no longer holds a badge.";
+
+// How many times "Forget this browser" has been pressed, on this page or on any
+// other educhan page open in the browser that this one heard it from
+// (forgottenElsewhere). A request notes it at the press: one still waiting on
+// its puzzle after another press is not sent, and an answer that arrives after
+// one keeps nothing. Forgetting has to cover what was already on its way.
 let browserForgets = 0;
 
-// Every open educhan tab hears "Forget this browser" pressed in any other on
-// FORGET_CHANNEL, so a forget covers what the others hold and have on their
-// way, as it does its own. The one message is FORGET_MESSAGE, a constant: it
-// says nothing about anyone, only that the browser was forgotten.
+// How the other open educhan tabs hear "Forget this browser" pressed in one, so
+// that a forget covers what they hold and have on their way, as it does its
+// own. A tab hears each forget once. Where storage tells it of changes, it
+// hears the forget from storage, as the credential emptied there
+// (followCredentialStorage): by then its own view of storage has everything the
+// pressing tab cleared, as measured in Chromium (forgetBrowser), which is what
+// lets it tell what it stored itself since (storedHere). A message on
+// FORGET_CHANNEL, a BroadcastChannel, can reach a tab before its view of
+// storage has caught up, so the message is the hearing only for a tab that
+// storage tells nothing: FORGET_MESSAGE for one that cannot read storage, and
+// FORGET_UNSTORED for every tab, when storage would not take the emptying in
+// the tab the button was pressed in. Both are constants: they say nothing about
+// anyone, only that the browser was forgotten.
 const FORGET_CHANNEL = "educhan:forget-browser";
 const FORGET_MESSAGE = "forget";
-// What the page says once the browser has been forgotten.
-const BROWSER_FORGOTTEN = "This browser no longer holds your post key, your name or a badge.";
+const FORGET_UNSTORED = "forget-unstored";
 // What a posting form says when the browser was forgotten before its post went
 // through, which stops it going: while it waited on its puzzle for its first
 // send or, once the first had gone, before the second that the server's
@@ -1989,13 +2339,15 @@ const FORGOTTEN_BEFORE_SENDING = "This browser was forgotten before the post wen
 
 // What this tab has itself written to storage of what a forget removes, by
 // storage key: the credential, the poster key and the remembered name, each as
-// it was last written here. The tab a forget is pressed in removes all three
-// and then tells the others, so a tab that handled a confirmation or a post in
-// between may have written one back before it heard; when it hears, it removes
-// each that storage still holds as this tab wrote it (forgottenElsewhere). A
-// badge confirmed or a key made in another tab since the forget is never one,
-// however late it hears, since both are random; a name is compared by its
-// text, so the same name stored since by another tab goes too.
+// it was last written here. The tab a forget is pressed in removes all three,
+// and a tab that handled a confirmation or a post before it heard may have
+// written one back since; when it hears from storage, it removes each that its
+// view of storage still holds as this tab wrote it (forgottenElsewhere). That
+// view has the forget by then, as measured in Chromium (forgetBrowser), so what
+// this tab stored before the forget is never one, and nor is a badge confirmed
+// or a key made in another tab since, however late it hears, since both are
+// random; a name is compared by its text, so the same name stored since by
+// another tab goes too.
 const storedHere = new Map();
 
 // localStorage throws rather than degrading in some privacy modes, so every
@@ -2009,12 +2361,19 @@ function storedCredential() {
   }
 }
 
+// BADGE_NOT_STORED is what the page says when storage refuses a badge just
+// earned.
+const BADGE_NOT_STORED = "This browser will not let the page store your badge, so it cannot be used here.";
+
+// storeCredential stores a badge just earned, and says whether it could.
 function storeCredential(token) {
   try {
     localStorage.setItem(CREDENTIAL_STORAGE_KEY, token);
     storedHere.set(CREDENTIAL_STORAGE_KEY, token);
+    return true;
   } catch {
-    showNotice("This browser will not let the page store your badge, so it cannot be used here.");
+    showNotice(BADGE_NOT_STORED);
+    return false;
   }
 }
 
@@ -2033,15 +2392,14 @@ function forgetCredential() {
 // threads, and see which posts there were yours — and the remembered name,
 // with its tripcode secret. The age answer stays: it says nothing about any
 // post. Like forgetting the badge, it is entirely local.
-// It also cancels what is on its way (forgetOnThisPage), here and, through
-// FORGET_CHANNEL, in every other open tab that hears it: a code request or a
-// post still waiting on its puzzle is not sent, and a code request, a
+// It also cancels what is on its way (forgetOnThisPage), here and in every
+// other open tab, each as it hears the forget (FORGET_CHANNEL): a code request
+// or a post still waiting on its puzzle is not sent, and a code request, a
 // confirmation or a post sent before it keeps nothing when its answer comes
 // back after it, neither the badge the server issued nor the code step nor the
 // name, nor a note that a badge was lost.
 function forgetBrowser() {
   forgetOnThisPage();
-  forgetCredential();
   for (const key of [POSTER_KEY_STORAGE_KEY, NAME_STORAGE_KEY]) {
     try {
       localStorage.removeItem(key);
@@ -2049,29 +2407,51 @@ function forgetBrowser() {
       // Nothing was stored, so nothing needs removing.
     }
   }
-  // Storage is shared, and has been cleared here, so the other tabs remove
-  // only what storage still holds as they last wrote it themselves
-  // (storedHere): what they wrote back before they heard, or a name stored
-  // since in the same words.
+  // The credential goes last, and is emptied before it is removed. The emptying
+  // is what the other tabs hear the forget by (followCredentialStorage), and a
+  // tab's view of storage has, by the time it is told of a change, every change
+  // made before it (measured in Chromium; Firefox and WebKit were not): the key
+  // and the name are gone from the view too, so what a tab finds there as it
+  // stored it, it wrote back since (storedHere).
+  const emptied = emptyCredential();
+  forgetCredential();
+  // Posted either way. A tab that storage tells of the emptying leaves
+  // FORGET_MESSAGE alone; one that storage tells nothing hears the forget by
+  // it, as every tab does by FORGET_UNSTORED.
   if (forgetChannel) {
-    forgetChannel.postMessage(FORGET_MESSAGE);
+    forgetChannel.postMessage(emptied ? FORGET_MESSAGE : FORGET_UNSTORED);
+  }
+}
+
+// emptyCredential empties the stored credential, which is how the other tabs
+// hear a forget (followCredentialStorage), and says whether storage took it.
+// Storage tells the other tabs of a change only, so a credential it holds
+// emptied already, left so by a forget cut short before the removal, is removed
+// first.
+function emptyCredential() {
+  try {
+    if (localStorage.getItem(CREDENTIAL_STORAGE_KEY) === "") {
+      localStorage.removeItem(CREDENTIAL_STORAGE_KEY);
+    }
+    localStorage.setItem(CREDENTIAL_STORAGE_KEY, "");
+    return true;
+  } catch {
+    return false;
   }
 }
 
 // forgetOnThisPage is the part of forgetting the browser that a page holds
 // itself rather than in storage, run in the tab where it was pressed and in
-// every tab that hears it. It cancels what is on its way from the page
-// (browserForgets), a redraw's draft included (restoreDraft); drops the badge
-// read from storage, the poster key the page keeps for itself, what it noted
-// it stored, and the code step and the note about a lost badge, which would
-// greet the next person with the last one's institution; and, in every posting
-// form on screen, empties the Name, drawn with the forgotten name, which would
-// post under its tripcode, and takes out the option to post with the badge,
-// which names the institution as well. Nothing is said at a form's next press,
-// though the badge was ticked or the form noted after another tab took a badge
-// away (badgeWithdrawn): that would tell whoever presses it that this browser
-// held a badge, and with the poster key gone too the post has an ID of its
-// own, shared with none of the posts made before the forget.
+// every tab that hears it. It cancels what is on its way from the page: a post
+// or a redraw's draft by browserForgets (restoreDraft), and a Verify request
+// by moving the page to a new step, which drops an answer sent from the step
+// before (submitVerification). It drops the badge read from storage, the
+// poster key the page keeps for itself, what it noted it stored, and the code
+// step and the note about a lost badge, which would greet the next person
+// with the last one's institution; and forgets every posting form on screen
+// (forgetForm). A held form a redraw has taken off the screen, while a post
+// link's lookup draws its skeleton say, is forgotten as the redraw puts it
+// back (restoreDraft).
 function forgetOnThisPage() {
   browserForgets += 1;
   state.verification.badge = null;
@@ -2080,35 +2460,82 @@ function forgetOnThisPage() {
   pagePosterKey = "";
   storedHere.clear();
   for (const form of el.main.querySelectorAll("form[data-kind]")) {
-    const name = field(form, "name");
-    if (name) {
-      name.defaultValue = "";
-      name.value = "";
-    }
-    badgeWithdrawn.delete(form);
-    dropBadgeOption(form);
+    forgetForm(form);
   }
 }
 
+// forgetForm is what forgetting the browser does to a posting form: it empties
+// the Name, drawn with the forgotten name, which would post under its tripcode,
+// and takes out the option to post with the badge, which names the institution
+// as well (drawBadgeOption, the page holding no badge by then). Nothing is said
+// at the form's next press, though the badge was ticked or the form noted
+// (badgeWithdrawn), as after another tab took a badge away: that would tell
+// whoever presses it that this browser held a badge, and with the poster key
+// gone too the post has an ID of its own, shared with none of the posts made
+// before the forget. It notes the forget it did (forgottenAt). A refusal the
+// form was told, while it is still the notice on screen, is worded again for
+// the browser forgotten (rewordRefusal), so it names no badge the browser held:
+// the notice of a replaced badge gives way to the server's words, and the
+// badge's note said at a press before the forget goes, the badge and the ID it
+// speaks of gone with it.
+function forgetForm(form) {
+  const name = field(form, "name");
+  if (name) {
+    name.defaultValue = "";
+    name.value = "";
+  }
+  badgeWithdrawn.delete(form);
+  drawBadgeOption(form);
+  forgottenAt.set(form, browserForgets);
+  rewordRefusal(form);
+}
+
+// The forget that last reached each posting form, by form, as browserForgets
+// counted it (forgetForm). A held form a redraw carries across is forgotten as
+// it is put back only for a forget it missed while off the screen, not again
+// for one it had on screen: the Name it shows then was typed after that
+// forget, and a post pressed since may be going out under it (restoreDraft).
+const forgottenAt = new WeakMap();
+
 // forgottenElsewhere is a tab's answer to Forget this browser pressed in
-// another: what this tab wrote back to storage since that tab cleared it goes
-// (storedHere), and what the page holds goes, as it did there, and /verify,
-// when it is on screen here, is drawn again without the badge or the code
-// step. A badge or a key storage holds that this tab did not write stays,
-// whenever this tab hears: it was stored since the forget, by someone else. A
-// name stored since in the words this tab last wrote goes too, which forgets
-// more than it needs to, never less.
-function forgottenElsewhere() {
-  for (const [key, value] of storedHere) {
-    if (storageGet(key) === value) {
-      storageRemove(key);
+// another, run once for each forget, where the tab hears it (FORGET_CHANNEL):
+// at the credential emptied in storage (byStorage), or at the message, in a tab
+// that storage tells nothing. Heard from storage, what this tab wrote back
+// since that tab cleared it goes first (storedHere): the tab's view of storage
+// has the forget by then, as measured in Chromium (forgetBrowser), so one of
+// the three that it still holds as this tab stored it was stored after the
+// forget, before this tab heard. Heard from the message, nothing is compared: a
+// tab's view of storage can be behind the message, and what it then shows as
+// this tab's own may have gone from storage, a badge confirmed or a key made in
+// another tab since in its place, which the removal would take. Storage has no
+// removal that looks first, so the look and the removal are two steps here too:
+// if another tab stores over what this tab wrote back, and this tab hears the
+// forget before its view shows that, the removal takes the other tab's value,
+// which forgets more than it needs to, never less. Then what the page holds
+// goes, as it did in the tab the button was pressed in, and /verify, when it is
+// on screen here, is drawn again without the badge or the code step, unless the
+// reader has drawn another step there by the time the page has asked the server
+// (renderVerify). Its notice says why, at the top of the page: the reader was
+// not at the button that would say it below (confirmBrowserForgotten). A badge
+// or a key storage holds that this tab did not write stays, whenever this tab
+// hears: it was stored since the forget, by someone else. So the notice says
+// what was done, and that what the browser held then is gone, not what the
+// browser holds (BROWSER_FORGOTTEN_ELSEWHERE): /verify drawn again shows such a
+// badge's panel under it. A name stored since in the words this tab last wrote
+// goes too, which again forgets more than it needs to.
+function forgottenElsewhere(byStorage) {
+  if (byStorage) {
+    for (const [key, value] of storedHere) {
+      if (storageGet(key) === value) {
+        storageRemove(key);
+      }
     }
   }
   forgetOnThisPage();
-  if (state.route.view === "verify" && ageStatus() === "ok") {
-    renderVerify(state.route).then((drawn) => {
+  if (onVerifyPage() && ageStatus() === "ok") {
+    renderVerify().then((drawn) => {
       if (drawn) {
-        showNotice(BROWSER_FORGOTTEN);
+        showNotice(BROWSER_FORGOTTEN_ELSEWHERE);
       }
     });
   }
@@ -2116,9 +2543,8 @@ function forgottenElsewhere() {
 
 // forgetChannel is this tab's end of FORGET_CHANNEL, opened once at start-up,
 // or null in a browser without BroadcastChannel, or one that will not open it:
-// there a forget covers the tab it was pressed in, and the other tabs drop
-// only the badge, as they do for Forget this credential
-// (followCredentialStorage).
+// there the tabs hear a forget from storage alone, and a tab that storage tells
+// nothing does not hear it.
 const forgetChannel = openForgetChannel();
 
 function openForgetChannel() {
@@ -2128,8 +2554,8 @@ function openForgetChannel() {
   try {
     const channel = new BroadcastChannel(FORGET_CHANNEL);
     channel.addEventListener("message", (event) => {
-      if (event.data === FORGET_MESSAGE) {
-        forgottenElsewhere();
+      if (event.data === FORGET_UNSTORED || (event.data === FORGET_MESSAGE && !storageAnswers())) {
+        forgottenElsewhere(false);
       }
     });
     return channel;
@@ -2138,61 +2564,121 @@ function openForgetChannel() {
   }
 }
 
+// storageAnswers says whether this tab can read storage. One that cannot is
+// told nothing by it, a forget in another tab included.
+function storageAnswers() {
+  try {
+    localStorage.getItem(CREDENTIAL_STORAGE_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // followCredentialStorage is a tab's answer to the badge changing in another
 // tab of this browser: Forget this credential or Forget this browser pressed
-// there, the server refusing the badge there as run out or replaced, or
-// another address verified there. The browser holds one badge, in storage, so
-// this tab reads it again, and a badged post from here sends only the badge
-// the browser still holds; the next form or /verify page this tab draws shows
-// it. If that is not the one this tab offered, every posting form on screen
-// loses the option, which named the badge that has gone, and one that had it
-// ticked says so at its next press (withdrawBadgeOption); and /verify, when it
-// shows the badge panel, is drawn again. /verify showing the address step is
-// left as it is, whatever badge it was drawn over, so a reader filling it in,
-// or waiting on a code request, loses nothing. So is a code step, unless the
-// badge read in is one newly verified there (codeSpentElsewhere).
+// there, the server refusing the badge there as run out or replaced, or another
+// address verified there. The browser holds one badge, in storage, so this tab
+// reads it again, and a badged post from here sends only the badge the browser
+// still holds; the next form or /verify page this tab draws shows it. If that
+// is not the one this tab held, every posting form on screen offers the badge
+// read now, unticked, or none (drawBadgeOption), and one that had the badge
+// before ticked is noted to say so at its next press (withdrawBadgeOption,
+// badgeWithdrawn), as is a held form a redraw has taken off the screen, once it
+// is put back (restoreDraft); a refusal a form on screen was told, while it is
+// still the notice on screen, is worded again for the badge read now
+// (rewordRefusal); and /verify, when it shows the badge panel, is drawn again,
+// unless the reader has drawn another step there by the time the page has asked
+// the server (renderVerify). /verify showing the address step is left as it is,
+// whatever badge it was drawn over, so a reader filling it in, or waiting on a
+// code request, loses nothing, and what the page said there of a forget done in
+// this tab (CREDENTIAL_FORGOTTEN in that step, BROWSER_FORGOTTEN under its
+// button) stays as it was said. So is a code step, unless the badge read in is
+// one newly verified there (codeSpentElsewhere). An emptied credential is the
+// browser forgotten in another tab (forgetBrowser), and where this tab hears
+// the forget (forgottenElsewhere) in place of all this, which starts no puzzle,
+// since a forget heard as one starts nothing. The credential's removal after
+// it, and a badge verified since, are changes of badge like any other. So is
+// the removal by a forget whose emptying storage would not take, which this tab
+// is told of with nothing emptied before it: told before FORGET_UNSTORED
+// reaches it, or with no BroadcastChannel to bring that, it takes the badge out
+// of its forms as above, and a ticked one with something written or attached
+// starts the puzzle it then needs.
 function followCredentialStorage(event) {
   if (event.key !== CREDENTIAL_STORAGE_KEY && event.key !== null) {
     return;
   }
-  const offered = state.verification.badge;
-  state.verification.badge = state.verification.enabled ? readBadge() : null;
-  const held = state.verification.badge;
-  if (held && !(offered && held.token === offered.token)) {
-    codeSpentElsewhere();
-  }
-  if (!offered || (held && held.token === offered.token)) {
+  if (event.key === CREDENTIAL_STORAGE_KEY && event.newValue === "") {
+    forgottenElsewhere(true);
     return;
   }
-  for (const form of el.main.querySelectorAll("form[data-kind]")) {
-    withdrawBadgeOption(form, offered);
+  if (!readStoredBadge()) {
+    return;
   }
-  if (state.route.view === "verify" && ageStatus() === "ok" && el.main.querySelector('[data-action="forget-verification"]')) {
-    renderVerify(state.route);
+  offerHeldBadge();
+  const panel = el.main.querySelector('[data-action="forget-verification"]');
+  if (onVerifyPage() && ageStatus() === "ok" && panel) {
+    renderVerify();
   }
 }
 
 window.addEventListener("storage", followCredentialStorage);
 
-// What /verify says when the code step it showed is put away, the code having
-// been spent or replaced in another tab.
-const CODE_SPENT_ELSEWHERE = "An address was verified in another tab, so the code asked for here no longer works.";
+// readStoredBadge reads the badge storage holds into the page, as it stands
+// now, and says whether it is not the one the page held. A badge newly
+// verified in another tab puts away a code step this tab drew
+// (codeSpentElsewhere).
+function readStoredBadge() {
+  const offered = state.verification.badge;
+  state.verification.badge = state.verification.enabled ? readBadge() : null;
+  const held = state.verification.badge;
+  const changed = held ? !(offered && held.token === offered.token) : offered !== null;
+  if (held && changed) {
+    codeSpentElsewhere();
+  }
+  return changed;
+}
+
+// What /verify says when the code step it showed is put away after another tab
+// verified an address (codeSpentElsewhere), at once or once a confirmation of
+// the step from here, on its way meanwhile, is refused (submitVerification). It
+// says the two things that are so whenever it is shown, and not that the one
+// caused the other: a confirmation from here that reached the server first and
+// lost its answer spent the code itself.
+const CODE_SPENT_ELSEWHERE = "An address was verified in another tab, and the code asked for here no longer works.";
 
 // codeSpentElsewhere is a tab's answer to a badge newly verified in another:
 // the browser has one verification in progress at a time, held by its cookie,
-// so the code step this tab drew is for a code that verified the badge there
-// or was replaced by the one that did, and the server takes it no more. The
-// step goes, so /verify next shows the badge panel, and is drawn again now,
-// with a word on why, when the code step is on screen. A code request from
-// this tab still on its way is left to draw its code step: its code is the one
-// the server holds, asked for after that verification.
+// so a code step this tab drew, with no confirmation of it on its way, is for a
+// code that verified the badge there or was replaced by the one that did, and
+// the server takes it no more. The step goes, so /verify next shows the badge
+// panel, and is drawn again now, with a word on why, when a code step is on
+// screen, unless the reader has drawn another step there by the time the page
+// has asked the server (renderVerify): an address step the reader moved to
+// meanwhile is left as it is. A confirmation of the step already on its way
+// (Verify requests go one at a time, so there is at most one), counted on the
+// step (confirming) whether its form is still on screen or /verify has been
+// drawn again over it since, may have reached the server before the other
+// tab's verification and verified this tab's address, so it is left to its
+// answer: the step is only marked (spentElsewhere), and submitVerification
+// settles it. A success stores the badge it earned and draws the panel for it,
+// on /verify, once the page has asked the server; a refusal of any kind comes
+// back here, and the step goes as above. A code request from this tab still on
+// its way is not a code step yet, and draws its own when answered: the cookie
+// that answer sets holds the browser's verification from then on, and its code
+// is the one asked for.
 function codeSpentElsewhere() {
   if (verifyStep.step !== "code") {
     return;
   }
+  if (verifyStep.confirming > 0) {
+    verifyStep.spentElsewhere = true;
+    return;
+  }
   verifyStep = { step: "email", label: "" };
-  if (state.route.view === "verify" && ageStatus() === "ok" && el.main.querySelector('form[data-verify="confirm"]')) {
-    renderVerify(state.route).then((drawn) => {
+  const step = el.main.querySelector('form[data-verify="confirm"]');
+  if (onVerifyPage() && ageStatus() === "ok" && step) {
+    renderVerify().then((drawn) => {
       if (drawn) {
         showNotice(CODE_SPENT_ELSEWHERE);
       }
@@ -2202,7 +2688,9 @@ function codeSpentElsewhere() {
 
 // forgetBrowserHTML is the control for forgetBrowser, on the Verify page
 // whatever state verification is in, since the key and the name are there
-// for every poster.
+// for every poster. Its confirmation is said under the button
+// (confirmBrowserForgotten), where the reader is looking: on a phone the
+// notice at the top of the page is a screen or more above it.
 function forgetBrowserHTML() {
   return `
     <div class="verify-forget forget-browser" id="forget-browser">
@@ -2214,7 +2702,75 @@ function forgetBrowserHTML() {
         next post starts a new key, and with it new IDs. Posts you have made stay as they
         are.</p>
       <button class="btn danger" type="button" data-action="forget-browser">Forget this browser</button>
+      <p class="verify-done" id="forget-browser-done" role="status" tabindex="-1" hidden></p>
     </div>`;
+}
+
+const BROWSER_FORGOTTEN = "This browser no longer holds your post key, your name or a badge.";
+
+// What /verify says in a tab that hears Forget this browser from another
+// (forgottenElsewhere). It is worded as what happened, like
+// CODE_SPENT_ELSEWHERE, so it is so whenever the tab hears and whatever is
+// stored afterwards: a tab can hear late, over a badge or a key stored since
+// the forget, which stays, and a badge can be verified in another tab while the
+// notice is up. The tab the button was pressed in says BROWSER_FORGOTTEN under
+// it (confirmBrowserForgotten).
+const BROWSER_FORGOTTEN_ELSEWHERE =
+  "This browser was forgotten in another tab, and whatever post key, name and badge it held then are gone.";
+
+// revealClearOfHeader scrolls the page just far enough to bring el into view
+// clear of the sticky header. focus() and scrollIntoView() do not know about
+// the header: both take an element under it for one in view and leave it
+// there. The Verify page draws each step at the scroll position the last one
+// left, and on a phone, where the header wraps to three rows, a badge holder
+// who had scrolled down to "Verify another address" got the address field,
+// then the code box and its sentence, then the new badge, all drawn under the
+// header, with only the buttons below them in sight. The page moves only when
+// part of el is hidden, and by as little as it can; an el taller than the room
+// under the header is shown from its top. The header is measured rather than
+// assumed, since its height changes with the width and with the reader's text
+// size. Whatever is then focused is focused with preventScroll, so that
+// focus() does not move the page again.
+function revealClearOfHeader(el) {
+  const gap = 12;
+  const header = document.querySelector(".site-header");
+  const top = Math.max(0, header ? header.getBoundingClientRect().bottom : 0) + gap;
+  const bottom = window.innerHeight - gap;
+  const box = el.getBoundingClientRect();
+  if (box.top < top || box.height > bottom - top) {
+    window.scrollBy(0, box.top - top);
+  } else if (box.bottom > bottom) {
+    window.scrollBy(0, box.bottom - bottom);
+  }
+}
+
+// confirmBrowserForgotten says that Forget this browser did its work, in the
+// block the button is in, once the Verify page has been drawn again without
+// what was forgotten. The redrawn page took the button, and with it the
+// focus, so the confirmation takes both: it is brought into view and focused,
+// for a screen reader to read and a keyboard to go on from. What was drawn
+// above it may be shorter than what was there, and the block moves up with
+// it, so it is brought into view clear of the header.
+function confirmBrowserForgotten() {
+  const done = document.getElementById("forget-browser-done");
+  if (!done) return;
+  done.textContent = BROWSER_FORGOTTEN;
+  done.hidden = false;
+  revealClearOfHeader(done);
+  done.focus({ preventScroll: true });
+}
+
+// Each credential this page reads is numbered the first time it is read, and
+// keeps that number for the visit, however often it is read again. A posting
+// form's badge box carries the number of the badge it offers
+// (data-badge-option), which is how a form tells the badge it named from one
+// issued since (offerHeldBadge) without the credential going into the page.
+// The numbers are this page's own count and say nothing about any badge.
+const badgeNumbers = new Map();
+
+function badgeNumber(token) {
+  if (!badgeNumbers.has(token)) badgeNumbers.set(token, String(badgeNumbers.size + 1));
+  return badgeNumbers.get(token);
 }
 
 // readBadge decodes the claims out of the credential this browser holds. The
@@ -2249,28 +2805,52 @@ function readBadge() {
       badgeLost = "Your badge has expired.";
       return null;
     }
-    return { token, label: claims.label, expires };
+    return { token, label: claims.label, expires, number: badgeNumber(token) };
   } catch {
     forgetCredential();
     return null;
   }
 }
 
+// loadVerification asks the server whether verification is on here, and reads
+// the badge this browser holds when it is. Only an answer changes what the
+// page holds about the server. A request that got none — given up
+// (verifyDeadline), unreachable, or refused — says nothing about whether
+// verification is on, so what the server said last stands, and the badge is
+// read as it is after that answer; a body that could not be read is no answer
+// either. Taken as "off", the GET given up after a Verify drew "not
+// configured" where the badge just stored belonged, and took that badge off
+// every posting form, and the footer's Verify link away, for the rest of the
+// visit. With no answer yet, the page says it couldn't reach educhan rather
+// than that verification is not configured (verifyViewHTML).
 async function loadVerification() {
-  let enabled;
+  let answer = null;
   try {
     // The only thing worth asking the server: whether the feature exists here.
-    // What this browser holds is a local question with a local answer.
-    enabled = !!(await api("/api/verify")).enabled;
+    // What this browser holds is a local question with a local answer. An
+    // issued badge is drawn after this request, while the next Verify request
+    // waits, so it is given up in time like the others (verifyDeadline).
+    answer = await api("/api/verify", { signal: verifyDeadline() });
   } catch {
     // Verification is an extra; the board works without knowing about it. A
     // failed request withdraws nothing the page knew: the feature stays as the
     // last answer had it, off only until one has come, and the badge is read
     // from storage as after any answer, so one confirmed just before this
     // request is still offered.
-    enabled = state.verification.enabled;
   }
-  state.verification = { enabled, badge: enabled ? readBadge() : null };
+  // What the server said last is read once the request is over, not before
+  // it: another request to ask can have had its answer meanwhile.
+  const answered = !!answer || state.verification.answered;
+  const enabled = answer ? !!answer.enabled : state.verification.enabled;
+  state.verification = { answered, enabled, badge: enabled ? readBadge() : null };
+  // A posting form still on screen, the page before /verify while it is drawn,
+  // offers the badge it was drawn for: switched off on the server, run out, or
+  // replaced, that badge gives way to the one read now as for one gone in
+  // another tab (followCredentialStorage), but starts no puzzle: this is
+  // /verify being drawn over the form, and drawing a page never starts one. A
+  // form noted here and drawn again by a later render starts it at the press
+  // the note refuses.
+  offerHeldBadge(true);
   if (el.verifyFooter) {
     el.verifyFooter.hidden = !enabled;
   }
@@ -2288,6 +2868,102 @@ async function loadVerification() {
 const BADGE_AGE_REFUSAL =
   "The badge is for students aged 18 and over. You can still read and post anonymously without it.";
 const BADGE_AGE_REFUSED = "the badge is for students aged 18 and over; you can still read and post anonymously";
+
+// The server's refusals of a code after which no code is pending any more: it
+// has dropped the verification, so the code box can do nothing and the page
+// goes back to the address step, where a new code is asked for. They are known
+// by the server's own words, which TestClientKnowsWhenNoCodeIsPending checks
+// against what the server answers. A wrong code is not among them: the right
+// one still works, since the server answers the wrong code that spends the
+// last attempt with CODE_GUESSES_SPENT.
+//
+// An expired code reaches a browser as NO_CODE_PENDING, not CODE_EXPIRED: the
+// cookie a code is confirmed against lasts exactly as long as the code, so
+// once the code has expired the browser no longer sends it, and the server
+// cannot tell which verification it was. CODE_EXPIRED is left the moment
+// between the two (TestAnExpiredCodeIsSaidToHaveExpired).
+const NO_CODE_PENDING = "no verification in progress, request a code first";
+const CODE_EXPIRED = "that code has expired, request a new one";
+const CODE_GUESSES_SPENT = "too many wrong codes, request a new one";
+
+// Why the code box has gone, said in the address step that replaces it, next
+// to the field the reader is sent to. The notice at the top of the page is
+// not enough on its own: on a phone the box sits a screen below it, and the
+// box would turn into an empty address form with its reason out of sight.
+// NO_CODE_PENDING's note puts expiry first, since that is what it usually
+// means; otherwise the code was confirmed in another tab, or replaced by a
+// newer one asked for the same address somewhere else.
+const CODE_ENDED_NOTES = {
+  [NO_CODE_PENDING]: "That code has expired or can no longer be used.",
+  [CODE_EXPIRED]: "That code has expired.",
+  [CODE_GUESSES_SPENT]: "Too many wrong codes were tried, so that code no longer works.",
+};
+
+// Where a step's form says why it was refused: a wrong code, the 18+ box left
+// unticked, an address the allowlist does not know, a cooldown, no answer. It
+// sits under the form's fields, above its buttons, so it is next to the field
+// it is about and in view of the button just pressed, and the fields are
+// described by it. The notice at the top of the page was a screen above the
+// form on a phone: a wrong code changed nothing in view but the button's
+// label, and focus fell to the page.
+const VERIFY_REFUSED_HTML = `<p class="verify-refused" id="f-verify-refused" role="alert" hidden></p>`;
+
+// What a step's submit button says while its request is out: in the form that
+// sent it (submitVerification), and in the step drawn again for a reader who
+// came back to the page before the answer (verifyViewHTML). VERIFY_SOLVING is
+// what Send code says before that, while the request waits on its puzzle
+// (sendWithCaptcha), as a posting form's button does.
+const VERIFY_SENDING = "Sending…";
+const VERIFY_CHECKING = "Verifying…";
+const VERIFY_SOLVING = "Checking…";
+
+// refuseVerification says why the form was refused, in the form, and puts the
+// reader back in the field it is about. invalid marks that field as what was
+// refused, rather than the moment (a cooldown, a dropped connection); select
+// selects what was typed there, for a code to be typed again whole. The form
+// is brought into view clear of the header, and with it the field, the
+// refusal under it and the button that was pressed.
+//
+// Saying it moves the step under the reader's finger, though nothing is drawn:
+// the refusal opens above the buttons, and bringing the form clear of the
+// header scrolls the page, down or up. So the step's buttons and its
+// attestation let a press go for VERIFY_SETTLE_MS from here, as they do once a
+// step is drawn (verifyShown). On a phone, the second tap of a double tap on
+// Verify, a wrong code refused, pressed Keep my badge, which the scroll had
+// brought up into Verify's place, and the code box went with the code still
+// pending; and the second tap on Send code with the 18+ box unticked ticked
+// it, its label brought down into Send code's place, under the refusal
+// saying why it had to be ticked.
+function refuseVerification(form, message, target, { invalid = false, select = false } = {}) {
+  const why = form.querySelector(".verify-refused");
+  why.textContent = message;
+  why.hidden = false;
+  revealClearOfHeader(form);
+  verifyShown.at = performance.now();
+  if (!target) return;
+  if (invalid) target.setAttribute("aria-invalid", "true");
+  target.focus({ preventScroll: true });
+  if (select) target.select();
+}
+
+// clearVerifyRefusal takes a refusal back down when the form is sent again,
+// and forgets it, so the step drawn again does not say it.
+function clearVerifyRefusal(form) {
+  verifyRefusal = null;
+  const why = form.querySelector(".verify-refused");
+  why.hidden = true;
+  why.textContent = "";
+  for (const input of form.querySelectorAll('[aria-invalid="true"]')) input.removeAttribute("aria-invalid");
+}
+
+// onVerifyPage says whether the Verify page is still the one on screen. Its
+// requests can outlast it: a reader who presses Send code or Verify and then
+// follows a link is on another page by the time the answer comes, and the
+// answer must not draw the Verify page over that one. A reader who stays on
+// the page but moves it to another step is submitVerification's sentFrom.
+function onVerifyPage() {
+  return state.route.view === "verify";
+}
 
 // The claim the page is making, in the words the README uses. It belongs on
 // screen next to the form, not only in the repository. Who the badge is for
@@ -2314,28 +2990,85 @@ const VERIFY_INTRO = `
     on the posts you tick it for &mdash; never on the ones you don't.
   </p>`;
 
+// badgeLostHTML says why the badge that was here has gone (badgeLost), at the
+// top of the step drawn without it, then what the reader can do there. The
+// code step says it as well as the address step: a badge can run out while a
+// code for another is on its way, and the code step drawn again then lost its
+// Keep my badge button with nothing to say why.
+function badgeLostHTML(then) {
+  return badgeLost ? `<p class="verify-note" id="badge-lost" tabindex="-1">${esc(badgeLost)} ${esc(then)}</p>` : "";
+}
+
 function verifyViewHTML() {
   const v = state.verification;
 
+  // Off here, or not known to be on: the server said it is off, or every time
+  // the page asked it got no answer (loadVerification), and then it says it
+  // couldn't reach educhan, not that the server is not configured for it.
+  // Forget this browser is local, and stays on offer either way.
   if (!v.enabled) {
     return `
       <div class="board-head"><h1>Institutional verification</h1></div>
       ${VERIFY_INTRO}
-      <p class="empty">Verification is not configured on this server.</p>
+      <p class="empty">${v.answered ? "Verification is not configured on this server." : esc(UNREACHABLE)}</p>
       ${forgetBrowserHTML()}`;
   }
 
-  // The badge panel, unless the reader is replacing the badge or a code is
-  // pending: a code asked for over a badge, after Verify another address or
-  // with its request on its way while another tab verified one, is typed in
-  // all the same, since the badge it earns replaces the one held. A code step
-  // drawn before another tab verified a badge is put away (codeSpentElsewhere).
-  if (v.badge && !verifyStep.replacing && verifyStep.step !== "code") {
+  // A request from this step is still out, and the step is being drawn again
+  // for a reader who left the page and came back before the answer. Its form
+  // is drawn as the one that sent it is: every button in it waiting, and the
+  // submit button saying what it waits for, so nothing in the form can give
+  // the step up, or send from it again, while the server acts on the request.
+  // Forget this browser is outside the form and stays live.
+  const busy = verifyBusy === verifyStep;
+  const wait = busy ? " disabled" : "";
+
+  // While a badge held here is being replaced, either step can go back to it:
+  // asking for a new badge retires nothing until the new one is confirmed.
+  const keep = v.badge
+    ? `<button class="btn subtle" type="button" data-action="verify-keep"${wait}>Keep my badge</button>`
+    : "";
+
+  // A code is pending: the box to type it in is the page until the code is
+  // confirmed or given up, whether or not this browser already holds a badge.
+  // A badge held here is replaced only once the new one is confirmed, so it is
+  // no reason to hide the box, and this step is decided on verifyStep.step
+  // alone: a badge holder who asked for a code once saw the badge panel in its
+  // place, with nowhere to type the code.
+  if (verifyStep.step === "code") {
+    return `
+      <div class="board-head"><h1>Institutional verification</h1></div>
+      ${VERIFY_INTRO}
+      ${badgeLostHTML("The code on its way earns you a new one.")}
+      <form class="verify-panel fields" data-verify="confirm">
+        <p>A code is on its way. It earns you ${verifiedBadgeHTML(verifyStep.label)} and expires shortly.</p>
+        <div class="field">
+          <label class="label" for="f-code">Code from the email</label>
+          <input type="text" id="f-code" name="code" inputmode="numeric" autocomplete="one-time-code"
+                 maxlength="12" placeholder="6 digits" required aria-describedby="f-verify-refused" />
+        </div>
+        ${VERIFY_REFUSED_HTML}
+        <div class="actions">
+          <button class="btn primary" type="submit"${wait}>${busy ? VERIFY_CHECKING : "Verify"}</button>
+          <button class="btn subtle" type="button" data-action="verify-restart"${wait}>Use a different address</button>
+          ${keep}
+        </div>
+      </form>
+      ${forgetBrowserHTML()}`;
+  }
+
+  // The badge panel, unless the reader is replacing the badge: a code asked
+  // for over a badge, after Verify another address or with its request on its
+  // way while another tab verified one, is typed in all the same, in the code
+  // step above, since the badge it earns replaces the one held. A code step
+  // drawn before another tab verified a badge is put away, once any
+  // confirmation of it on its way is answered (codeSpentElsewhere).
+  if (v.badge && !verifyStep.replacing) {
     return `
       <div class="board-head"><h1>Institutional verification</h1></div>
       ${VERIFY_INTRO}
       <div class="verify-panel">
-        <p>Your badge in this browser is ${verifiedBadgeHTML(v.badge.label)}, good until
+        <p id="verify-badge" tabindex="-1">Your badge in this browser is ${verifiedBadgeHTML(v.badge.label)}, good until
           ${timeHTML(v.badge.expires.toISOString())}.</p>
         <p class="muted">
           Tick &ldquo;post with&rdquo; on the posting form to use it. It is kept
@@ -2362,65 +3095,150 @@ function verifyViewHTML() {
       ${forgetBrowserHTML()}`;
   }
 
-  if (verifyStep.step === "code") {
-    return `
-      <div class="board-head"><h1>Institutional verification</h1></div>
-      ${VERIFY_INTRO}
-      <form class="verify-panel fields" data-verify="confirm">
-        <p>A code is on its way. It earns you ${verifiedBadgeHTML(verifyStep.label)} and expires shortly.</p>
-        <div class="field">
-          <label class="label" for="f-code">Code from the email</label>
-          <input type="text" id="f-code" name="code" inputmode="numeric" autocomplete="one-time-code"
-                 maxlength="12" placeholder="6 digits" required />
-        </div>
-        <div class="actions">
-          <button class="btn primary" type="submit">Verify</button>
-          <button class="btn subtle" type="button" data-action="verify-restart">Use a different address</button>
-        </div>
-      </form>
-      ${forgetBrowserHTML()}`;
-  }
-
-  const lost = badgeLost
-    ? `<p class="verify-note">${esc(badgeLost)} Verify again to get a new one.</p>`
+  // The code box this step replaced, and why it went, said at the top of the
+  // form, where the box was, and read out with the address field, as is the
+  // form's refusal once there is one.
+  const ended = verifyStep.ended
+    ? `<p class="verify-ended" id="f-email-ended">${esc(verifyStep.ended)} Send a new code to carry on.</p>`
     : "";
+  const endedRef = verifyStep.ended ? "f-email-ended f-verify-refused" : "f-verify-refused";
 
   return `
     <div class="board-head"><h1>Institutional verification</h1></div>
     ${VERIFY_INTRO}
-    ${lost}
+    ${badgeLostHTML("Verify again to get a new one.")}
     <form class="verify-panel fields" data-verify="request">
+      ${ended}
       <div class="field">
         <label class="label" for="f-email">Institutional email</label>
         <input type="email" id="f-email" name="email" maxlength="254" autocomplete="email"
-               placeholder="you@institution.edu" required />
+               placeholder="you@institution.edu" required aria-describedby="${endedRef}" />
         <span class="hint">Academic domains only &mdash; .edu, .ac.in, .ac.uk, .edu.au and others.</span>
       </div>
       <label class="attest" for="f-adult">
-        <input type="checkbox" id="f-adult" name="adult" autocomplete="off" />
+        <input type="checkbox" id="f-adult" name="adult" autocomplete="off" aria-describedby="f-verify-refused" />
         <span>I confirm I am 18 or over</span>
       </label>
+      ${VERIFY_REFUSED_HTML}
       <div class="actions">
-        <button class="btn primary" type="submit">Send code</button>
+        <button class="btn primary" type="submit"${wait}>${busy ? (verifyStep.solving ? VERIFY_SOLVING : VERIFY_SENDING) : "Send code"}</button>
+        ${keep}
       </div>
     </form>
     ${forgetBrowserHTML()}`;
 }
 
-// renderVerify draws /verify for route, the render or the press that asked for
-// it, unless a newer render has begun while it asked the server: then, like
-// the other views, it draws nothing and says nothing (overtaken). It returns
-// whether it drew.
-async function renderVerify(route) {
-  await loadVerification();
-  if (overtaken(route)) {
-    return false;
-  }
+// drawVerifyStep draws the Verify page for the step it is on, in place of
+// whatever the page shows, and notes what it drew and when (verifyShown). Every
+// drawing of a Verify step goes through here, so this is where why a badge went
+// (badgeLost) is said once and then put away: the address step and the code
+// step say it, and a badge panel drawn instead is for a badge held since.
+// Said and put away only in renderVerify, it was lost to the code step, which
+// did not say it, and never said by Keep my badge, which draws in place. It is
+// also where the page notes what it was drawn for as a render notes it
+// (drawnFor), with no thread and no image open, so that a press of its form is
+// judged on that page (submitVerification) whatever the drawing replaced: the
+// page a render of /verify still loading has yet to replace, say, or, for a
+// drawing after a forget, the error of a /verify that would not load, which
+// notes nothing. It notes that only while the Verify page is the one on screen
+// (onVerifyPage), as every caller draws it: a step drawn over a page the reader
+// is leaving, still on screen while the next loads, would have its press judged
+// on the page they went to, and sent from there.
+function drawVerifyStep() {
   el.main.innerHTML = verifyViewHTML();
-  // Explained once, on the page that can do something about it.
+  verifyShown = { step: verifyStep, node: el.main.firstElementChild, at: performance.now() };
+  state.thread = null;
+  expandedLink = null;
+  if (onVerifyPage()) {
+    drawnFor = { path: renderedPath, route: state.route, thread: null };
+  }
   badgeLost = "";
+}
+
+// verifyStepOnScreen says whether the page still shows the drawing made for
+// the step it is on: drawn for that step, and not drawn over since.
+function verifyStepOnScreen() {
+  return verifyShown.step === verifyStep && el.main.contains(verifyShown.node);
+}
+
+// sayVerifyRefusal says the refusal kept with the step (verifyRefusal) in the
+// step's form, when there is one for the step the page is on. sentIt says the
+// form is the one that sent the request, which still holds what was typed in
+// it. Any other is the step drawn again, its fields empty, since nothing typed
+// is kept with the step, so it is told the refusal without "What you wrote is
+// still in the box" (redrawn): said there, under an empty field with the focus
+// in it, that told the reader their address or code was where it was not.
+function sayVerifyRefusal(form, sentIt = false) {
+  const refused = verifyRefusal;
+  if (!refused || refused.step !== verifyStep) return;
+  refuseVerification(form, sentIt ? refused.message : refused.redrawn, field(form, refused.about), refused);
+}
+
+// renderVerify draws the Verify page once it has asked the server whether
+// verification is on here, and says whether it did. render() comes here for a
+// reader arriving at the page, and the page's own buttons and answers come here
+// to draw a step after that request, as do the changes this tab hears of from
+// another (forgottenElsewhere, followCredentialStorage, codeSpentElsewhere) and
+// a badge refused on a post sent from another page (submit). The reader can
+// leave while it asks — after pressing Verify, say, since an issued badge is
+// drawn through here — and then nothing is drawn over the page they went to.
+// Nothing is drawn or said either once a newer render has begun while it asks,
+// for Verify in the header pressed again, say (overtaken): as for the other
+// views, the page is that render's to draw.
+//
+// The page can also move to another step while it asks, and be drawn for that
+// step in place, by an answer, a button or a forget heard from another tab.
+// That drawing, while it is on screen, is left alone: drawing the step again
+// would take away what was said there and where the reader was put. Forget this
+// browser pressed while an issued badge was being drawn had its confirmation
+// wiped, and the focus with it, by the badge's late redraw. But a drawing that
+// has itself been drawn over is drawn again. A code box drawn while render()
+// was still asking was replaced by the page the reader had just left, whose
+// answer came in late, or by the loading skeleton; left out, it was nowhere,
+// and that page stayed under the Verify address until the reader went somewhere
+// else.
+//
+// The page is titled whether or not it is drawn here: render() titles each page
+// as it draws it, and the drawing left alone is one it did not make.
+async function renderVerify() {
+  const step = verifyStep;
+  const route = state.route;
+  await loadVerification();
+  if (!onVerifyPage() || overtaken(route)) return false;
   announce("Institutional verification");
+  if (verifyStep !== step && verifyStepOnScreen()) return false;
+  drawVerifyStep();
+  const form = el.main.querySelector("form[data-verify]");
+  if (form) sayVerifyRefusal(form);
   return true;
+}
+
+// showVerifyField brings a step's form, freshly drawn in place of another,
+// into view clear of the header, from what it opens with to its buttons, and
+// puts the reader in its field: the code box once a code is sent, the address
+// field when another address is asked for.
+function showVerifyField(id) {
+  const input = document.getElementById(id);
+  if (!input) return;
+  revealClearOfHeader(input.form);
+  input.focus({ preventScroll: true });
+}
+
+// showHeldBadge brings the badge panel's first line, the badge this browser
+// holds, into view clear of the header and focuses it, once the panel is drawn
+// for a badge just issued, or kept rather than replaced. That line is what
+// changed: the rest of the panel reads the same whichever badge is held, so
+// with the line out of sight a replaced badge looked like nothing had happened.
+// On a phone the panel runs past the foot of the screen, so a control further
+// down would be focused out of sight. The badge can have gone by the time the
+// panel would be drawn — run out while the page was on another step — and the
+// address step drawn in its place opens by saying so (badgeLost): that is
+// what is shown and focused then.
+function showHeldBadge() {
+  const held = document.getElementById("verify-badge") || document.getElementById("badge-lost");
+  if (!held) return;
+  revealClearOfHeader(held);
+  held.focus({ preventScroll: true });
 }
 
 /* Rules and FAQ ------------------------------------------------------------ */
@@ -2591,8 +3409,10 @@ const FAQ_SECTIONS = [
           connection. They aren't written to its logs or its database, and posts aren't
           stored with one. When you post, ask for a badge code or start the
           <a href="#faq-check">anti-spam check</a>, the server holds your IP address in its
-          memory, and only there, so it can stop anyone doing any of these too often. Once it
-          no longer needs it for that, it clears it out the next time it tidies up.</li>
+          memory, and only there, so it can stop anyone doing any of these too often. For a
+          newer (IPv6) address it holds only the first part, the part that names your home or
+          campus network. Once it no longer needs it for that, it clears it out the next time
+          it tidies up.</li>
         <li>educhan never asks for your email address unless you want a badge, and even then
           it keeps only a scrambled fingerprint of it, never the address itself
           (<a href="#faq-badge">more about the badge</a>).</li>
@@ -3089,20 +3909,32 @@ function endLoading() {
 
 // beginLoading dims the current view and only falls back to a skeleton if the
 // request is slow enough to notice, which keeps fast navigations from flashing.
-// With skeleton false the current view stays, dimmed, however long it takes.
-// The skeleton is drawn, and the finish it returns takes the dimming off, only
-// while its render is still the latest: an overtaken render's skeleton would
-// blank the newer page for good, since the overtaken render then draws
-// nothing, and its finish would show a newer render still loading, a kept page
-// say, as loaded. The latest is counted rather than asked of overtaken: a kept
-// page whose redraw fails puts back the route it was drawn for, which
-// overtakes that redraw too.
-function beginLoading({ skeleton = true } = {}) {
+// skeleton says, when that time comes, whether to draw it: while it says no,
+// the current view stays, dimmed, however long it takes. The skeleton is drawn,
+// and the finish it returns takes the dimming off, only while its render is
+// still the latest: an overtaken render's skeleton would blank the newer page
+// for good, since the overtaken render then draws nothing, and its finish would
+// show a newer render still loading, a kept page say, as loaded. The latest is
+// counted rather than asked of overtaken: a kept page whose redraw fails puts
+// back the route it was drawn for, which overtakes that redraw too. A skeleton
+// drawn leaves the page it replaces (leavePage).
+//
+// The skeleton stands in for the view it dims, and for nothing drawn since: a
+// Verify step that an answer drew in place while the page was loading stays
+// as it was drawn, with the field it put the reader in, rather than going
+// under a skeleton to be drawn again without it (renderVerify), and so does
+// /verify drawn again for a forget heard from another tab while a render of it
+// loads (forgottenElsewhere). What it hands back runs once the page is drawn,
+// a pending code's box included, so it is held whole
+// (TestVerifyCodeBoxShowsWhileACodeIsPending).
+function beginLoading({ skeleton = () => true } = {}) {
   const begun = rendersBegun;
   el.main.setAttribute("aria-busy", "true");
+  const dimmed = el.main.firstChild;
   loadingTimer = setTimeout(() => {
-    if (skeleton && begun === rendersBegun) {
+    if (begun === rendersBegun && el.main.firstChild === dimmed && skeleton()) {
       el.main.innerHTML = '<div class="skeleton"><div class="skeleton-row"></div><div class="skeleton-row"></div><div class="skeleton-row"></div></div>';
+      leavePage();
     }
   }, 250);
   return () => {
@@ -3121,13 +3953,24 @@ async function resolvePost(route) {
 
 // overtaken says whether a newer render has begun since the one for route. An
 // overtaken render draws nothing, loaded or not, and leaves the screen to the
-// newer one: the board, thread and /verify views ask once their request is
-// answered, /verify drawn again after a forget or a confirmation too, and
-// render after the board list and before anything else it does to the page. A
-// redraw that fails and keeps its page puts back the route that page was drawn
-// for, which overtakes every render still loading.
+// newer one: the board and thread views ask once their request is answered,
+// and render after the board list and before anything else it does to the
+// page. A redraw that fails and keeps its page puts back the route that page
+// was drawn for, which overtakes every render still loading. /verify asks once
+// it has asked the server, for a render or a redraw of the page alike, and asks
+// too whether it is still the page on screen, and whether the reader has drawn
+// another step there meanwhile (renderVerify).
 function overtaken(route) {
   return state.route !== route;
+}
+
+// leavePage forgets what the page on screen gave its controls to read, its
+// thread and the image open on it, as render draws the skeleton, the age screen
+// or an error in its place. A page drawn in its place sets both for itself
+// (render, drawVerifyStep).
+function leavePage() {
+  state.thread = null;
+  expandedLink = null;
 }
 
 // The draft defaults to whatever is on screen now; a render that hands over to
@@ -3149,25 +3992,44 @@ async function render({ draft = captureDraft() } = {}) {
   // loading ends (beginLoading).
   rendersBegun += 1;
   endLoading();
-  // A redraw of the page a post is on its way from keeps the page on screen
-  // (below), and with it what the page's controls read, its thread and the
-  // image open on it, until a new page is drawn over it: a refusal answered
-  // meanwhile updates the page it is shown on.
-  const keepPage = Boolean(draft && draft.held && draft.key === routeKey(route));
-  if (!keepPage) {
-    state.thread = null;
-    // Whatever was expanded belongs to the view being replaced.
-    expandedLink = null;
-  }
+  // What the page on screen gives its controls to read, its thread and the
+  // image open on it, stays as it is while this render loads, whatever it loads
+  // (a post link's lookup, say, and the thread it goes on to), until something
+  // is drawn in the page's place (leavePage, drawVerifyStep, and below): a
+  // refusal answered meanwhile updates the page it is shown on, and Escape
+  // closes the image open there. A redraw with the routeKey of the page a post
+  // is on its way from, or whose form has yet to be told what it missed off the
+  // screen, or whose form is pressed while it loads, Update say, keeps the page
+  // on screen (below), where a post link's lookup, whose routeKey is its own,
+  // does not. That is read as the draft stands when it is used (carriedDraft).
+  const keepPage = () => {
+    const carried = carriedDraft(draft);
+    return Boolean(carried && carried.held && carried.key === routeKey(route));
+  };
   renderNav(route);
-  clearNotice();
+  // The notice goes as a render begins, but for a refusal said before anything
+  // was sent at a press of the form this render keeps the page on screen for,
+  // while it is still the notice on screen (unsentOnScreen): one said as a post
+  // link's lookup into the form's own thread loaded stays up while the thread
+  // loads, as one said during Update does, for the page drawn to word it again
+  // for its form (restoreDraft) or the page kept to keep it (below).
+  if (!(keepPage() && unsentOnScreen(carriedDraft(draft).held))) {
+    clearNotice();
+  }
+  // A refusal said in a Verify form goes with the notice: the page arrived at
+  // is a new visit, and a step drawn there starts without it.
+  verifyRefusal = null;
   hideQuotePreview();
 
   // Until the age screen has its answer, nothing of the site is shown or even
-  // fetched, apart from the two pages that say what answering means.
+  // fetched, apart from the two pages that say what answering means. The screen
+  // takes the page's place, and a refusal left up above for the page this
+  // render would have kept goes with it: it speaks of a form that has gone.
   const age = ageStatus();
   const ungated = UNGATED_VIEWS.has(route.view);
   if (age !== "ok" && !ungated) {
+    clearNotice();
+    leavePage();
     renderAgeGate(age);
     return;
   }
@@ -3175,10 +4037,13 @@ async function render({ draft = captureDraft() } = {}) {
   // left, on the next page that needs it.
   closeAgeScreen();
 
-  // A redraw of the page a post is on its way from keeps the page on screen,
-  // dimmed, rather than a skeleton, so the form the post went from stays in
-  // the document until it goes into the new page (restoreDraft).
-  const finish = beginLoading({ skeleton: !keepPage });
+  // A redraw with the routeKey of the page a post is on its way from, or whose
+  // form has yet to be told what it missed off the screen (captureDraft), keeps
+  // the page on screen, dimmed, rather than a skeleton, so the form stays in
+  // the document until it goes into the new page (restoreDraft), and so does
+  // one whose form is pressed before the skeleton would be drawn
+  // (carriedDraft).
+  const finish = beginLoading({ skeleton: () => !keepPage() });
   let resolved = null;
   try {
     if (age === "ok") {
@@ -3214,7 +4079,7 @@ async function render({ draft = captureDraft() } = {}) {
         resolved = await resolvePost(route);
         break;
       case "verify":
-        await renderVerify(route);
+        await renderVerify();
         break;
       case "rules":
         renderRules();
@@ -3247,25 +4112,79 @@ async function render({ draft = captureDraft() } = {}) {
         : "That board or thread is not here — it may have been deleted, or have aged out of the archive.";
       board = known ? route.slug : null;
     }
-    // A redraw that kept the page for a post on its way leaves the page there,
-    // with the form the post went from, when the new one will not load: the
-    // post goes ahead and is answered on its form, and a success goes to the
-    // new post, as without the redraw. The address and the route are put back
-    // as the page was drawn for them (drawnFor), however many redraws of it
-    // have failed, and so is its thread, which a refusal answered meanwhile
-    // has updated; the image open on it stays open. The error is a notice
-    // above the page, after anything said since the redraw began, the post's
-    // own answer say. The notice is an alert, so it is heard, and the title
-    // stays the page's.
-    if (keepPage && draft.held.isConnected) {
+    // A redraw that kept the page for its form (above) leaves the page there,
+    // form and all, when the new one will not load: a post still on its way
+    // goes ahead and is answered on its form, and a success goes to the new
+    // post, as without the redraw. The address bar, renderedPath and the route
+    // are put back as the page was drawn for them (drawnFor), however many
+    // redraws of it have failed, and so is its thread, which a refusal answered
+    // meanwhile has updated; the image open on it stays open. The address bar
+    // goes back by replacing the history entry the reader is on, the fragment
+    // kept, so a jump within the page or a reload stays on the page kept. After
+    // a link, with nothing pressed while the redraw loads, the history then
+    // holds that page twice, and the first Back from it stays on it (popstate
+    // finds the address the page was drawn for and only moves to the fragment);
+    // a Back or Forward that will not load leaves the entry it went to holding
+    // the page kept. A link pressed while a redraw for another address loads,
+    // the same one again or a jump within the page, adds an entry, and that is
+    // the one replaced, so the entry for the page that failed is left behind it
+    // and Back loads that page again. After Update, whose page is the one kept,
+    // the entry a jump within the page leaves behind is the kept page's own,
+    // and Back stays on it. The error is a notice above the page, after
+    // anything said since the redraw began, the post's own answer say. The
+    // notice is an alert, so it is heard, and the title stays the page's. A
+    // form answered while it was off the screen, as a post link's lookup into
+    // its thread loaded say, is told first what it would have been told on
+    // screen (unsaidNotices), worded as it is told, for the form as it stands
+    // then, its text, its image and its badge box included, its button given
+    // the focus and a refusal of its badge said in place of the note the
+    // refusal left, as restoreDraft does when the redraw draws; and a refusal
+    // of its image switches its picker off and puts the thread's counts in
+    // step, as on screen (blockRefusedPicker), which a page drawn afresh does
+    // itself. The draft is read as it stands now, so a form pressed while the
+    // redraw loaded is that form, held (carriedDraft). A refusal the form was
+    // told while the redraw loaded, still the notice on screen, one said before
+    // anything was sent at a press during a post link's lookup into its thread
+    // included (above), stays with the error after it, as does one told now,
+    // and each but a refusal of the image itself is kept with what follows it
+    // (refusalNotices), for it to be worded again in place with that left after
+    // it (rewordRefusal).
+    draft = carriedDraft(draft);
+    if (keepPage() && draft.held.isConnected) {
       renderedPath = drawnFor.path;
+      window.history.replaceState(window.history.state, "", drawnFor.path + window.location.hash);
       state.route = drawnFor.route;
       state.thread = drawnFor.thread;
-      const said = el.notice.hidden ? "" : el.notice.querySelector(".notice-text").textContent;
-      showNotice(said ? `${said} ${message}` : message);
+      const unsaid = takeUnsaidNotice(draft.held);
+      if (unsaid && unsaid.badgeRefused) {
+        badgeWithdrawn.delete(draft.held);
+      }
+      if (unsaid && unsaid.imageRefused) {
+        blockRefusedPicker(draft.held, unsaid.limitReached);
+      }
+      const { text, image } = formHolds(draft.held);
+      const words = unsaid ? unsaid.word(draft.held, text, image) : "";
+      const said = noticeSaid();
+      const told = [words, said, message].filter(Boolean).join(" ");
+      showNotice(told);
+      const refused = refusalNotices.get(draft.held);
+      if (refused && (unsaid || (said !== "" && said === refused.told))) {
+        const after = [unsaid ? said : refused.after, message].filter(Boolean).join(" ");
+        refusalNotices.set(draft.held, { ...refused, told, after });
+      }
+      if (unsaid && unsaid.focused && (!document.activeElement || document.activeElement === document.body)) {
+        draft.held.querySelector('button[type="submit"]')?.focus({ preventScroll: true });
+      }
       return;
     }
-    expandedLink = null;
+    // An error drawn in the page's place takes off a refusal said before
+    // anything was sent at a press of the form, while it is still the notice on
+    // screen (unsentOnScreen), as a page drawn for another address does
+    // (restoreDraft): it speaks of a form that has gone.
+    if (draft && unsentOnScreen(draft.held)) {
+      clearNotice();
+    }
+    leavePage();
     el.main.innerHTML = emptyStateHTML(message, board);
     announce(notFound ? "Not found" : "Could not load this page");
     return;
@@ -3273,6 +4192,30 @@ async function render({ draft = captureDraft() } = {}) {
     finish();
   }
 
+  // The Verify page has no posts to finish and no posting form to give a draft
+  // back to, so once it is drawn two things run on it. A refusal said before
+  // anything was sent at a press of the form the draft carries, made while the
+  // page loaded with the old one still in sight, is taken off while it is still
+  // the notice on screen (unsentOnScreen), as a page drawn for another address
+  // takes it off (restoreDraft): it speaks of a form that has gone. Then the
+  // jump to a fragment: the FAQ links to /verify#forget-browser. A render a
+  // newer one overtook while it loaded drew nothing (renderVerify), and runs
+  // neither, as on every other page (below): the notice is the newer render's
+  // to leave or take off, and the jump would move the page the reader went to.
+  // What runs on a pending code's box once it is drawn is held whole
+  // (TestVerifyCodeBoxShowsWhileACodeIsPending), and the rest of render()
+  // serves every page: a gate on a held badge there could take the box away
+  // from a badge holder coming back to the page with every check passing.
+  if (route.view === "verify") {
+    if (!overtaken(route)) {
+      const carried = carriedDraft(draft);
+      if (carried && unsentOnScreen(carried.held)) {
+        clearNotice();
+      }
+      focusHash();
+    }
+    return;
+  }
   if (resolved !== null) {
     // The history entry is replaced rather than added: /post/N is an address,
     // not a page, and Back should not land on it only to bounce forward again.
@@ -3288,19 +4231,24 @@ async function render({ draft = captureDraft() } = {}) {
   }
   // A render overtaken while it loaded drew nothing, and leaves the screen to
   // the newer one. Otherwise the page is this render's now, with no image open
-  // on it yet.
+  // on it yet, and a thread for its controls to read only if it is a thread's,
+  // which renderThread noted as it drew it.
   if (overtaken(route)) {
     return;
+  }
+  if (route.view !== "thread") {
+    state.thread = null;
   }
   drawnFor = { path: renderedPath, route, thread: state.thread };
   expandedLink = null;
   enhancePosts(el.main);
-  restoreDraft(draft);
+  restoreDraft(carriedDraft(draft));
   focusHash();
 }
 
 // focusHash highlights the post referenced by the URL fragment, which is where
-// quote links point.
+// quote links point. It runs on the Verify page too, a pending code's box
+// included, so it is held whole (TestVerifyCodeBoxShowsWhileACodeIsPending).
 function focusHash() {
   if (!window.location.hash) {
     return;
@@ -3317,6 +4265,8 @@ function focusHash() {
   }
 }
 
+// navigate waits on render(), which can draw a pending code's box, so it ends
+// there (TestVerifyCodeBoxShowsWhileACodeIsPending).
 async function navigate(href, { replace = false } = {}) {
   const url = new URL(href, window.location.origin);
   if (replace) {
@@ -3342,11 +4292,18 @@ function field(form, name) {
 // A form whose post is on its way (holdForm) is carried as itself: restoreDraft
 // puts it, still held, in the new page, so the post on its way is what that
 // page shows, and is read for its values only if its post has been answered by
-// then (emptied after a success, released after a refusal). A draft is keyed
-// by the page on screen, which the render that drew it noted (drawnFor), not by
-// the newest render begun: one begun before the last has drawn, the second of a
-// double click say, would carry this page's form, held or not, into the form of
-// the page it goes to.
+// then (emptied after a success, released after a refusal). So is a form
+// answered off the screen that has not been told yet what it missed
+// (unsaidNotices), whatever begins the redraw, Update or Back say, so that the
+// redraw tells it as one that carried it held from before the answer would. It
+// is carried with browserForgets as it was, so that a forget the form misses
+// while the redraw has it off the screen reaches it as it goes back. A draft is
+// keyed by the page on screen, which the render that drew it noted (drawnFor),
+// not by the newest render begun: one begun before the last has drawn, the
+// second of a double click say, would carry this page's form, held or not, into
+// the form of the page it goes to. A form read for its values is noted with
+// them, with how often it had been pressed (presses), so that one pressed while
+// the redraw loads is carried held after all (carriedDraft).
 function captureDraft() {
   const key = routeKey(drawnFor.route || state.route);
   const form = el.main.querySelector("form[data-kind]");
@@ -3355,17 +4312,42 @@ function captureDraft() {
     const unsent = el.main.querySelector("textarea[data-unsent]");
     return unsent ? { key, open: true, body: unsent.value } : null;
   }
-  if (heldForms.has(form)) {
-    return { key, held: form };
+  if (heldForms.has(form) || unsaidNotices.has(form)) {
+    return { key, held: form, forgets: browserForgets };
   }
-  return { key, ...formDraft(form) };
+  return { key, ...formDraft(form), from: form, pressed: presses.get(form) ?? 0 };
+}
+
+// carriedDraft is the draft a redraw carries, as of now. One read from a form
+// for its values stands for that form only until the form is pressed: any press
+// made while the redraw loads, its page still on screen, form and all, has the
+// form itself carried held, whatever has become of the press since. A post
+// pressed then is carried as one pressed just before the redraw began would
+// have been (captureDraft), and so is a press refused then before anything is
+// sent, an empty one say, for its refusal to be worded again for the form
+// drawn, or taken off with the form (refuseUnsent), though the same press made
+// just before the redraw began has the form read for its values. So a redraw
+// with the form's routeKey, Update say, keeps the page on screen for any press
+// made while it loads, with no skeleton, and keeps it, form and all, when the
+// new page will not load (render), while a post link's lookup into its thread
+// blanks the page all the same once it is slow enough to draw its skeleton; and
+// the page drawn, by the redraw or the thread the lookup goes on to, puts the
+// form back, or reads it as it is by then (restoreDraft), rather than the
+// values read before the press, which the form a post went from would leave in
+// the new form, to be posted twice.
+function carriedDraft(draft) {
+  if (!draft || !draft.from || (presses.get(draft.from) ?? 0) === draft.pressed) {
+    return draft;
+  }
+  return { key: draft.key, held: draft.from, forgets: draft.forgets };
 }
 
 // formDraft reads what a posting form holds, noting browserForgets as it was,
 // so that restoreDraft can tell a Name read before a forget. A ticked badge is
-// read as the badge it was ticked for, the one the page holds, and a form
-// whose ticked badge went from under it (badgeWithdrawn) as ticked for the
-// badge that went, with the key it was noted with.
+// read as the badge it was ticked for, by the number of the one its box offers
+// (badgeOffered), and a form whose ticked badge went from under it
+// (badgeWithdrawn) as ticked for the badge that went, with the key it was
+// noted with.
 function formDraft(form) {
   const image = field(form, "image");
   const details = form.closest("details");
@@ -3376,7 +4358,7 @@ function formDraft(form) {
   const sage = field(form, "sage");
   const badge = field(form, "badge");
   const spoiler = field(form, "spoiler");
-  const ticked = badgeWithdrawn.get(form) || (badge && badge.checked ? { token: state.verification.badge?.token } : null);
+  const ticked = badgeWithdrawn.get(form) || (badge && badge.checked ? { number: badgeOffered(form) } : null);
   return {
     forgets: browserForgets,
     open: details ? details.open : true,
@@ -3391,18 +4373,33 @@ function formDraft(form) {
 }
 
 function restoreDraft(draft) {
+  // A page drawn for another address says nothing of a press of the form
+  // carried refused before anything was sent, and takes its refusal off while
+  // it is still the notice on screen (unsentOnScreen): it speaks of that form,
+  // which is not drawn again.
   if (!draft || draft.key !== routeKey(state.route)) {
+    if (draft && unsentOnScreen(draft.held)) {
+      clearNotice();
+    }
     return;
   }
   const form = el.main.querySelector("form[data-kind]");
-  // A held form whose post was answered while its page was drawn again, its
-  // notice on screen (below).
-  let answered = null;
+  // A form carried held whose post has been answered by now: on screen while
+  // its page was drawn again, its notice said then, or off the screen, before
+  // the redraw began or while it loaded, its notice said here (below). So is
+  // one pressed while the redraw loaded and refused before anything was sent,
+  // an empty press say, its notice said then and worded again here for the form
+  // drawn while it is still the notice on screen (carriedDraft, below).
+  let answeredForm = null;
   if (draft.held) {
+    const held = draft.held;
+    // The newest forget the form has had: the last before the redraw carried
+    // it (captureDraft), or one since that reached it on screen, its page kept
+    // there while the redraw loads say (forgottenAt).
+    const forgets = Math.max(draft.forgets, forgottenAt.get(held) ?? 0);
     // Still held, its post still on its way: the form itself takes the place
     // of the one just drawn for the same thread, or the same board's new
     // thread, so the post is answered there.
-    const held = draft.held;
     if (
       heldForms.has(held) &&
       form &&
@@ -3418,18 +4415,56 @@ function restoreDraft(draft) {
       if (held.querySelector("[data-file-field]")) {
         redrawnPickers.set(held, pickerRefusal(form));
       }
+      // A forget and a change of the badge reach the forms on screen
+      // (forgetOnThisPage, followCredentialStorage), and this one may have
+      // been off it, while a post link's lookup drew its skeleton say, so what
+      // either would have done to it there is done now. A forget it has not
+      // had (forgets) forgets it (forgetForm); one it had on screen is not
+      // done again, so a Name typed since, which a post pressed since may be
+      // going out under, stays. A box offering a badge other than the one the
+      // page holds now (badgeOffered) is drawn again for that one, as another
+      // tab's change draws it, noting a ticked box, but starts no puzzle, since
+      // drawing a page never does (withdrawBadgeOption). That costs one number
+      // on the draft and one per form forgotten, the badge being kept with the
+      // form's box already. Keeping the forms off the screen where every forget
+      // and change of badge could reach them would cost more: the list would
+      // have to keep a form answered while away, too, until its page is drawn
+      // (below).
+      if (forgets !== browserForgets) {
+        forgetForm(held);
+      } else {
+        withdrawBadgeOption(held, true);
+      }
       form.replaceWith(held);
       const details = held.closest("details");
       if (details) details.open = true;
       return;
     }
-    answered = heldForms.has(held) ? null : held;
-    draft = { key: draft.key, ...formDraft(held) };
+    // Otherwise it is read for its values, and as of the newest forget it has
+    // had: one answered while away missed any forget since, so its Name, the
+    // one forgotten, is not restored, nor its badge (below), while a Name typed
+    // after a forget it had on screen is. A ticked badge refused as expired or
+    // revoked while it was away left a note (submit), which the refusal's
+    // notice, said here, takes the place of (below).
+    answeredForm = heldForms.has(held) ? null : held;
+    draft = { key: draft.key, ...formDraft(held), forgets };
   }
   if (!form) {
+    // A thread drawn locked or archived meanwhile, with no form, takes that
+    // refusal off too.
+    if (unsentOnScreen(answeredForm)) {
+      clearNotice();
+    }
     keepUnsentDraft(draft);
     return;
   }
+  // A form answered while off the screen, while a post link's lookup into its
+  // thread loaded say, was told nothing then. It is told now, once, what it
+  // would have been told on screen (unsaidNotices), after its values go back
+  // into its page (below). A thread drawn locked or archived meanwhile has no
+  // form to tell, and its own note says why no post can go there
+  // (keepUnsentDraft, above).
+  const unsaid = answeredForm ? takeUnsaidNotice(answeredForm) : undefined;
   // An empty field is restored as empty: a Name the poster cleared stays
   // cleared, rather than the form's remembered name coming back. A Name read
   // before "Forget this browser" was pressed, here or in another tab, is not
@@ -3445,47 +4480,121 @@ function restoreDraft(draft) {
   }
   const sage = field(form, "sage");
   if (sage) sage.checked = draft.sage;
-  // A badge ticked in the draft is ticked again only if the new form offers
-  // the same one. One the new form does not offer, gone from the browser
-  // meanwhile, is noted as one taken out of the form would be, and so is one
-  // whose new form offers another, verified in another tab meanwhile: ticked
-  // here, that one would go out unasked for. A draft read before a forget
-  // brings neither back (forgetOnThisPage).
+  // A badge ticked in the draft is ticked again only if the new form offers the
+  // same one. One the new form does not offer, gone from the browser meanwhile,
+  // is noted as one taken out of the form would be, and so is one whose new
+  // form offers another, verified in another tab or in this one meanwhile:
+  // ticked here, that one would go out unasked for, and offered unticked, it
+  // would let the next press post without a badge unsaid. A draft read before a
+  // forget brings neither back (forgetOnThisPage). Nor is any noted on a form
+  // whose notice, said below, refuses its badge: that notice is the form's
+  // refusal for its badge, as on screen, where the refusal notes none, and as
+  // on the page a failed redraw keeps, which drops the note (render). The draft
+  // holds the badge refused as ticked, noted when it went (formDraft), unless
+  // the reader has changed the box since, on the form while it was still in
+  // sight, which takes the note off; a box ticked then for the badge the new
+  // form offers is ticked again, and the notice of a replaced badge, worded
+  // once the box is set, says so (badgeReplacedNotice).
   const badge = field(form, "badge");
   const ticked = forgotten ? null : draft.badge;
-  const offered = state.verification.badge;
-  const same = Boolean(ticked && badge && offered && ticked.token === offered.token);
-  if (badge) {
-    badge.checked = same;
+  const same = Boolean(ticked && badge && ticked.number === badgeOffered(form));
+  if (badge) badge.checked = same;
+  if (ticked && !same && !(unsaid && unsaid.badgeRefused)) {
+    badgeWithdrawn.set(form, { number: ticked.number, key: ticked.key ?? (storageGet(POSTER_KEY_STORAGE_KEY) || "") });
   }
-  if (ticked && !same) {
-    badgeWithdrawn.set(form, { token: ticked.token, key: ticked.key ?? (storageGet(POSTER_KEY_STORAGE_KEY) || "") });
+  // A form answered off the screen is told now, with its values back, what it
+  // would have been told on screen (unsaidNotices), such as the refusal or, for
+  // a post not sent, that nothing was posted, worded for the new form as it
+  // stands: its text and the image going back into it (below), and for the
+  // notice of a replaced badge, the badge held, the box as just set and the
+  // poster key (badgeReplacedNotice). Each can have changed since the answer:
+  // the text erased or the image taken out while the form was still in sight,
+  // say, or the badge forgotten or another verified; and after Forget this
+  // browser the form is told the server's words (submit). Its button gets the
+  // focus as it would have (below). After a refusal of its image, which took
+  // the image off, the new page's picker and counts, drawn from what the server
+  // says by then, stand as drawn (blockRefusedPicker).
+  //
+  // A press refused before anything was sent, made on the form while it was
+  // still in sight as the redraw loaded, an empty press or one the badge's note
+  // stopped (refuseUnsent), has its refusal left up meanwhile, through the
+  // render that draws the thread after a post link's lookup too (render), and
+  // while it is still the notice on screen it is worded again for this form,
+  // like any refusal still on screen (below): left as it is in words that come
+  // out the same, and so not heard again, and taken off once its words no
+  // longer hold, the reader having written something since an empty press say.
+  // While it is up, its button gets the focus if the focus is lost, the focus
+  // the press left in the old form having gone with it (below). A refusal the
+  // reader has dismissed, or that another notice has taken the place of, is
+  // said no more.
+  const refused = answeredForm ? refusalNotices.get(answeredForm) : undefined;
+  const text = Boolean(draft.body.trim());
+  const words = unsaid ? unsaid.word(form, text, Boolean(draft.file)) : "";
+  if (unsaid) {
+    showNotice(words);
   }
+  const said = noticeSaid();
+  const unchanged = Boolean(refused && said) && said === (unsaid ? words : refused.told);
 
   // A form with no image field, on a site that takes no images, gets no file
   // back; a switched-off field refuses it in setFile and says why. A held form
   // answered while its page was drawn again, refused say, has its notice on
-  // screen already, and an image the new page takes none of is taken off as
-  // release takes it off when the redraw comes first, the notice saying so
-  // rather than giving way to the picker's reason: the refusal's own notice,
-  // still on screen, is worded again with that reason (refusalNotices), and
-  // any other has it added (imageTakenOff). So whichever comes first, the
-  // answer or the redraw, the notice ends the same.
+  // screen already, said then or above, and an image the new page takes none of
+  // is taken off as release takes it off when the redraw comes first, the
+  // notice saying so rather than giving way to the picker's reason: the
+  // refusal's own notice, still on screen, is worded again with that reason
+  // (below), and any other has it added (imageTakenOff). So whichever comes
+  // first, the answer or the redraw, the notice ends the same. The one case
+  // with nothing added is the notice of a refusal of the image itself said
+  // above, the image limit reached or uploads switched off, which says already
+  // that the image was taken off and why: an image attached since goes with
+  // nothing said, the picker left as the new page drew it, as on the page a
+  // failed redraw keeps (blockRefusedPicker), so the refusal is said once.
   const fileField = form.querySelector("[data-file-field]");
-  const refusal = answered && draft.file ? pickerRefusal(form) : "";
-  if (refusal) {
-    const said = el.notice.hidden ? "" : el.notice.querySelector(".notice-text").textContent;
-    const notice = refusalNotices.get(answered);
-    const kept = { hasText: Boolean(draft.body.trim()), isThread: form.dataset.kind === "thread" };
-    showNotice(notice && said === notice("") ? notice(refusal) : said ? imageTakenOff(said, refusal, kept) : refusal);
-  } else if (fileField && draft.file && setFile(fileField, draft.file)) {
+  const refusal = answeredForm && draft.file ? pickerRefusal(form) : "";
+  if (refusal && unsaid && unsaid.imageRefused) {
+    // Taken off: the new form is left without it.
+  } else if (refusal && !unchanged) {
+    showNotice(said ? imageTakenOff(said, refusal, { hasText: text, isThread: form.dataset.kind === "thread" }) : refusal);
+  } else if (!refusal && fileField && draft.file && setFile(fileField, draft.file)) {
+    updateFileField(fileField);
     // Only alongside the file it was ticked for.
     const spoiler = field(form, "spoiler");
     if (spoiler) spoiler.checked = draft.spoiler;
   }
+  // A refusal's own notice still on screen, said while the redraw loaded or
+  // above, speaks of this form now: it is kept with it and worded again for it
+  // (rewordRefusal), as the form stands with its values back, the text put back
+  // into it, its image or the picker's reason for taking it off, and for the
+  // notice of a replaced badge the box as just set too (badgeReplacedNotice).
+  // That notice is the form's one refusal for the badge, as on screen: a note
+  // set on it above, for a box ticked since and taken out since with its badge
+  // say, goes, the notice saying what pressing again does then. Words that come
+  // out the same are left as they are, and not heard again.
+  if (unchanged) {
+    refusalNotices.set(form, { ...refused, off: refusal || refused.off, told: said, after: "" });
+    rewordRefusal(form);
+  }
   const details = form.closest("details");
   if (details && (draft.open || draft.body || draft.file)) {
     details.open = true;
+  }
+  // As a refusal on screen gives it (holdForm): on the button, without
+  // scrolling, if the form had the focus at the press and it is lost now, on
+  // the page itself or nowhere. A form refused on screen while the redraw
+  // loaded had it given back then, on a button that has gone with the old page
+  // since (refocusedForms), so the new form's button takes its place. So does a
+  // press refused before anything was sent, while its refusal is the notice of
+  // this form (above): the focus went where the press left it in the old form,
+  // its text box, its badge box or, with neither, its button say (submit), and
+  // went with it.
+  const focused = unsaid
+    ? unsaid.focused
+    : refused && refused.unsent
+      ? refusalNotices.has(form)
+      : refocusedForms.has(answeredForm);
+  if (focused && (!document.activeElement || document.activeElement === document.body)) {
+    form.querySelector('button[type="submit"]')?.focus({ preventScroll: true });
   }
 }
 
@@ -3675,6 +4784,24 @@ function isInternalLink(anchor) {
   );
 }
 
+// pressedTooSoon says whether a press is on one of the Verify page's own
+// buttons, or on its attestation, within VERIFY_SETTLE_MS of a step being
+// drawn, or moved by a refusal said in it: aimed at what was there before,
+// and let go. A click let go on the attestation leaves the box as it was,
+// unticked. The event's time is when the reader pressed, which is before the
+// drawing, or the refusal, when the press was waiting behind it.
+function pressedTooSoon(event) {
+  const aimed = event.target.closest(VERIFY_MOVES) || event.target.closest(VERIFY_ATTESTATION);
+  return !!aimed && event.timeStamp - verifyShown.at < VERIFY_SETTLE_MS;
+}
+
+// A press let go leaves the focus where the step just drawn put it. The
+// button it landed on would take it otherwise, and on a wide screen that was
+// Forget this browser, for the reader's next Enter to press.
+document.addEventListener("mousedown", (event) => {
+  if (pressedTooSoon(event)) event.preventDefault();
+});
+
 document.addEventListener("click", (event) => {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) {
     return;
@@ -3722,46 +4849,94 @@ document.addEventListener("click", (event) => {
     return;
   }
 
-  // Forgetting a badge is entirely local: the server was never told which
-  // browser held it, so there is nothing there to tell. The browser's other
-  // tabs see it go from storage and stop offering it (followCredentialStorage).
-  // Either forget draws /verify again only while it is the page being drawn:
-  // pressed on a page the reader has just left, it leaves the screen to the
-  // page they went to.
-  if (event.target.closest('[data-action="forget-verification"]')) {
+  // Before any of the Verify page's own buttons is handled, a press on one
+  // of them aimed at the step before is let go (VERIFY_SETTLE_MS).
+  if (pressedTooSoon(event)) {
     event.preventDefault();
-    forgetCredential();
-    verifyStep = { step: "email", label: "" };
-    if (state.route.view === "verify") {
-      renderVerify(state.route);
-    }
     return;
   }
 
+  // Forgetting a badge is entirely local: the server was never told which
+  // browser held it, so there is nothing there to tell. The browser's other
+  // tabs see it go from storage and stop offering it (followCredentialStorage).
+  // The address step that takes the badge panel's place opens by saying the
+  // badge has gone (badgeLost), and that is brought into view clear of the
+  // header and focused, with the address form under it. The redraw took the
+  // button and the focus with it, and left a keyboard on the page itself, with
+  // nothing to tell a screen reader that the badge was gone. Either forget
+  // draws /verify again only while it is the page on screen, and not over a
+  // step the reader has drawn since (renderVerify): pressed on a page the
+  // reader has just left, it leaves the screen to the page they went to.
+  if (event.target.closest('[data-action="forget-verification"]')) {
+    event.preventDefault();
+    forgetCredential();
+    badgeLost = CREDENTIAL_FORGOTTEN;
+    verifyStep = { step: "email", label: "" };
+    renderVerify().then((drawn) => {
+      const lost = drawn && document.getElementById("badge-lost");
+      if (lost) {
+        revealClearOfHeader(lost);
+        lost.focus({ preventScroll: true });
+      }
+    });
+    return;
+  }
+
+  // Forgetting the browser also moves the page to a new step
+  // (forgetOnThisPage), so a badge still on its way from Verify is dropped when
+  // it lands (submitVerification) rather than stored after the browser was
+  // forgotten, and a code request still waiting on its puzzle or its turn is
+  // not sent. The other tabs hear it too (forgetBrowser).
   if (event.target.closest('[data-action="forget-browser"]')) {
     event.preventDefault();
+    clearNotice();
     forgetBrowser();
-    if (state.route.view === "verify") {
-      renderVerify(state.route).then((drawn) => {
-        if (drawn) {
-          showNotice(BROWSER_FORGOTTEN);
-        }
-      });
-    }
+    renderVerify().then((drawn) => {
+      if (drawn) confirmBrowserForgotten();
+    });
+    return;
+  }
+
+  // Keeping the badge gives up replacing it: the page goes back to the badge
+  // held here, and a code already sent is left to expire unused. The badge is
+  // read again first, since it can run out, or be forgotten in another tab,
+  // while the page is on another step. Drawn from what was read before, a badge
+  // that had expired came back as if it were live, "good until" a time gone by,
+  // and went on being offered on posting forms for the server to refuse. A
+  // badge that has gone leaves the address step, which opens by saying why
+  // (badgeLost), and showHeldBadge shows and focuses that instead. Pressed on a
+  // Verify page the reader has just left, still on screen while the next page
+  // loads, it does nothing, as the forget buttons draw nothing there
+  // (renderVerify): the page is the one they went to.
+  if (event.target.closest('[data-action="verify-keep"]')) {
+    event.preventDefault();
+    if (!onVerifyPage()) return;
+    clearNotice();
+    state.verification.badge = readBadge();
+    if (!state.verification.badge && !badgeLost) badgeLost = CREDENTIAL_FORGOTTEN;
+    verifyStep = { step: "email", label: "" };
+    drawVerifyStep();
+    showHeldBadge();
     return;
   }
 
   // Verifying again from here means starting at the address field, with the
-  // badge already held staying valid until the new one replaces it.
+  // badge already held staying valid until the new one replaces it. Whatever
+  // was said was about the step being left, so it goes with it: a refusal in
+  // that step's form goes with the form, and the notice is put away. Pressed on
+  // a Verify page the reader has just left, it does nothing, as Keep my badge
+  // does: a Send code pressed on the step it drew would go from the page they
+  // went to.
   const restart = event.target.closest('[data-action="verify-again"], [data-action="verify-restart"]');
   if (restart) {
     event.preventDefault();
+    if (!onVerifyPage()) return;
+    clearNotice();
     // replacing shows the address form over a badge that is still held and
     // still usable — it is retired by the new one, not by asking for one.
     verifyStep = { step: "email", label: "", replacing: true };
-    el.main.innerHTML = verifyViewHTML();
-    const input = document.getElementById("f-email");
-    if (input) input.focus();
+    drawVerifyStep();
+    showVerifyField("f-email");
     return;
   }
 
@@ -3786,10 +4961,15 @@ document.addEventListener("click", (event) => {
 // The address the view on screen was rendered for, less its fragment.
 let renderedPath = null;
 
-// What the page on screen was drawn for, noted by the render that drew it: its
-// address, less the fragment, its route, and the thread its controls read. A
-// redraw that keeps the page for a post on its way, and then will not load,
-// puts them back (render).
+// What the page on screen was drawn for: its address, less the fragment, its
+// route, and the thread its controls read. The render that draws a page notes
+// them, and drawVerifyStep notes them for every Verify step it draws, whatever
+// drew it: render, an answer, a button, or a redraw after a forget say. Nothing
+// is noted for the skeleton, the age screen or the error of a page that would
+// not load, none of which draws a form that reads it: drawnFor names the page
+// drawn before them until another is drawn. A redraw that keeps the page for a
+// post on its way, and then will not load, puts them back, the address in the
+// address bar too (render).
 let drawnFor = { path: null, route: null, thread: null };
 
 // A same-page quote link or backlink only moves the fragment, and the browser
@@ -3924,11 +5104,18 @@ document.addEventListener("drop", (event) => {
     return;
   }
   field.classList.remove("dragging");
-  clearNotice();
-  // Only a file the form took starts the puzzle: a held form's own image is
-  // its pending post's, which already has its answer or is waiting on the
-  // puzzle being solved for it.
+  // A file the form took is shown as a picked one is, in place of whatever was
+  // said before it. setFile takes the file and says whether it did, and says
+  // why itself when it refuses one because the picker is blocked or the file is
+  // not an accepted image; any other refusal, such as a picker switched off
+  // only while its post is pending, no file, or a browser that cannot build a
+  // DataTransfer or set input.files, says nothing, and what is on screen stays.
+  // Only a file the form took starts the puzzle: a held form's own image is its
+  // pending post's, which already has its answer or is waiting on the puzzle
+  // being solved for it.
   if (setFile(field, event.dataTransfer.files[0])) {
+    clearNotice();
+    updateFileField(field);
     captchaImageAttached(field.closest("form"));
   }
 });
@@ -3978,19 +5165,28 @@ function posterKey() {
 // goes to anyone but educhan, and nothing is asked of the reader.
 //
 // The puzzle is solved in the background, and starts only on something done in
-// a form that needs it, never when a page is drawn: focus moving into a box to
-// write in, however it gets there (a click or tap, Tab, or the page putting it
-// there to quote a post, for "Verify another address" or "Use a different
-// address", or after a press with nothing written); an image picked or dropped
-// on it (not one a re-render puts back); unticking the badge on a form whose
-// tick stopped a puzzle, or that already has something written or attached; a
-// refusal that spent the answer, while the form is on screen; and a press with
-// no good answer held and none being solved. By the time a post is written its
-// puzzle is usually solved. The answer is kept in memory only, never in
-// storage or a draft, and is good for one request.
+// or to a form that needs it, never when a page is drawn: focus moving into a
+// box to write in, however it gets there (a click or tap, Tab, or the page
+// putting it there to quote a post, for "Verify another address" or "Use a
+// different address", or after a press with nothing written); an image picked
+// or dropped on it and attached (not one a re-render puts back); unticking the
+// badge on a form whose tick stopped a puzzle, or that already has something
+// written or attached, and the page taking a ticked badge out of a form on
+// screen with something written or attached, the badge having gone from the
+// browser or given way to another, in another tab or in this one, by anything
+// but Forget this browser heard as that (followCredentialStorage) or /verify
+// being drawn over the form, or been refused as expired or revoked (a form off
+// the screen then, while a post link's lookup loads say, starts none, nor does
+// the form a redraw draws in its place, noted or told of the refusal), and the
+// press then refused once to say so, of a form with something written or
+// attached; a refusal saying it spent the answer, while the form is on screen;
+// and a press with no good answer held and none being solved. By the time a
+// post is written its puzzle is usually solved. The answer is kept in memory
+// only, never in storage or a draft, and is good for one request.
 const CAPTCHA_WORKER_SRC = "/lib/altcha/pbkdf2.js";
-// The server sets this header, to "spent", on any response to a request whose
-// answer it has used up, a refusal included (captchaSpentHeader in captcha.go).
+// The server sets this header, to "spent", on every response to a request whose
+// answer it has used up, a refusal included, but one: a 500 for a spend whose
+// reply from the database was lost (captchaSpentHeader in captcha.go).
 const CAPTCHA_SPENT_HEADER = "Educhan-Captcha";
 // Up to this many copies of the worker share a puzzle, each trying every nth
 // counter, for a browser that runs them side by side. How much the extra
@@ -4157,11 +5353,12 @@ function takeCaptcha(answer) {
   return taken;
 }
 
-// keepCaptcha puts back an answer a request took and did not spend, or that
-// brought no response at all, which may have spent it: it was not sent, the
-// server refused the request without using it, or nothing came back. It goes
-// back only while the page holds no other answer, and only while it is still
-// good.
+// keepCaptcha puts back an answer a request took and did not spend, or that may
+// have spent it without saying so: it was not sent, the server refused the
+// request without using it, or what came back did not say, as when nothing came
+// back at all or what came was the 500 for a spend whose reply from the
+// database was lost. It goes back only while the page holds no other answer,
+// and only while it is still good.
 function keepCaptcha(taken) {
   if (taken && !captcha.answer && Date.now() < taken.goodUntil) {
     captcha.answer = taken.answer;
@@ -4175,7 +5372,10 @@ function keepCaptcha(taken) {
 // would not read it. A page that cannot run the worker, which needs Web Crypto
 // and so a secure context, is told so before a challenge is fetched for
 // nothing. A response that is not a challenge, a proxy's page say, is taken
-// for a server that could not make one.
+// for a server that could not make one. The challenge is given up once
+// VERIFY_TIMEOUT_MS has passed (verifyDeadline), as a Verify request is, so a
+// connection gone silent fails the puzzle, as unreachable, rather than holding
+// for ever the requests waiting on it.
 async function solveCaptcha(signal) {
   if (!window.isSecureContext) {
     throw new Error(CAPTCHA_INSECURE);
@@ -4185,7 +5385,7 @@ async function solveCaptcha(signal) {
   }
   let challenge;
   try {
-    challenge = await api("/api/captcha", { signal });
+    challenge = await api("/api/captcha", { signal: verifyDeadline(signal) });
   } catch (err) {
     if (err.status === 429) {
       throw new Error(captchaBusy(err));
@@ -4285,37 +5485,53 @@ function runCaptchaWorkers(challenge, signal) {
 // The answer is taken out of the page for this request alone (takeCaptcha):
 // another press while this request is on its way, from a form on another page
 // say, solves a fresh puzzle rather than sending the same answer, which the
-// server would let only one of the two use. It is put back (keepCaptcha) only
-// when this request left it unspent, or brought no response, as below.
+// server would let only one of the two use. It is put back (keepCaptcha, while
+// it is good and only into an empty place) only when this request left it
+// unspent, or may have, as when it brought no response, or the one refusal that
+// cannot say (below).
 // A refusal of the answer itself, for being missing, out of date, used or
 // wrong, comes before anything is stored or sent, so the answer is dropped and
 // the request sent once more with a fresh one, and the reader presses the
 // button once. (A used answer was spent by an earlier request, whose cooldowns
 // can refuse the resend; that refusal keeps the fresh answer, as below.) Any
-// other refusal says whether the server spent the answer before refusing, with
-// the Educhan-Captcha: spent header. A refusal with the header drops the
-// answer and starts the next puzzle at once, so it is ready, or nearly, when
-// the reader presses again: an image the server could not read once the
-// answer was spent, say, or a cooldown that another request from this address
-// started between flood control's check before the spend and its check after
-// it, a 429 like the one for a cooldown found before the spend. A refusal
-// without the header, of what was written or for a cooldown found before the
-// spend, leaves the answer held: it is put back for the next press, which then
-// goes straight out. With no answer from the server at all the answer is put
-// back too; if it had been spent, the next request is refused as "used" and
-// solves a fresh one here.
+// other refusal but that one says whether the server spent the answer before
+// refusing, with the Educhan-Captcha: spent header. A refusal with the header
+// drops the answer and, while onScreen() holds (below), starts the next puzzle
+// at once, so it is ready, or nearly, when the reader presses again: an image
+// whose pixels failed to decode once the answer was spent, say, or a cooldown
+// that another request from this address started between flood control's check
+// before the spend and its check after it, a 429 like the one for a cooldown
+// found before the spend. A refusal without the header, such as one of what was
+// written or for a cooldown found before the spend, leaves the answer held: it
+// is put back for the next press, on keepCaptcha's terms, and that press goes
+// straight out. With no answer from the server at all the answer is put back
+// too; if it had been spent, the first request whose captcha check on the
+// server can look it up is refused as "used" and solves a fresh one here, while
+// one refused before that check, a reply to a thread locked meanwhile or an
+// image whose header does not read say, or whose lookup fails, a 500 with no
+// header, puts it back again, and one checked after the server's secret was
+// rotated is refused as invalid instead, and solves a fresh one too. So it is
+// after the one refusal that cannot say: a 500 for a spend the database applied
+// but whose reply was lost, which carries no header though the answer is spent.
 // solving(true) and solving(false) bracket the time spent on the puzzle.
 // onScreen() says whether the form the request came from is still on screen
 // (formOnScreen), and the browser not forgotten since the press. A request
-// whose form has gone, because the reader went to another page, or that
-// Forget this browser cancelled meanwhile, is not sent, the first time or once
-// more after a refused answer. That is asked when its answer is ready, which
-// then goes back for the next press, and again when a refusal of the answer
-// arrives, perhaps after a forget heard while the first send was on its way.
-// Either way sendWithCaptcha throws the error notSent makes, for a caller
-// that says nothing on a page the reader went to and, on a form still on
-// screen, which only the forget stops, says why. Neither the second send nor
-// the next puzzle is started for one.
+// whose form has gone, because the reader went to another page, or that Forget
+// this browser cancelled meanwhile, is not sent, the first time or once more
+// after a refused answer. That is asked once it has waited for the puzzle,
+// solved since the press, its answer then put back for the next press, on
+// keepCaptcha's terms, and again when a refusal of the answer arrives, perhaps
+// after a forget heard while the first send was on its way. Either way
+// sendWithCaptcha throws the error notSent makes, for a caller that says
+// nothing on a page the reader went to and, on a form still on screen, which
+// only the forget stops, says why. A post's form keeps how to word what it
+// would have been told, for a redraw that carries it held to word and say
+// (unsaidNotices). Neither the second send nor the next puzzle is started for
+// one. A request with an answer held already, or needing none, goes with the
+// press, made on a form on screen: one pressed while a render for another page
+// loads, its page still drawn, form and all, goes as it would have just before
+// that render began, its answer judged by where the reader is when it comes
+// (onScreen).
 // Pressing Update while a post waits does not take its form away: the redrawn
 // page shows the same form, still held, as does another page of the same
 // board's index, drawn with the same new-thread form, and a redraw that will
@@ -4323,15 +5539,19 @@ function runCaptchaWorkers(challenge, signal) {
 async function sendWithCaptcha(needsIt, send, solving, onScreen) {
   for (let retried = false; ; retried = true) {
     let taken = null;
+    let waited = false;
     if (needsIt()) {
       solving(true);
       captcha.waiting += 1;
       try {
         // Taken as soon as it is handed over, in the same step. An answer
         // another request waiting on the same puzzle took first is not shared:
-        // this one solves another.
+        // this one solves another. One held already is handed over at once;
+        // anything else is the puzzle, waited for.
         do {
-          taken = takeCaptcha(await captchaAnswer());
+          const ready = captchaAnswer();
+          waited = waited || ready === captcha.solving;
+          taken = takeCaptcha(await ready);
         } while (!taken);
       } catch (err) {
         // The server has switched the captcha off since this page learned it
@@ -4346,7 +5566,7 @@ async function sendWithCaptcha(needsIt, send, solving, onScreen) {
       }
     }
     const answer = taken ? taken.answer : "";
-    if (!onScreen()) {
+    if (waited && !onScreen()) {
       keepCaptcha(taken);
       throw notSent();
     }
@@ -4389,23 +5609,46 @@ function notSent() {
 // formOnScreen says whether a form is still the one the reader is looking at:
 // in the document, on the page that drew it. Going to another page changes
 // state.route at once, while the old form stays in the document until the new
-// page is drawn over it. A redraw of the same page, Update say, or of another
-// page of the same board's index (the same routeKey), keeps a posting form
-// whose post is on its way in the document: it puts the form in place of the
-// one the new page draws for the same thread or board (restoreDraft) or, when
-// the new page will not load, leaves the page on screen, form and all
-// (render). Either way the post goes ahead and is answered on that form. Only
-// a new page that draws no such form, the thread locked or archived meanwhile,
-// takes it off the screen. No redraw carries a /verify form, so one is on
-// screen only until the next render, of /verify too: a code requested from the
-// form a redraw is about to replace would be answered on a page that shows the
-// address step, with nothing to say a code was sent.
+// page is drawn over it. A form's route is the page it is on at the press, as
+// what drew that page noted it (drawnFor), the render or, for /verify,
+// drawVerifyStep, never a render begun since that has not drawn yet: pressed
+// just after a link, a post is answered as off the screen while state.route has
+// another routeKey, and on the form again once a redraw of its own page, a post
+// link's lookup into its thread say, carries it, and a code request waiting on
+// its puzzle as off the screen (below). A redraw of the same page, Update say,
+// or of another page of the same board's index (the same routeKey), keeps a
+// posting form whose post is on its way in the document, one pressed while the
+// redraw loads included (carriedDraft): it puts the form in place of the one
+// the new page draws for the same thread or board (restoreDraft) or, when the
+// new page will not load, leaves the page on screen, form and all (render).
+// Either way the post goes ahead and is answered on that form. Only a new page
+// that draws no such form, the thread locked or archived meanwhile, takes it
+// off the screen. No redraw carries a /verify form, so one is on screen only
+// until the next render, of /verify too, one begun just before its press
+// included, or the next step drawn: a code request whose form has gone by the
+// time its puzzle is solved is not sent (submitVerification). One sent already
+// is answered on the step it was sent from, whichever drawing of it is on
+// screen.
 function formOnScreen(form, route) {
   return form.isConnected && (form.dataset.kind ? routeKey(state.route) === routeKey(route) : state.route === route);
 }
 
-// The forms holdForm holds.
-const heldForms = new WeakSet();
+// The forms holdForm holds, each with the controls it switched off, for release
+// to switch back on: a badge box drawn into the form during the hold among them
+// (drawBadgeOption).
+const heldForms = new WeakMap();
+
+// How many times each posting form has been pressed (submit), for a redraw to
+// tell whether the form it read its draft from has been pressed since
+// (carriedDraft).
+const presses = new WeakMap();
+
+// The posting forms whose last press was refused on screen with its button
+// given the focus back (holdForm), for a redraw loading meanwhile that puts
+// such a form's values into its new page, the old form, button and all, gone as
+// the page is drawn again, to give the new form's button the focus as well
+// (restoreDraft). Every press takes its form out first (submit).
+const refocusedForms = new WeakSet();
 
 // How the last redraw of a held form's page drew the picker there, by form:
 // the reason it was drawn switched off with, or "" for one drawn live, or the
@@ -4414,19 +5657,149 @@ const heldForms = new WeakSet();
 // the hold ends, and goes as the redraw drew it then (holdForm).
 const redrawnPickers = new WeakMap();
 
-// How each posting form's last refusal was worded, by form, as a function of
-// why release took its image off ("" for not at all): a refusal answered while
-// a redraw of the page loads, which then draws the picker switched off, is
-// worded again with the picker's reason (restoreDraft), so it reads as it
-// would had the redraw come first. The two refusals of the image itself take
-// the image off themselves, and keep nothing here.
+// How each posting form's last refusal is worded, by form, for it to be worded
+// again while it is still the notice on screen (rewordRefusal) and by a redraw
+// that draws the form again (restoreDraft): notice, a function of why its image
+// was taken off ("" for not at all), of the form it is said to and of whether
+// that form holds text and an image; replaced, whether it is the notice of a
+// replaced badge as things stand when it is worded; off, why its image was
+// taken off, by release or by a redraw since; told, the words on screen, ""
+// while a form answered off the screen has yet to be told (unsaidNotices);
+// after, what a failed redraw that kept the page added after them (render); and
+// unsent, set for a refusal said before anything was sent, an empty press or
+// the badge's note (refuseUnsent), which a redraw that carries the form, the
+// press made on it while it was still in sight, leaves up while it loads,
+// through the render that draws the thread after a post link's lookup too
+// (render), and words again for the form it draws, or takes off when it does
+// not draw that form again (unsentOnScreen). A refusal answered while a redraw
+// of the page loads, which then draws the picker switched off, is worded again
+// with the picker's reason for the form that redraw draws and the text put back
+// into it, so it reads as it would had the redraw come first, and the notice of
+// a replaced badge, its one refusal for the badge, then takes off a note that
+// form was given (badgeWithdrawn). The words told say whether its notice is
+// still the one on screen, however the page has changed since, a badge
+// forgotten or verified meanwhile say, which the wording reads as it stands
+// then (badgeReplacedNotice): a notice the reader has dismissed, or that
+// another has taken the place of, is not worded again. The two refusals of the
+// image itself take the image off themselves, and keep nothing here, and nor
+// does a post the forget stopped (FORGOTTEN_BEFORE_SENDING): none of them
+// speaks of a badge held, its box or the poster key, and what the last says of
+// the forget that stopped it stays so, so no change of badge and no forget
+// since makes what they say of the post untrue. A change of badge that takes
+// away the badge of a ticked box notes the form all the same, whatever notice
+// is up, so its next press with something to post is refused once by the note,
+// which says why (badgeWithdrawn), unless the notice on screen is worded again
+// as that of a replaced badge, which takes the note off (rewordRefusal); a
+// forget takes the box out and leaves the form with no note (forgetForm). Every
+// press of the form takes its entry out (submit), so a refusal is worded again
+// only for the press it answers.
 const refusalNotices = new WeakMap();
+
+// What each posting form would have been told when its post was answered, or
+// dropped unsent, had it been on screen then, by form: how to word the notice
+// the submit handler would have shown, as a function of the form it is said to
+// and of whether that form holds text and an image (word), whether the form had
+// the focus at the press, whether the notice is the refusal of its badge, and
+// whether it is a refusal of the image itself, for the thread's image limit or
+// not. A form a redraw has taken off the screen, while a post link's lookup
+// loads say, is told nothing then. A redraw that carries it held, begun before
+// the answer or after it, Update or Back say (captureDraft), tells it then,
+// once, if it puts its values back into its own page (restoreDraft) or keeps
+// that page, form and all, when it will not load (render), switching its picker
+// off there after a refusal of the image (blockRefusedPicker). It is worded as
+// it is told, for the form drawn or kept and as things stand then: its text and
+// its image, which the reader can still change while the form is in sight, as a
+// post link's lookup loads say, and for the notice of a replaced badge, the
+// badge held, the form's box and the poster key (badgeReplacedNotice), which a
+// forget of the badge or another badge verified can change, the notice then
+// naming no badge or the one held then, and a badge stored where none was held
+// at the answer has the form told that notice rather than the server's words,
+// while after Forget this browser the form is told the server's words (submit).
+// Every press of the form takes out what is left unsaid, one refused before it
+// is sent included, acting first on a refusal of the image unless an image has
+// been attached since (submit), so a form is told only of the press it is
+// answering, and a form that does not come back, to a page drawn for another
+// address say, takes its entry with it.
+const unsaidNotices = new WeakMap();
+
+// takeUnsaidNotice takes out what a form answered off the screen was not told
+// (unsaidNotices), for the redraw that tells it, so it is told once.
+function takeUnsaidNotice(form) {
+  const unsaid = unsaidNotices.get(form);
+  unsaidNotices.delete(form);
+  return unsaid;
+}
+
+// formHolds is whether a posting form holds text and an image now, for a notice
+// worded as it is said (refusalNotices).
+function formHolds(form) {
+  const body = field(form, "body");
+  const image = field(form, "image");
+  return { text: Boolean(body && body.value.trim()), image: Boolean(image && image.files.length) };
+}
+
+// rewordRefusal words again the refusal a posting form was told, while it is
+// still the notice on screen (refusalNotices), when what it speaks of can have
+// changed under it before the next press: the form's badge box drawn again for
+// another badge or none (withdrawBadgeOption), on a change of badge in another
+// tab say (followCredentialStorage); the browser forgotten, in another tab say
+// (forgetForm); or the form drawn again by a redraw that puts its values back
+// (restoreDraft). It is worded by the rule it was first worded by, for the
+// badge held, the box on that form, the poster key and the text and image the
+// form holds then, as a form answered off the screen is when a redraw tells it
+// (unsaidNotices): the notice of a replaced badge names the badge held then, or
+// none, and after Forget this browser the form is told the server's words
+// (submit), so the screen names no badge the browser held. The notice of a
+// replaced badge is the form's one refusal for the badge, so a note left on the
+// form since goes (badgeWithdrawn). A refusal said before anything was sent
+// whose words no longer hold, the badge's note after a forget say, is taken
+// off, with what was added after it left on screen. Only the notice's words
+// change: the focus stays where it is, on its dismiss button too, and the page
+// is not scrolled. The notice is an alert, so a screen reader hears the new
+// words, as it hears the notice a failed redraw adds to (render); words that
+// come out the same are left as they are, and not heard again. The reader's own
+// changes to the form, a tick of its box or its text erased say, word nothing
+// again: the reader makes them with the form in sight, and the notice would be
+// heard again at each; the next wording reads them.
+function rewordRefusal(form) {
+  const refused = refusalNotices.get(form);
+  const said = noticeSaid();
+  if (!refused || !refused.told || said !== refused.told) {
+    return;
+  }
+  const { text, image } = formHolds(form);
+  const words = refused.notice(refused.off, form, text, image);
+  if (refused.replaced()) {
+    badgeWithdrawn.delete(form);
+  }
+  const told = [words, refused.after].filter(Boolean).join(" ");
+  if (words) {
+    refused.told = told;
+  } else {
+    refusalNotices.delete(form);
+  }
+  if (!told) {
+    clearNotice();
+  } else if (told !== said) {
+    el.notice.querySelector(".notice-text").textContent = told;
+  }
+}
+
+// unsentOnScreen is the refusal a posting form was told at a press refused
+// before anything was sent (refuseUnsent), while it is still the notice on
+// screen in the words it was told, and undefined otherwise: one the reader has
+// dismissed, or that another notice has taken the place of, is not.
+function unsentOnScreen(form) {
+  const refused = form ? refusalNotices.get(form) : undefined;
+  return refused && refused.unsent && refused.told && refused.told === noticeSaid() ? refused : undefined;
+}
 
 // holdForm switches off a form's controls while its request is pending, from
 // the press until the answer, with whatever the reader wrote left where it is.
 // What is sent was read from the form at the press, so a change made in the
 // meantime would be left out of it, and wiped by the reset after a success. It
-// returns release, which switches back on the controls it switched off, and no
+// returns release, which switches back on the controls it switched off, a badge
+// box drawn into the form meanwhile among them (drawBadgeOption), and no
 // others: a picker switched off for its own reason stays off. When the hold
 // ends, success or refusal, release leaves the picker as a redraw of the page
 // meanwhile drew it (redrawnPickers): switched off with that drawing's reason,
@@ -4434,10 +5807,17 @@ const refusalNotices = new WeakMap();
 // switches off loses the image it held, and release then returns the reason,
 // for the notice to say why the image went (imageTakenOff), and "" otherwise. A
 // refusal of the image itself, the image limit reached or uploads switched off,
-// then switches the picker off in the submit handler. With refocus, a form that
-// had the focus at the press, which disabling the focused control took away,
-// gets it back on its button, ready to press again; put back in a box to write
-// in, it would start another puzzle. That is only while the focus is still
+// then switches the picker off (blockRefusedPicker): the submit handler does
+// that for a form on screen, and for one answered off the screen the page a
+// failed redraw keeps for it does (render), or the form's next press if that
+// comes first, unless an image has been attached since, which is left for the
+// server to answer (submit), while a page drawn afresh draws its picker as the
+// server says by then. With refocus, a form that had the focus at the press,
+// which disabling the focused control took away, gets it back on its button,
+// ready to press again (put back in a box to write in, it would start another
+// puzzle), and, for a posting form, the only kind noted for it
+// (refocusedForms), so does the button of the form a redraw loading meanwhile
+// then draws in its place (restoreDraft). That is only while the focus is still
 // lost, on the page itself or nowhere: a reader who moved it during the wait,
 // to read a post say, keeps it where they put it. And it does not scroll the
 // page: a reader who scrolled away during the wait stays where they are. The
@@ -4450,7 +5830,7 @@ function holdForm(form) {
   for (const control of controls) {
     control.disabled = true;
   }
-  heldForms.add(form);
+  heldForms.set(form, controls);
   return (refocus) => {
     heldForms.delete(form);
     for (const control of controls) {
@@ -4473,6 +5853,9 @@ function holdForm(form) {
     const lost = !document.activeElement || document.activeElement === document.body;
     if (refocus && focused && lost) {
       form.querySelector('button[type="submit"]')?.focus({ preventScroll: true });
+      if (form.dataset.kind) {
+        refocusedForms.add(form);
+      }
     }
     return imageOff;
   };
@@ -4493,65 +5876,177 @@ el.main.addEventListener("focusin", (event) => {
 
 /* Submitting --------------------------------------------------------------- */
 
+// refuseUnsent says why a press of a posting form is refused before anything is
+// sent, an empty press or one the badge's note stops (submit), and keeps with
+// the form how to word it (refusalNotices): words, a function of the form it is
+// said to and of whether that form holds text and an image, which gives "" once
+// what it says no longer holds. A redraw loading meanwhile, the press made on
+// the form while it was still in sight, during a post link's lookup into its
+// thread, Update, another page of the board's index or Back say, carries the
+// form for that press (carriedDraft) and leaves the refusal up while it loads,
+// the render that draws the thread after a post link's lookup leaving it up too
+// (render). If the page it draws is the form's own, the refusal, while it is
+// still the notice on screen, is worded again for the form drawn and kept with
+// it, that form's button given the focus if the focus is lost, the focus the
+// press gave having gone with the old form (restoreDraft), so the press is
+// answered on its form as a post the server answered is; if the page is kept,
+// its redraw failing to load, the refusal stays with the error after it
+// (render). A redraw that draws another page, a thread with no form, the age
+// screen or an error in the page's place takes the refusal off and says nothing
+// of it, the form it speaks of being gone (unsentOnScreen). Until the next
+// press, the refusal is worded again in place while it is the notice on screen
+// (rewordRefusal).
+function refuseUnsent(form, words, text, image) {
+  const notice = (off, on, hasText, hasImage) => {
+    const said = words(on, hasText, hasImage);
+    return said ? imageTakenOff(said, off, { hasText, isThread: on.dataset.kind === "thread" }) : "";
+  };
+  const told = notice("", form, text, image);
+  refusalNotices.set(form, { notice, replaced: () => false, off: "", told, after: "", unsent: true });
+  showNotice(told);
+}
+
+// emptyPostNotice is what a press with nothing to post is told. An image is
+// offered as the alternative only where the form can take one.
+function emptyPostNotice(form) {
+  const image = field(form, "image");
+  return image && !image.disabled ? "Write something or attach an image." : "Write something to post.";
+}
+
+// badgeNoteWords is how to word the badge's note for a press it refuses
+// (badgeWithdrawnNotice), for the form it is said to as that form stands: the
+// badge held, the box drawn for it and the poster key, which another tab's
+// verification or forget can change while the note is on screen, or a redraw
+// that draws the form again. Its words no longer hold, and are "", once the
+// browser has been forgotten since the press, which takes out the badge box and
+// the key the note speaks of and says nothing at the next press (forgetForm),
+// once the form's box is ticked, which posts with that badge, or once the form
+// has a note of its own again, for a box ticked since and drawn again for
+// another badge, which refuses the next press itself.
+function badgeNoteWords(withdrawn) {
+  const forgets = browserForgets;
+  return (on) => {
+    const box = field(on, "badge");
+    if (forgets !== browserForgets || (box && box.checked) || badgeWithdrawn.has(on)) {
+      return "";
+    }
+    return badgeWithdrawnNotice(on, withdrawn);
+  };
+}
+
 el.main.addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.target;
+  // A Verify form's answer can draw a pending code's box, so nothing runs
+  // here once submitVerification is done with it
+  // (TestVerifyCodeBoxShowsWhileACodeIsPending).
   if (form.dataset.verify) {
     await submitVerification(form);
     return;
   }
+  // What an earlier press answered off the screen left unsaid goes at every
+  // press, one refused here before anything is sent included, an empty one or
+  // one the badge's note stops say: from here the form is told only of this
+  // press, whatever it is told. A refusal of the image itself is acted on
+  // first, as on screen it was at once and as the page a failed redraw keeps
+  // would have acted on it: the picker is switched off and the thread's counts
+  // put in step (blockRefusedPicker), so this press is judged as it would have
+  // been there. An image attached since is left for the server to answer
+  // instead, rather than taken off unsaid.
+  const owed = takeUnsaidNotice(form);
+  const image = field(form, "image");
+  if (owed && owed.imageRefused && !(image && image.files.length)) {
+    blockRefusedPicker(form, owed.limitReached);
+  }
+  // Every press is counted, one refused below before anything is sent included,
+  // so that a redraw loading meanwhile, whose draft was read from this form
+  // before it, carries the form itself, held, as it carries a post pressed
+  // before it began (carriedDraft), and the focus an earlier refusal gave back
+  // is no longer this press's to give again (refocusedForms), nor is the
+  // refusal the form was told this press's to word again (refusalNotices).
+  presses.set(form, (presses.get(form) ?? 0) + 1);
+  refocusedForms.delete(form);
+  refusalNotices.delete(form);
   const button = form.querySelector('button[type="submit"]');
   const data = new FormData(form);
   const name = String(data.get("name") || "");
   const body = String(data.get("body") || "");
-  const image = field(form, "image");
   const file = image && !image.disabled && image.files[0];
 
+  // Nothing to post. The refusal is worded again for the form a redraw loading
+  // meanwhile draws while it is still the notice on screen, and so taken off if
+  // the reader has written something since (refuseUnsent); attaching an image
+  // takes it off at once, as it takes off any notice.
   if (!body.trim() && !file) {
-    // An image is offered as the alternative only where the form can take one.
-    showNotice(image && !image.disabled ? "Write something or attach an image." : "Write something to post.");
+    refuseUnsent(form, (on, text, image) => (text || image ? "" : emptyPostNotice(on)), false, false);
     (field(form, "body") || form).focus();
     return;
   }
 
+  // A box ticked for a badge the page no longer holds is a badge taken out
+  // from under the form, now: the credential goes only as the badge the box
+  // named (badgeOffered), so one stored since, verified in this tab or
+  // another, never goes out under a box that named another, and none goes once
+  // the page holds none. The box is drawn again, unticked, for the badge held
+  // now, or taken out (withdrawBadgeOption).
+  const badgeBox = field(form, "badge");
+  const offered = state.verification.badge;
+  if (badgeBox && badgeBox.checked && !(offered && badgeOffered(form) === offered.number)) {
+    withdrawBadgeOption(form, false);
+  }
+
   // A form whose ticked badge was taken out from under it says so before its
-  // post goes without one, once; the press after it posts (badgeWithdrawn).
+  // post goes without one, once, worded again for the form a redraw loading
+  // meanwhile draws (refuseUnsent); the press after it posts (badgeWithdrawn).
+  // The box drawn in its place, if the page holds a badge now, takes the focus,
+  // for the reader to tick it there. That post needs the puzzle the badge
+  // would have skipped, which starts now if it has not: the page taking the
+  // badge out starts it only for a form on screen as it goes
+  // (withdrawBadgeOption), and a redraw that carries the note (restoreDraft),
+  // or /verify drawn over the form (loadVerification), starts none, since
+  // drawing a page never does.
   if (badgeWithdrawn.has(form)) {
     const withdrawn = badgeWithdrawn.get(form);
     badgeWithdrawn.delete(form);
-    showNotice(badgeWithdrawnNotice(form, withdrawn));
+    refuseUnsent(form, badgeNoteWords(withdrawn), Boolean(body.trim()), Boolean(file));
+    const box = field(form, "badge");
+    if (box) box.focus();
+    if (captchaFormNeedsIt(form) && captchaFormHasWriting(form)) {
+      prepareCaptcha();
+    }
     return;
   }
 
   // The one request in the application that carries the credential. It goes
-  // out only because this box is ticked, so an anonymous post is anonymous at
-  // the request layer too, not merely in what it displays.
+  // out only because this box is ticked, and only as the badge it names
+  // (above), so an anonymous post is anonymous at the request layer too, not
+  // merely in what it displays.
   const wantsBadge = data.get("badge") === "on";
   const held = wantsBadge ? state.verification.badge : null;
-  if (wantsBadge && !held) {
-    showNotice(BADGE_GONE);
-    return;
-  }
   // A badged post carries the credential and not the poster key. The server
   // derives a badged post's ID from the credential, so the key would do
   // nothing there, and sending the two together would put this browser's key
   // beside its credential in one request — the only place they could meet.
   const headers = held ? { [CREDENTIAL_HEADER]: held.token } : { [POSTER_KEY_HEADER]: posterKey() };
 
+  // The page the form is on, which the render that drew it noted (drawnFor),
+  // never one begun since that has not drawn yet, after a link pressed just
+  // before say: its board is where the post goes, and it is the page the post
+  // is answered on (formOnScreen).
+  const route = drawnFor.route;
   const isThread = form.dataset.kind === "thread";
   const payload = { name, body, badge: wantsBadge };
   let path;
   if (isThread) {
     payload.subject = String(data.get("subject") || "");
-    path = `/api/boards/${encodeURIComponent(state.route.slug)}/threads`;
+    path = `/api/boards/${encodeURIComponent(route.slug)}/threads`;
   } else {
     payload.sage = data.get("sage") === "on";
-    path = `/api/boards/${encodeURIComponent(state.route.slug)}/threads/${form.dataset.thread}/posts`;
+    path = `/api/boards/${encodeURIComponent(route.slug)}/threads/${form.dataset.thread}/posts`;
   }
 
   const label = button.textContent;
   const sending = file ? "Uploading…" : "Posting…";
-  const route = state.route;
   const onScreen = () => formOnScreen(form, route);
   // "Forget this browser", pressed in another tab while the post waits on its
   // puzzle, stops it as it stops a code request: sent, it would go under the
@@ -4561,7 +6056,14 @@ el.main.addEventListener("submit", async (event) => {
   const forgets = browserForgets;
   const forgotten = () => forgets !== browserForgets;
   // Read above, and held from here until the post has gone or been refused, so
-  // what the form shows meanwhile is what is sent.
+  // what the form shows meanwhile is what is sent, but for what a forget or a
+  // change of badge does to it meanwhile, such as the Name emptied (forgetForm)
+  // or the badge box taken out, or drawn for another badge, switched off and
+  // unticked (drawBadgeOption), while the post, if it goes, carries what was
+  // read at the press. Whether the form has the focus at the press is noted for
+  // a refusal answered off the screen (unsaidNotices); holdForm notes it for
+  // one on screen.
+  const focused = form.contains(document.activeElement);
   const release = holdForm(form);
   button.textContent = sending;
   clearNotice();
@@ -4631,19 +6133,56 @@ el.main.addEventListener("submit", async (event) => {
     button.textContent = label;
     // A credential the server will not honour again is dropped rather than
     // offered for the next post; the response says which case this is. The
-    // option goes with it, and the form's note on the anti-spam check says so
-    // (dropBadgeOption) — taking the checkbox out of this form rather than
-    // re-rendering leaves the half-written post exactly where it is — so the
-    // retry that follows is an ordinary post instead of the same refusal.
-    // Why it went is kept for /verify to say, unless the browser was forgotten
-    // meanwhile: the badge went with it, a badge stored since is someone
-    // else's, and the note would tell the next person there had been one.
-    // What was refused is the credential this post sent (held), and only that
-    // one goes: storage may hold another by now, verified in another tab while
-    // the post was on its way, or none, forgotten there, and this tab follows
-    // that from storage as for any change there (followCredentialStorage). The
-    // form offered the one refused, so its option goes either way.
+    // option goes with it (drawBadgeOption), offering the badge storage holds
+    // now in its place, unticked, or none — drawing the box again in this form
+    // rather than re-rendering leaves the half-written post exactly where it is
+    // — so the retry that follows is an ordinary post instead of the same
+    // refusal. Why it went is kept for /verify to say, unless the browser was
+    // forgotten meanwhile: the badge went with it, a badge stored since is
+    // someone else's, and the note would tell the next person there had been
+    // one. What was refused is the credential this post sent (held), and only
+    // that one goes, and only while it is the one stored: storage may hold
+    // another by now, verified since in this browser, in another tab or by a
+    // confirmation in this one, which is what revoked this one, or none,
+    // forgotten since. Deleting whatever was stored then deleted that badge,
+    // which the server hands out once and cannot show again. The page reads
+    // that one (readStoredBadge), as it does for any change of storage
+    // (followCredentialStorage), so a code step drawn here before that
+    // verification goes as it would there (codeSpentElsewhere). The form
+    // offered the one refused, so its box goes either way. Its box was ticked,
+    // so the post it goes on to is one the box no longer skips the puzzle for:
+    // that starts now, as for the reader's own untick (captchaBadgeToggled), on
+    // a form still on screen with some of the post in it. A form still on
+    // screen is told by the refusal's notice (below). One off the screen, while
+    // a post link's lookup loads say, is told nothing here, so it is noted as
+    // for any ticked badge that goes from under a form (withdrawBadgeOption,
+    // starting nothing), and keeps what it would have been told, worded when it
+    // is said (below). A redraw that carries it held, begun before the answer
+    // or after it while that notice is still unsaid (captureDraft), says that
+    // notice in place of the note, as it puts its values back into its own page
+    // (restoreDraft) or keeps that page (render). A press before then drops
+    // that notice and is refused once by the note, rather than posting without
+    // the badge unsaid (submit), unless it is refused before that, as empty
+    // say, when the note stays, for the next press or for the form a redraw
+    // then draws (formDraft). When the page holds another badge by then, and
+    // the browser was not forgotten meanwhile, the form is told so in its own
+    // words (badgeReplacedNotice), on screen now or, off it, when a redraw
+    // tells it, if the browser has not been forgotten by then either, as a form
+    // off the screen is too when the page holds none now but one by the time a
+    // redraw tells it; not in the server's words, which send the reader to
+    // verify again. That notice is its one refusal for the badge: a note left
+    // on it while the post was on its way goes, whatever left it, so the next
+    // press is not refused for the badge again. What can leave one then is a
+    // change of badge in another tab (followCredentialStorage), a confirmation
+    // answered in this one (submitVerification), another badged post's refusal
+    // in this one (below), /verify loading over the form (loadVerification), or
+    // a redraw that puts it back (restoreDraft). The other posting forms on the
+    // page the reader went to, drawn for the badge that has gone, are brought
+    // into line with the one held now as for a badge gone in another tab, and
+    // so is /verify there showing the panel for it, drawn again to say why it
+    // went.
     const reason = err.payload && err.payload.credential;
+    let replaced = false;
     if (held && (reason === "expired" || reason === "revoked")) {
       if (forgets === browserForgets && storedCredential() === held.token) {
         forgetCredential();
@@ -4651,8 +6190,26 @@ el.main.addEventListener("submit", async (event) => {
           reason === "expired"
             ? "Your badge has expired."
             : "That badge was replaced by a newer verification.";
+      } else if (forgets === browserForgets) {
+        readStoredBadge();
       }
-      dropBadgeOption(form);
+      replaced = forgets === browserForgets && state.verification.badge !== null;
+      offerHeldBadge(false, form);
+      const panel = el.main.querySelector('[data-action="forget-verification"]');
+      if (onVerifyPage() && ageStatus() === "ok" && panel) {
+        renderVerify();
+      }
+      if (shown) {
+        drawBadgeOption(form);
+        if (replaced) {
+          badgeWithdrawn.delete(form);
+        }
+        if (captchaFormNeedsIt(form) && captchaFormHasWriting(form)) {
+          prepareCaptcha();
+        }
+      } else {
+        withdrawBadgeOption(form, true);
+      }
     }
     // The site takes no images, which this page was drawn without knowing:
     // /api/site did not answer, or the server has been switched over since.
@@ -4662,19 +6219,92 @@ el.main.addEventListener("submit", async (event) => {
     if (uploadsOff) {
       state.site.uploads = false;
     }
-    // A form that has left the screen, with or without its post sent, is said
-    // nothing about on the page the reader went to, and that page is not
-    // changed for it. What the refusal said about the badge and the server is
-    // kept, above.
-    if (!shown) {
-      return;
-    }
-    // What a notice says the form still holds is what it holds now, after
-    // release: its text, read from the box, and its image unless release took
-    // that off, which the notice then says, with why (imageTakenOff). The two
-    // refusals of the image itself say so in their own words.
+    // What a notice says the form still holds is what it holds when the notice
+    // is worded, here after release: its text, read from the box, and the image
+    // it sent, if any, unless release took that off, which the notice then
+    // says, with why (imageTakenOff). The two refusals of the image itself say
+    // so in their own words. A notice worded again later, by a redraw say,
+    // reads the text and the image then (below).
     const box = field(form, "body");
     const hasText = Boolean(box && box.value.trim());
+    const hasImage = Boolean(file);
+    const limitReached = err.status === 403 && err.message === IMAGE_LIMIT_REACHED;
+    // A thread archived, locked or gone (or, for a new thread, its board gone)
+    // takes no post at all, whatever is left of this one.
+    const closed =
+      err.status === 404 || (err.status === 403 && (err.message === "thread is archived" || err.message === "thread is locked"));
+    // Worded for the image release took off, or for none, for the form it is
+    // said to and for whether that form holds text and an image, and kept with
+    // the form, with whether it is the notice of a replaced badge as things
+    // stand when it is worded (refusalNotices), but for a post the forget
+    // stopped, whose words no change of badge since makes untrue: a redraw
+    // still loading that then draws the form again words it again, for the form
+    // that redraw draws and the text and image put back into it, with the
+    // picker's reason where it takes the image off, as it would have read had
+    // the redraw come first (restoreDraft); a change of badge or a forget heard
+    // while it is still the notice on screen words it again in place
+    // (rewordRefusal); and a form off the screen, told nothing here, is told it
+    // worded as things stand when it is told (below). The notice of a replaced
+    // badge is worded so only while the browser has not been forgotten since
+    // the press: a badge stored after a forget is someone else's, so the form
+    // is then told the server's words (submit). It is the notice of a replaced
+    // badge too when storage holds none at the answer but holds one by the time
+    // it is worded again, for a form on screen while its notice is still up
+    // (rewordRefusal) and for one off the screen when a redraw tells it,
+    // verified in another tab meanwhile say, so the form is not sent to verify
+    // again for a badge the browser holds. A post not sent from a form off the
+    // screen (below) is worded as the forget's if the browser had been
+    // forgotten since the press by the time it was dropped, which would have
+    // stopped it on screen too, and otherwise as one not sent because the
+    // reader left its page (errorMessage).
+    const badgeRefused = Boolean(held) && (reason === "expired" || reason === "revoked");
+    const stoppedByForget = err.notSent && forgotten();
+    const replacedNow = () => (replaced || (badgeRefused && state.verification.badge !== null)) && !forgotten();
+    const said = (off, on, text, image) =>
+      stoppedByForget
+        ? FORGOTTEN_BEFORE_SENDING
+        : replacedNow()
+          ? badgeReplacedNotice(on, { hasText: text, hasImage: image, imageOff: off })
+          : errorMessage(err, { hasText: text, hasImage: image, imageOff: off });
+    const notice = (off, on = form, text = hasText, image = hasImage) =>
+      imageTakenOff(said(off, on, text, image), off, { hasText: text, isThread, closed });
+    // A form that has left the screen, with or without its post sent, is said
+    // nothing about on the page the reader went to, and that page is changed
+    // for it only as above, for the badge the refusal forgot: its posting forms
+    // lose the option, and /verify showing that badge's panel is drawn again,
+    // saying why the badge went. What the refusal said about the badge and the
+    // server is kept, above, and so is a note on the form, which refuses a
+    // press made before a redraw tells it. So is what the form would have been
+    // told on screen, not as words but as the way to word it (unsaidNotices),
+    // with whether it had the focus at the press and whether that refuses its
+    // image, and its image goes, as on screen, after a refusal of the image
+    // itself, so that a redraw that carries it held, after a post link's lookup
+    // into its thread say, or begun after this, Update or Back say, can say it
+    // then, worded for the form then drawn and the text and image it holds
+    // then, as it puts its values back into its own page (restoreDraft) or
+    // keeps that page when it will not load (render), whose picker it then
+    // switches off as on screen (blockRefusedPicker), as the form's next press
+    // does if it comes first, unless an image has been attached since (above).
+    if (!shown) {
+      const imageRefused = limitReached || uploadsOff;
+      const fileField = form.querySelector("[data-file-field]");
+      if (imageRefused && fileField) {
+        clearFileField(fileField);
+      }
+      const word = (on, text, image) =>
+        imageRefused ? errorMessage(err, { hasText: text, imageOff }) : notice(imageOff, on, text, image);
+      if (!imageRefused && !stoppedByForget) {
+        refusalNotices.set(form, { notice, replaced: replacedNow, off: imageOff, told: "", after: "" });
+      }
+      unsaidNotices.set(form, {
+        word,
+        focused,
+        badgeRefused,
+        imageRefused,
+        limitReached,
+      });
+      return;
+    }
     // A post sendWithCaptcha did not send from a form still on screen was
     // stopped by the forget: before its first send, or before the second that
     // a refused answer calls for, the forget heard while the first was on its
@@ -4684,46 +6314,17 @@ el.main.addEventListener("submit", async (event) => {
       showNotice(imageTakenOff(FORGOTTEN_BEFORE_SENDING, imageOff, { hasText, isThread }));
       return;
     }
-    // The cap was reached after this form was drawn: take the image off and
-    // switch the picker off, so the next press posts the text that is left.
-    const limitReached = err.status === 403 && err.message === IMAGE_LIMIT_REACHED;
-    if (limitReached) {
-      const fileField = form.querySelector("[data-file-field]");
-      const thread = state.thread;
-      if (fileField) {
-        blockFileField(fileField, imageLimitReason(thread && thread.board));
-      }
-      // The summary line was drawn before the thread filled up; it says so
-      // now, as a fresh render of the thread would.
-      if (thread) {
-        thread.at_image_limit = true;
-        if (thread.board && thread.board.image_limit > 0) {
-          thread.images = Math.max(Number(thread.images) || 0, thread.board.image_limit);
-        }
-        redrawThreadCounts();
-      }
-    }
-    if (uploadsOff) {
-      const fileField = form.querySelector("[data-file-field]");
-      if (fileField) {
-        blockFileField(fileField, UPLOADS_OFF_REASON);
-      }
-      redrawThreadCounts();
-    }
+    // The cap was reached after this form was drawn, or the site stopped taking
+    // images: take the image off and switch the picker off, so the next press
+    // posts the text that is left (blockRefusedPicker).
     if (limitReached || uploadsOff) {
+      blockRefusedPicker(form, limitReached);
       showNotice(errorMessage(err, { hasText, imageOff }));
       return;
     }
-    // A thread archived, locked or gone (or, for a new thread, its board gone)
-    // takes no post at all, whatever is left of this one.
-    const closed =
-      err.status === 404 || (err.status === 403 && (err.message === "thread is archived" || err.message === "thread is locked"));
-    // Worded for the image release took off, or for none, and kept with the
-    // form: a redraw still loading that then takes the image off words it
-    // again, as it would have read had the redraw come first (restoreDraft).
-    const notice = (off) => imageTakenOff(errorMessage(err, { hasText, imageOff: off }), off, { hasText, isThread, closed });
-    refusalNotices.set(form, notice);
-    showNotice(notice(imageOff));
+    const told = notice(imageOff);
+    refusalNotices.set(form, { notice, replaced: replacedNow, off: imageOff, told, after: "" });
+    showNotice(told);
   }
 });
 
@@ -4731,38 +6332,99 @@ el.main.addEventListener("submit", async (event) => {
 // remembered between them but the badge on offer: the code is confirmed against
 // a short-lived cookie the server set, so the address is typed once and never
 // travels again.
+//
+// An answer belongs to the step it was sent from (sentFrom), and is dropped
+// when the reader has moved the page to another step while it was on its way:
+// no badge stored, no step set, nothing drawn or said. Forget this browser,
+// pressed here or in another tab, is the button that can do that, and has to
+// win: a badge stored after it would stay for whoever uses the computer next,
+// under a confirmation saying there is none. The form's own other buttons —
+// Keep my badge, Use a different address — wait for the answer with the submit
+// button, so a reader does not give up a step whose badge the server may be
+// issuing; a dropped badge is one nobody holds, and verifying the same address
+// again retires the old one. Leaving the page is not a change of step: the
+// answer is kept for when the reader comes back (onVerifyPage). Coming back
+// draws the step afresh, so the wait is kept in verifyBusy as well as on the
+// form's buttons, and the step is drawn again waiting (verifyViewHTML); a
+// second request from a step whose first is out is never sent, since the page
+// could then show the first one's answer while the server acts on the second. A
+// request from another step is sent only once submitVerification is done with
+// the one before it (verifyRequest), so their answers set the pending-code
+// cookie in the order they were asked for and the newest one's is the cookie
+// the browser keeps; if the reader moves the page to yet another step while it
+// waits, it is never sent. That wait ends, because every request is given up
+// once its time is out (verifyDeadline), and a code request's puzzle gives up
+// too (solveCaptcha): a Send code or Verify given up is refused as unreachable
+// on its own step and dropped on any other, and the GET renderVerify asks once
+// a badge is issued leaves the page with what it knew, that badge drawn
+// (loadVerification). One whose answer never came once held every later
+// request, from any step, until a reload.
+//
+// A code request needs the captcha while it is on (sendWithCaptcha). It solves
+// its puzzle in its turn, so one request at a time holds across the puzzle: a
+// second press of the step meanwhile sends nothing, and a request from another
+// step waits for it. Send code says "Checking…" while the puzzle is solved
+// (VERIFY_SOLVING), here and in the step drawn again, and "Sending…" once the
+// request goes; its time is counted from then, not from the press. A request
+// whose form has left the screen by the time its puzzle is solved, the reader
+// gone to another page or /verify drawn again, is not sent, and its answer is
+// kept for the next press while it is still good and the page holds no other
+// (keepCaptcha); the step drawn again is let go. A forget moves the page to a
+// new step, so a request still waiting on its puzzle or its turn is not sent
+// either. The form's fields wait with its buttons (holdForm), so what it shows
+// meanwhile is what is sent.
+//
+// What an answer draws is brought into view clear of the sticky header — the
+// code box with the sentence above it, the badge now held (revealClearOfHeader)
+// — and focused without scrolling the page again.
 async function submitVerification(form) {
+  if (verifyBusy === verifyStep) return;
   const button = form.querySelector('button[type="submit"]');
   const label = button.textContent;
   const data = new FormData(form);
   const requesting = form.dataset.verify === "request";
+  const sentFrom = verifyStep;
+  clearVerifyRefusal(form);
 
   // The badge is for students aged 18 and over. Without the box ticked the
-  // page refuses on its own and sends nothing, the address included.
+  // page refuses on its own and sends nothing, the address included. It says
+  // so under the box.
   const adult = requesting ? field(form, "adult") : null;
   if (requesting && !(adult && adult.checked)) {
-    showNotice(BADGE_AGE_REFUSAL);
-    if (adult) adult.focus();
+    refuseVerification(form, BADGE_AGE_REFUSAL, adult, { invalid: true });
     return;
   }
 
-  const sending = requesting ? "Sending…" : "Verifying…";
-  const route = state.route;
-  // "Forget this browser", pressed while the request is on its way, cancels
-  // it: nothing goes that has not gone yet, and what comes back keeps nothing,
-  // neither the badge nor the code step, and is said nowhere.
-  const forgets = browserForgets;
-  const forgotten = () => forgets !== browserForgets;
-  const onScreen = () => formOnScreen(form, route) && !forgotten();
-  // Read above, and held from here until the request is answered, so what the
-  // form shows meanwhile is what is sent: the address, and the box.
-  const release = holdForm(form);
-  button.textContent = sending;
+  // The page the form is on, as for a post: the one noted as it was drawn
+  // (drawnFor), never a render begun since that has not drawn yet, after a link
+  // pressed just before say. A code request whose form has left it, or the
+  // screen, by the time its puzzle is solved is not sent (formOnScreen), and
+  // nor is one whose step the page has left meanwhile.
+  const route = drawnFor.route;
+  const onScreen = () => formOnScreen(form, route) && verifyStep === sentFrom;
+
+  const buttons = [...form.querySelectorAll("button")];
+  for (const b of buttons) b.disabled = true;
+  // The fields wait too, until the answer, so what the form shows meanwhile is
+  // what is sent: the address and the box, or the code (holdForm).
+  const unhold = holdForm(form);
+  button.textContent = requesting ? VERIFY_SENDING : VERIFY_CHECKING;
+  verifyBusy = sentFrom;
   clearNotice();
+  const earlier = verifyRequest;
+  let release;
+  verifyRequest = new Promise((resolve) => {
+    release = resolve;
+  });
   try {
+    // Whatever the request before this one was, its answer, and the cookie
+    // with it, is in before this one goes.
+    await earlier;
+    if (verifyStep !== sentFrom) return;
     if (requesting) {
       // A code request always needs the captcha when it is on: no badge
-      // travels with it to skip one.
+      // travels with it to skip one. The puzzle is solved in this request's
+      // turn, so a request from another step waits for it too.
       const sent = await sendWithCaptcha(
         () => state.site.captcha,
         (answer) => {
@@ -4771,61 +6433,142 @@ async function submitVerification(form) {
           if (answer) {
             request.captcha = answer;
           }
-          return api("/api/verify/request", { method: "POST", body: JSON.stringify(request) });
+          // Its time is counted from here, as it is sent, not from the press:
+          // the puzzle before it is not the request's to wait for.
+          return api("/api/verify/request", {
+            method: "POST",
+            signal: verifyDeadline(),
+            body: JSON.stringify(request),
+          });
         },
         (solving) => {
-          button.textContent = solving ? "Checking…" : sending;
+          sentFrom.solving = solving;
+          button.textContent = solving ? VERIFY_SOLVING : VERIFY_SENDING;
         },
         onScreen,
       );
-      if (forgotten()) {
-        return;
-      }
-      // The code is on its way, so /verify asks for it next time it is drawn;
-      // a reader who left meanwhile is not pulled back to it.
+      if (verifyStep !== sentFrom) return;
       verifyStep = { step: "code", label: sent.label || "" };
-      if (!onScreen()) {
-        return;
-      }
-      el.main.innerHTML = verifyViewHTML();
-      const input = document.getElementById("f-code");
-      if (input) input.focus();
+      // A reader who has gone on to another page finds the code box when
+      // they come back; this one is not drawn over the page they are on.
+      if (!onVerifyPage()) return;
+      drawVerifyStep();
+      showVerifyField("f-code");
       return;
     }
     // The one time the credential is ever handed out. It is kept here rather
     // than set as a cookie, so nothing sends it until a post asks for a badge.
-    const issued = await api("/api/verify/confirm", {
-      method: "POST",
-      body: JSON.stringify({ code: String(data.get("code") || "") }),
-    });
-    if (forgotten()) {
-      return;
+    // Until it is answered it is counted on the code step it confirms, so
+    // another tab's verification meanwhile leaves the step to this answer
+    // (codeSpentElsewhere), even once /verify is drawn again over this form.
+    sentFrom.confirming = (sentFrom.confirming || 0) + 1;
+    let issued;
+    try {
+      issued = await api("/api/verify/confirm", {
+        method: "POST",
+        signal: verifyDeadline(),
+        body: JSON.stringify({ code: String(data.get("code") || "") }),
+      });
+    } finally {
+      sentFrom.confirming -= 1;
     }
+    if (verifyStep !== sentFrom) return;
     storeCredential(issued.credential);
-    // Offered from now on, on every posting form drawn, so a reader who has
-    // left /verify, or leaves before it is drawn again, has it on the next one.
-    // Drawing /verify again withdraws nothing if its GET /api/verify fails
-    // (loadVerification). The badge goes only when the server says the feature
-    // is off, when it runs out, and when it is refused on a post, forgotten or
-    // replaced, in this tab or in another (followCredentialStorage).
+    // Read locally at once, so whatever is drawn next — this page, or the next
+    // posting form for a reader who has gone on — shows the badge now held,
+    // and so does a posting form already on screen for that reader, drawn
+    // offering the badge before, one that had it ticked noted to say so at its
+    // next press (offerHeldBadge). On the Verify page there is no posting
+    // form, and nothing for it to do. Drawing /verify again withdraws nothing
+    // if its GET /api/verify fails (loadVerification). The badge goes only
+    // when the server says the feature is off, when it runs out, and when it
+    // is refused on a post, forgotten or replaced, in this tab or in another
+    // (followCredentialStorage).
     state.verification.badge = readBadge();
+    offerHeldBadge();
     verifyStep = { step: "email", label: "" };
-    if (!onScreen()) {
-      return;
-    }
-    await renderVerify(route);
+    if (!onVerifyPage()) return;
+    if (await renderVerify()) showHeldBadge();
   } catch (err) {
-    const shown = onScreen();
-    release(shown);
-    button.textContent = label;
-    // Nothing is said on a page the reader went to instead.
-    if (!shown) {
+    unhold(false);
+    if (verifyStep !== sentFrom) return;
+    // A confirmation another tab's verification found on its way: refused,
+    // whatever the refusal said, its step goes now as it would have then, and
+    // /verify, showing it, is drawn again saying why (codeSpentElsewhere).
+    if (sentFrom.spentElsewhere) {
+      codeSpentElsewhere();
       return;
     }
-    // The server's refusal of a request without the attestation reads the same
-    // as the page's own.
+    // Nothing is pending any more, so the code box goes: back to the address
+    // step, still over a badge held here, which is kept until a new one is
+    // confirmed, and saying in that step why the box went.
+    const ended = !requesting && [NO_CODE_PENDING, CODE_EXPIRED, CODE_GUESSES_SPENT].includes(err.message);
+    if (ended) {
+      verifyStep = { step: "email", label: "", replacing: true, ended: CODE_ENDED_NOTES[err.message] };
+    }
+    // The answer is about the Verify page. A reader who has gone on to
+    // another page is not shown it there; the step it left is what they find
+    // when they come back.
+    if (!onVerifyPage()) return;
+    if (ended) {
+      drawVerifyStep();
+      // The reason, not the notice at the top, is brought into view: on a
+      // phone that is a screen above the form.
+      const why = document.getElementById("f-email-ended");
+      if (why) why.scrollIntoView({ block: "center" });
+      const input = document.getElementById("f-email");
+      if (input) input.focus({ preventScroll: true });
+      return;
+    }
+    // The form on screen is this one, or, for a reader who went to another
+    // page and came back while the answer was on its way, the same step drawn
+    // again, waiting as this one was, with its fields empty. Its buttons are
+    // live again either way. With neither on screen the step is still to be
+    // drawn for that reader: renderVerify draws it, its buttons live by then,
+    // and says the refusal as the step drawn again. It can do that after this
+    // form has said it, too: Verify in the header, pressed just before the
+    // answer came, leaves this form up while render() asks the server, then
+    // draws the step afresh.
+    const shown = form.isConnected ? form : el.main.querySelector("form[data-verify]");
+    // A code request not sent, its form gone from the screen by the time its
+    // puzzle was solved (sendWithCaptcha), is said nowhere: the reader was not
+    // there to see it go, and the step drawn again has nothing in it to send.
+    // That step is let go, and the answer kept for its press.
+    if (err.notSent) {
+      if (shown) {
+        for (const b of shown.querySelectorAll("button")) b.disabled = false;
+        shown.querySelector('button[type="submit"]').textContent = label;
+      }
+      return;
+    }
+    // Any other refusal leaves the step as it is, and is said in its form,
+    // under the field it is about (refuseVerification): a wrong code puts the
+    // reader back in the code box with the code selected, to be typed again.
+    // It is kept with the step (verifyRefusal), so the step drawn again says
+    // it too, as it is said there (redrawn): that step's fields are empty, so
+    // only this form, which still holds what was typed, is told a request
+    // with no answer left it in the box (sayVerifyRefusal). The server's
+    // refusal of a request without the attestation reads the same as the
+    // page's own.
     const refusedForAge = err.status === 400 && err.message === BADGE_AGE_REFUSED;
-    showNotice(refusedForAge ? BADGE_AGE_REFUSAL : errorMessage(err, { action: "code" }));
+    verifyRefusal = {
+      step: sentFrom,
+      message: refusedForAge ? BADGE_AGE_REFUSAL : errorMessage(err, { action: "code" }),
+      redrawn: refusedForAge ? BADGE_AGE_REFUSAL : errorMessage(err, { action: "code", kept: false }),
+      about: refusedForAge ? "adult" : requesting ? "email" : "code",
+      invalid: err.status === 400,
+      select: !requesting && err.status === 400,
+    };
+    if (!shown) return;
+    for (const b of shown.querySelectorAll("button")) b.disabled = false;
+    shown.querySelector('button[type="submit"]').textContent = label;
+    sayVerifyRefusal(shown, shown === form);
+  } finally {
+    // The answer is in, kept or dropped. A request sent since from another
+    // step — after Forget this browser — is still out, and keeps its wait;
+    // it goes now, if it was waiting for this one.
+    if (verifyBusy === sentFrom) verifyBusy = null;
+    release();
   }
 }
 

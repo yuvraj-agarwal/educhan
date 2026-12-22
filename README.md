@@ -7,17 +7,16 @@ educhan is a fast, high-signal imageboard designed for students, researchers, an
 ## Core Features
 
 - **Verified Anonymity** — Students aged 18 and over can optionally verify institutional email domains (`.ac.in`, `.edu`, etc.) to receive a badge naming the institution, never the person
-- **Imageboard-native experience** — Fast, ephemeral, image-first discussion
-- **One image per post** — JPEG, PNG, WebP or GIF
+- **Imageboard-native experience** — Fast, ephemeral threads on topic boards, with no accounts
+- **One image per post** — JPEG, PNG, WebP or GIF; uploads are off unless a server switches them on
 - **Archive** — Threads that fall off a board stay readable in its archive for a while, then are deleted
 - **Google Cloud native** — Built for scalability and low operational overhead
 
 ## Current Status
 
-- Domain: [educhan.org](https://educhan.org)
-- Stage: Technology Concept (TRL 2)
-- Architecture and product design completed
-- Prototype under development
+- Stage: working prototype; not launched yet
+- Domain: educhan.org (the site is not live there yet)
+- A deployment made with `deploy/first-deploy.sh` is text-only for now: the script leaves image uploads off because images are not yet scanned (see [Image attachments](#image-attachments)), and institutional verification off because there is no real mail sender yet (see [Email delivery](#email-delivery))
 
 The prototype in this repository implements the imageboard end to end: boards,
 anonymous posting with tripcodes and per-thread poster IDs, one image per post,
@@ -46,8 +45,17 @@ switched off for the whole server unless `EDUCHAN_VERIFY_SECRET` is set.
        ▼
   [Verified: IIT Bombay]
 
-  All the database ever holds: HMAC(secret, address), the label, and an
-  expiry rounded up to the day — in a table with no path to any post.
+  The credentials table holds HMAC(secret, address), the SHA-256 of the
+  credential's random id, the label, and an expiry counted from the end of
+  the day it was issued (a day that ends at 05:00 UTC, after the nightly
+  sweep), and has no path to any post. A code's own row holds the same HMAC and an
+  expiry to the microsecond, the time it was asked for plus its lifetime,
+  and stays in the table's file until the first nightly sweep after the
+  code is confirmed or expires. PostgreSQL's transaction ids date the
+  issuance more closely: the credential row's own until the nightly sweep
+  rewrites it, and the gaps the request and the confirmation leave among
+  the posts' for as long as those posts exist (see "Transaction ids, and
+  the nightly rewrite").
 ```
 
 1. Submit an institutional address on `/verify`, ticking the box that confirms
@@ -159,7 +167,8 @@ actions, and says what forgetting costs — the server cannot show the credentia
 again, so it means verifying from the start. Pressed in one educhan tab, it
 takes the badge out of every other tab open in the browser too: each sees it go
 from storage, and any posting form it shows loses the option to post with it;
-one that had it ticked says so when next pressed, rather than posting without
+one that had it ticked, unless the badge is settled first, as by its badged post
+going through with it, says so when next pressed, rather than posting without
 it, and the press after that posts without it. Beside it, in every state of the
 page, **Forget this browser** removes the badge together with the poster key and
 the remembered name (see below), which are what would otherwise let the next
@@ -171,12 +180,24 @@ one answered afterwards keeps nothing. Every open educhan tab also drops the
 badge and the poster key it holds; any posting form it shows, or is drawing at
 that moment, loses its Name and the option to post with the badge, without a
 word when next pressed, which would tell whoever pressed it that the browser had
-held a badge. The other tabs hear of it through `BroadcastChannel`, which every
-current browser has; in one without it, the other tabs drop only the badge, as
-they do for Forget this credential. A tab that stored one of the three again
-before it heard, for a post or a confirmation it handled meanwhile, removes it
-when it hears, but only while storage still holds what that tab stored: a badge
-confirmed or a key made in another tab since the press stays.
+held a badge. The other tabs hear of it from the browser's storage, as the badge
+emptied there, the last of what the forget clears, by when storage, as a tab
+hearing it sees it, has had all three cleared (as measured in Chromium; other
+browsers were not measured); a tab that storage tells nothing, because it cannot
+read storage or because storage would not take the change where the button was
+pressed, hears of it through `BroadcastChannel` instead, and in a browser
+without that, does not hear of it. Where storage would not take that change but
+takes the badge's removal after it, the other tabs see the badge go from storage
+as they would after Forget this credential, and a tab that sees it before the
+`BroadcastChannel` message reaches it, or in a browser without that, starts the
+anti-spam check for a form on screen that had the badge ticked and has something
+in it (seen only with storage made to refuse the change). A tab that stored one
+of the three again before it heard, for a post or a confirmation it handled
+meanwhile, removes it when it hears from storage, but only while storage, as
+that tab sees it, still holds what that tab stored. So a badge confirmed or a
+key made in another tab since the press stays, but for one stored over that
+tab's own before the tab sees it, which goes with it: storage has no way to
+remove a value only if it is still there.
 
 A badge is a weak thing to inherit: it grants posting under an institution's
 label and nothing else, with no account, no history, and no route back to the
@@ -196,19 +217,51 @@ can and cannot work out.
 
 - That an address at some institution is verified, as
   `HMAC(EDUCHAN_VERIFY_SECRET, normalised address)` and a badge label.
-- When a credential was issued: in the database, only to the *day*, because the
-  stored expiry is rounded up to a UTC day boundary and nothing else in the
-  verification tables is timestamped (the spent [captcha](#captcha) a code
-  request leaves behind stores only the day the same way); in the application's
-  log, for as long as it is kept, to the second, because the request line for
-  `POST /api/verify/confirm` and a bare `verification issued` line each carry a
-  time. Neither line says which institution or address the credential was for
+- When a credential was issued: to the interval between two posts, for as long
+  as those posts exist, whatever the nightly sweep does. The verification tables
+  themselves, once the sweep has run, say only the *day*: the stored expiry is
+  counted from the end of the day the credential was issued in, a day that
+  runs from 05:00 UTC to 05:00 UTC, so that it ends after the nightly sweep;
+  the sweep deletes the codes that expired unconfirmed, whose expiries are the
+  only other times in the tables; PostgreSQL keeps no sample of their values;
+  and the sweep rewrites the credentials so that the transaction id PostgreSQL
+  keeps on every row is the sweep's rather than the issuance's, which says of
+  a credential of the day it ran in only that it came before the sweep. The
+  spent [captcha](#captcha) a code request leaves behind is in a table of its
+  own, which the sweep prunes but neither rewrites nor vacuums: it dates itself
+  only to a UTC calendar day (its challenge's expiry rounded up to the next UTC
+  midnight), not to the credential day, and holds nothing that points at the
+  request or the credential, though the transaction id it was written with lies
+  beside the request's own until the row is deleted, a day or so later, and in
+  the table's file after that, until its space there is written over. A code
+  still in flight as the sweep ran, a sweep run after 05:00 UTC, and the day of
+  a deploy that changes how expiries are counted (the first move from midnight
+  to 05:00, a new `credentialDayStart` or a new `EDUCHAN_VERIFY_CREDENTIAL_TTL`)
+  are the exceptions, which [Transaction ids, and the nightly
+  rewrite](#transaction-ids-and-the-nightly-rewrite) spells out. But requesting
+  a code and confirming one are writes, and each takes a transaction id from the
+  counter posts take theirs from. Posts keep theirs beside their `created_at`,
+  and nothing rewrites them, so the ids a request and a confirmation took stay
+  missing from the posts' sequence, between the two posts written around each.
+  One plain query on `posts`, which needs no superuser and no secret, finds
+  those gaps, in the live database and in every backup
+  (`TestIssuanceLeavesGapsAmongThePostsTransactionIDs`). Before the sweep, and
+  in a backup, the credential's own transaction id places the issuance the same
+  way, and the write-ahead log the server keeps for crash recovery dates it
+  exactly until PostgreSQL deletes or reuses the last log segment holding its
+  row, which can be the one the sweep's own rewrite wrote to; [Transaction ids,
+  and the nightly rewrite](#transaction-ids-and-the-nightly-rewrite) says
+  exactly when. In the application's log, for as long as it is kept, to the
+  second, because the request line for `POST /api/verify/confirm` and a bare
+  `verification issued` line each carry a time. Neither the gaps nor those lines
+  say which institution or address the credential was for
   (`TestIssuanceIsLoggedWithoutTheInstitution`), but a badged post made soon
   after an issuance does name the institution, and its time is kept to the
   second too. So an issuance followed by a badged post ties that post to its
-  stored record on any day its institution issued only one credential, however
-  many other institutions issued that day. How long the request log is kept is
-  what limits this.
+  stored record — the one row with that label and that expiry day — on any day
+  its institution issued only one credential, however many other institutions
+  issued that day. The posts' gaps keep that possible for as long as the posts
+  are kept; the request log adds the second for as long as it is kept.
 - Which posts carry which badge, because a badge is displayed on the post.
 - Which badged posts in one thread came from the same credential, because they
   share a poster ID there, as any poster's posts in a thread do. In different
@@ -233,10 +286,16 @@ can and cannot work out.
   as text and hold no reference to the record it came from.
 - Link a post to a verification record by timing, beyond the issuance times
   above. Verification tables carry no `created_at`, and using a credential
-  updates nothing, so there is no "last used" to line up against a post. The
-  log's issuance times name no institution, but a badged post soon after one
-  does, and that ties the post to a single record on a day its institution
-  issued only one credential.
+  updates nothing, so there is no "last used" to line up against a post; the
+  transaction id on a rewritten credential row dates the sweep that rewrote it,
+  not the issuance, and says of the issuance only that it came before the
+  sweep: of a credential issued on an earlier day, nothing its expiry does
+  not, and of one issued on the day the sweep ran in, which ends after it, that
+  it came in the 22 hours of that day before the sweep. But the issuance times
+  above are enough on some days:
+  neither the gaps among the posts' transaction ids nor the log's lines name an
+  institution, but a badged post soon after an issuance does, and that ties the
+  post to a single record on a day its institution issued only one credential.
 - Group a poster's requests by their badge. The credential is sent only on the
   posts that carry one, so an operator watching the request layer sees it on
   exactly the posts that already display it, and on nothing else.
@@ -256,6 +315,374 @@ can and cannot work out.
 
 Rotating `EDUCHAN_VERIFY_SECRET` invalidates every credential and orphans every
 uniqueness key, so everyone re-verifies and their old rows match nothing.
+
+### Transaction ids, and the nightly rewrite
+
+PostgreSQL keeps something on every row besides its columns: `xmin`, the id of
+the transaction that wrote it. Transaction ids are handed out in the order
+transactions first write, and posts are written by transactions too, with their
+times on the page, so a credential row's `xmin` falls between two posts' and
+dates its issuance to the minutes between them — what leaving `created_at` out
+of the table was for — and, with its label, points at the first badged posts
+after it. Freezing a row does not clear its `xmin`. The order rows sit in the
+table's file, which is the order a dump lists them in, is the order they were
+written. And a row that is deleted or replaced stays in the table's file, `xmin`
+and all, until `VACUUM FULL` writes the table out anew: a plain vacuum, which
+is what autovacuum runs, marks the space free for reuse but does not erase
+what was in it. That covers every pending row a confirmation deleted, with its
+email hash and an expiry to the microsecond, and every credential a second
+verification replaced.
+
+The same ids date a verification from the posts' side, and that no rewrite of
+the verification tables can undo. A code request and a confirmation are writes,
+so each takes the next id, and the posts written either side keep theirs: the
+ids the verification used are missing from the posts' sequence for as long as
+those posts exist. What the sweep below takes away is the credential row's own
+id, the direct link from a row to a time; what the posts' gaps still say is the
+second point under "What that protects, exactly".
+
+PostgreSQL keeps statistics about each table too, and two kinds would say more
+than the rows. `ANALYZE`, which autovacuum runs by itself after enough writes,
+copies a sample of each column into `pg_statistic`, where `pg_stats` shows it:
+for the pending table, the email hashes of codes in flight beside their
+expiries, kept after the rows are gone. And the statistics views keep the time
+of the last scan of each table and index, and of autovacuum's last run on each
+table, which follow the requests that read and wrote it.
+
+So migration `0015` stops PostgreSQL sampling either table, deletes the samples
+it already had from `pg_statistic`, and turns autovacuum off on both
+(`TestVerificationTablesKeepNoStatistics`). Deleting the samples takes them out
+of `pg_stats`, not out of the catalog's files: like any deleted row, they stay
+in `pg_statistic`'s file, and the bigger ones — the email hashes' histogram —
+in its TOAST table's, where a superuser or root on the machine can read them,
+and in every backup that copies those files, until the catalog is written out
+anew. On a database that ran `0015` before any `ANALYZE` of the tables, as a new
+one does, there is nothing to find; on one upgraded across `0015` with
+verification in use, step 5 below is what removes them. And each run of the
+archive sweeper, after the archived threads and their files and before the
+spent captcha answers ([The archive sweeper](#the-archive-sweeper) says when it
+leaves this to the next run), does this to the verification tables
+(`RewriteCredentials` in `store.go`):
+
+1. It deletes the codes that expired unconfirmed. A request for a code deletes
+   them too, but nothing says when one will come, and until one does an
+   abandoned code's row keeps the time it was asked for, to the microsecond (its
+   expiry less the code's lifetime), under the address's email hash. When the
+   address already holds a credential — a second browser asking for a code it
+   never confirms, say — that is the credential's email hash too, and the row
+   says the credential was issued before then, on the day its expiry gives,
+   which points at the confirmations just before then among the gaps in the
+   posts' transaction ids (below). The vacuum in step 4 then takes the rows out
+   of the table's file as well (`TestSweepDeletesCodesThatExpiredUnconfirmed`),
+   which it can be relied on to do only for rows deleted no later than the
+   rewrite, since that is what its check is measured against; no test holds
+   that order. The delete runs before the rewrite, in a transaction of its own:
+   a confirmation locks its code's row before it writes to the credentials
+   table, and a delete in the rewrite's transaction, which holds that table,
+   would wait for such a row while the confirmation waited for it, until
+   PostgreSQL failed one of them
+   (`TestSweepDeletesExpiredCodesWithoutHoldingTheCredentialsTable`).
+2. In one transaction, holding a lock that makes writers wait and lets readers
+   through, it deletes every credential row and inserts the copy back in random
+   order. Every row then carries the sweep's transaction id, and where a row
+   sits says nothing about when it was issued. The id says of a credential only
+   that it was issued before the sweep: nothing its expiry does not for one
+   issued on an earlier day, and for one of the day the sweep runs in, which
+   ends at 05:00 UTC, that it came in the 22 hours of that day before the sweep
+   ("What that protects, exactly", below). Badged posts read the table
+   throughout. A confirmation that already has the table is waited for and
+   rewritten with the rest; one that arrives during the rewrite waits for it
+   and is then written as usual — once either way
+   (`TestCredentialConfirmedAsTheRewriteStartsIsRewrittenOnce`,
+   `TestCredentialConfirmedDuringTheRewriteIsKeptOnce`).
+3. It reads each table once whole and once through each of its indexes, so
+   that every last-scan time the statistics show for them is the sweep's; and
+   again at the end (step 6), for the times they had yet to be given.
+4. Then `VACUUM FULL` writes `verification_credentials` and
+   `verification_pending` to new files without their dead rows, and drops the
+   old files; with autovacuum off, it is the vacuum both tables get. It does not
+   wait for a table another session holds, so requests do not queue behind a
+   vacuum waiting to start: it passes over the table and tries again later
+   (`TestBadgedPostsDoNotQueueBehindTheSweepsVacuum`). Once it has a table it
+   can still have to wait for something else another session holds, with
+   requests queued behind it: before it copies the table, the lock on the
+   table's TOAST table, which a `VACUUM` of that TOAST table holds; after it
+   has copied the whole table, the table's row in `pg_class`, which an open
+   `GRANT` or `REVOKE` on the table has updated, and the lock on each index,
+   which an open `COMMENT ON INDEX` holds. A run that waited after the copy
+   would hold requests up for the whole copy and then give the table up, and
+   do the same on every try. So before each run the sweep looks in `pg_locks`
+   for another session holding any of these, and while one does it leaves the
+   table alone and tries again later
+   (`TestSweepRunsNoVacuumWhileItWouldWait`). One that begins during a run,
+   after the look, the run waits for a tenth of a second at most and then gives
+   the table up, having held requests up for as much of the copy as it had
+   done. A `GRANT` that commits within that tenth of a second, as one run
+   without `BEGIN` does, ends the run as it commits, with PostgreSQL's "tuple
+   concurrently updated", and that run has given the table up the same way.
+   Either way the next try's look sees the holder, or that it has ended
+   (`TestVacuumLetsGoOfATableWhileAnotherLockItNeedsIsHeld`,
+   `TestVacuumTriesAgainWhenTheGrantItWaitsForCommits`). A `VACUUM` also
+   ends, once its run has committed, by updating the database's row in
+   `pg_database`, which holds no table but waits for any transaction that has
+   changed that row — an `ALTER DATABASE`, or a `GRANT` on the database — and
+   that wait, cut short, would make a run that had done its job look given up.
+   The sweep's runs leave that step out, as autovacuum takes it on its own, and
+   a run that is cut short after it has written its table out counts as the run
+   it was (`TestVacuumDoesNotWaitForTheDatabasesRow`). But a run that has
+   its locks holds the table against every read and write until it has written
+   the table out, so badged posts and confirmations wait for the whole run —
+   between about half a second and two and a half seconds for 220,000
+   credentials, measured on development machines — each holding one of its
+   server instance's few database connections, and once they hold them all
+   (three by default) every request on that instance waits too. And it copies,
+   rather than drops, any old row a
+   snapshot from before the rewrite could still read: any statement or
+   transaction in the database that started before the rewrite committed and is
+   still running — the server's own requests included — or any transaction
+   anywhere on the instance that had written something by then. A run then would
+   hold the site up and leave the old rows in the new file. So before each
+   attempt the sweep runs `VACUUM FULL` on `vacuum_probe`, an empty table of its
+   own (migration `0016`), which works out the same cutoff in milliseconds and
+   holds up nobody, and it takes the verification tables only once the probe's
+   `relfrozenxid` is newer than the rewrite — once the older transactions have
+   ended. With the look above, that makes one run on each table a night, and
+   one more for each holder that begins during a run
+   (`TestSweepWaitsForAnOlderTransactionToEnd`,
+   `TestBadgedPostsDoNotQueueBehindVacuumsAnOlderSnapshotWouldSpoil`). It checks
+   each table's new file the same way afterwards, and tries again if it still
+   holds those rows.
+5. `VACUUM FULL` writes `pg_statistic` out anew as well, under the same checks,
+   so that the samples `0015` deleted leave its files too. It does so in the
+   same passes as the verification tables, after them in each but not waiting
+   for them: a table left for the next pass does not hold the catalog back, nor
+   the catalog a table. No query can see an old row version, so the sweep
+   cannot tell whether a database still holds them, and it does this every
+   night. The catalog is small and a run is short — about six milliseconds on
+   a new database, on a development machine — but
+   while it runs any request whose query needs statistics its connection has
+   not cached waits, on any table, so this run too passes over the catalog while
+   another session holds it — one reading `pg_stats`, say — and tries again
+   (`TestSweepFailsWhenTheVerificationTablesAreHeld`). Autovacuum is still on
+   for the catalog and vacuums its TOAST table on its own; while it does, the
+   look before each run leaves the catalog alone and the sweep tries again, and
+   if it takes that table after the look, the run waits for it a tenth of a
+   second at most, those requests waiting with it, and then gives the catalog
+   up and tries again too. Only a
+   superuser or a role with the privileges of the database's owner may vacuum
+   the catalog: the owner, or a member of the owner's role that inherits its
+   privileges. Owning the tables is not enough, and nor is a membership that
+   does not inherit, such as one granted `WITH INHERIT FALSE`; a sweeper whose
+   role may not fails (`TestSweepFailsWhenVacuumLeavesPgStatisticInItsFile`).
+   On Cloud SQL, where no role is a superuser, that means the role that owns the
+   database, or an inheriting member of it; `SELECT pg_has_role(datdba, 'USAGE')
+   FROM pg_database WHERE datname = current_database()`, run as the sweeper's
+   role, says whether it has that, and this has not been tried there yet.
+6. Last, once a minute and five seconds have passed since the rewrite
+   committed, it reads both tables again as in step 3. A connection does not
+   give the statistics its counts as it scans: it hands them over when one of
+   its transactions ends, but no more than once a second, and if it then sits
+   idle, within ten seconds; one that finds the statistics' entry for a table
+   locked keeps that table's counts for up to a minute. The time it gives them
+   is the end of its latest transaction by then, or the moment it hands them
+   over. So the counts of a confirmation that comes on the heels of another
+   request on the same server connection can reach the statistics after
+   step 3, with the time of the next request that connection served, or of
+   the hand-over, up to ten seconds after the confirmation committed (a minute
+   under contention); and the statistics keep the later of two times. Those
+   are the indexes a confirmation reads, and that time would date the last
+   issuance before the sweep to within ten seconds
+   (`TestSweepLeavesNoScanTimeFromBeforeIt`, which sweeps from an `App` of its
+   own, as the Job does). So every sweep takes a minute or more.
+
+The sweep keeps at the vacuum for up to a minute. A session that holds a table,
+something its vacuum would wait for, or an old snapshot for longer than that —
+an export, a `psql` left in a transaction — fails the sweep, which exits non-zero
+(`TestSweepFailsWhileAnOlderTransactionCanReadTheOldRows`,
+`TestSweepFailsWhenTheVerificationTablesAreHeld`). It does not report success
+with the old rows still in the tables' files, or the old samples in
+`pg_statistic`'s.
+
+`TestSweepTakesIssuanceTimeOutOfCredentials` issues credentials between posts
+and checks that afterwards they all carry one transaction id, that none lies
+between two posts written before the sweep, and that both tables are in new
+files; `TestSweepStoresCredentialsOutOfIssuanceOrder` checks the stored order.
+Those are the credential rows' own ids;
+`TestIssuanceLeavesGapsAmongThePostsTransactionIDs` checks that the gaps among
+the posts' are still there after the sweep.
+
+What that protects, exactly:
+
+- **The verification tables of the live database, after the nightly sweep at
+  03:17 UTC.** Nothing in either table dates a credential more closely than the
+  day its expiry gives, a day that runs from 05:00 UTC to 05:00 UTC: no live
+  row and no row version in either table's file, no sample in `pg_statistic` or
+  in its files, and no last-scan time says more — but for the sweep's own
+  transaction id on a credential of the day the sweep ran in, a code still in
+  flight as the sweep ran, and a credential issued since the sweep (the last
+  two below). The sweep's id, which every credential issued before it carries,
+  says nothing the expiry does not of one of an earlier day, but of one of the
+  day the sweep ran in it says that it was issued in the 22 hours of that day
+  before the sweep, not just in that day; one issued between the sweep and 05:00
+  carries its own id instead, which dates it anyway (below). That is why the
+  day ends at 05:00, after the sweep and the time its one retry may take, and
+  not at midnight: with the sweep in the morning of a day that began at
+  midnight, the sweep's id and the expiry together dated every credential
+  issued between midnight and the sweep to those three hours, morning to
+  afternoon across South and East Asia and Australia, until the next night's
+  sweep (`TestCredentialDaysEndAfterTheSweep` reads the schedule and the retry
+  from the deploy guide and `first-deploy.sh`). A sweep whose last rewrite comes
+  after 05:00, whether it was started by hand after 05:00, as the deploy guide
+  offers, or not long before, splits the day that rewrite falls in: until the
+  next night's sweep, and in the backups taken meanwhile, its id dates the
+  credentials issued between 05:00 and that rewrite to those hours. So, as the
+  deploy guide's section 2.9 has it, start it by hand only after that night's
+  scheduled run has finished and no later than 04:00 UTC, so that it and its one
+  retry, up to 15 minutes each, are done by 04:30, half an hour before 05:00,
+  the margin `TestCredentialDaysEndAfterTheSweep` asks of the schedule; or else
+  when nobody has verified since the last 05:00 UTC and nobody will until it,
+  and its retry if it fails, has finished, so that no credential is issued
+  between 05:00 and its last rewrite, whichever side of 05:00 that rewrite falls
+  on. And once, on the day a server first counts expiries this way, the deploy
+  splits the days around it. Credentials issued that day before the deploy keep
+  an expiry rounded up to midnight, and those issued after it until the next
+  05:00 UTC an expiry counted from that 05:00, the first of the new kind;
+  neither set shares its expiry with any credential outside it, so the first are
+  dated to the hours between midnight and the deploy, and the second to the
+  hours between the deploy and that 05:00, for as long as they are kept. A sweep
+  that runs while either set is being issued splits it as it does any day's:
+  until the next sweep, its id dates those of the set issued before it to the
+  hours between the start of the set and the sweep. Changing
+  `EDUCHAN_VERIFY_CREDENTIAL_TTL` splits the day it is deployed in the same way.
+  Credentials issued that day before the deploy keep the old lifetime, counted
+  from the day's end, and those issued after it get the new one, so each set has
+  an expiry of its own, which the sweep's one id does not merge: the first are
+  dated to the hours between 05:00 UTC and the deploy, and the second to the
+  hours between the deploy and the next 05:00, until another day's credentials
+  share their expiry. Cut by a whole number of days, the second set shares its
+  expiry from the start with the credentials issued that many days earlier, if
+  there were any, and the first set shares its with those issued that many days
+  later, once there are any; lengthened, or changed by part of a day, neither
+  set ever does, for as long as it is kept. Cloud Run's revision history records
+  when the deploy was. So change it when nobody has verified since 05:00 UTC
+  that day: soon after 05:00, once the `verification issued` lines in the
+  server's log show none since then. Moving `credentialDayStart` in
+  `internal/app/verify.go` likewise splits the day it is deployed in: the
+  credentials issued from the last old start to the deploy, and those issued
+  from the deploy until the next new start, each get an expiry no other
+  credential shares, and so are dated to those hours for as long as they are
+  kept. So deploy it soon after the later of the old start and the new, once the
+  `verification issued` lines show that nobody has verified since the old start,
+  which leaves the first set empty; a later deploy dates the second to the fewer
+  hours left before the next new start. For either change, a credential issued
+  on the old revision while the new one rolls out still gets the old expiry, and
+  is dated with the first set, to the time between the day's start and the end
+  of the rollout. A start moved earlier can instead go out at any time between
+  that day's new start and its old one, whether or not anyone has verified, once
+  that night's sweep on the old schedule, and its retry if it fails, has
+  finished, and with the deploy over, the new revision serving all traffic,
+  before the old start: the credentials issued between the old start the day
+  before and the deploy are then dated to those hours, and those issued after it
+  to the hours until the new start the next day, each at least a day less the
+  move (23 hours, for a move of an hour). Were that sweep to rewrite after the
+  deploy, it would date the credentials issued between the two to those minutes,
+  and an old revision still serving after the old start gives those it issues
+  then an expiry of their own. Times autovacuum recorded before migration `0015`
+  stay in the statistics views until the statistics are reset, which takes a
+  superuser. That is the tables, not the database: see the next point.
+- **Not the posts' own transaction ids**, which no sweep touches. Every code
+  request that reaches the database, and every attempt at a code in flight, is a
+  write and takes the next id, so each leaves a gap in the posts' `xmin` between
+  the two posts written around it. A plain query on `posts`, which the
+  application's own role can run, finds those gaps in the live database and in
+  every backup, for as long as those posts exist, and places each issuance
+  between two posts as closely as its credential's own `xmin` did before the
+  rewrite (`TestIssuanceLeavesGapsAmongThePostsTransactionIDs`). With the label
+  of the first badged post after it and the expiry day, that still points at
+  the credential's row on a day its institution issued only one credential; on
+  a day with a single issuance, the expiry day alone does. Other writes leave
+  gaps too — a moderator's, a refused reply's, the sweep's, autovacuum's on
+  other tables, another database's on the same instance — so a gap alone proves
+  nothing; but a request's gap, a confirmation's within the code's lifetime
+  (fifteen minutes by default), then a badged post, is the shape of an
+  issuance, and on a quiet instance the gaps are exact. What the rewrite takes
+  away is the direct link from a credential row to a time, not the time.
+  Transaction ids belong to the whole PostgreSQL instance, so only verification
+  tables on an instance of their own would close this.
+- **A credential issued since the last sweep** carries its own transaction id
+  and can be placed between two timed posts until the next sweep rewrites it.
+  Until then, too, the pending row its confirmation deleted can still be in the
+  table's file, where anyone who can read the file would find the time its code
+  was requested, and the last-scan times can date the latest confirmation.
+- **A code in flight as the sweep ran**, which the sweep cannot delete without
+  making it fail. Its row keeps the time it was asked for, to the microsecond,
+  and the id of the transaction that last wrote it (the request, or a wrong
+  guess at the code). Confirming the code deletes the row, and once the code has
+  expired the next request or the next sweep does; but a deleted row stays in
+  the table's file, with both, until a sweep's `VACUUM FULL` writes the table
+  out anew. So the row stays in the file, time and all, until the first sweep
+  after the code is confirmed or expires — the next night's — and in a backup
+  taken before then, that morning's included, for as long as the backup is kept.
+  If its address already holds a credential, as when a second browser asks for a
+  code, the row's email hash joins it to that credential, which it says was
+  issued before then; if it is confirmed, a backup that holds it dates the
+  credential it becomes to within the code's lifetime. The sweep runs at 03:17
+  UTC to finish before the backup window opens, not because few codes are asked
+  for then: it is morning to afternoon across South and East Asia and Australia,
+  so expect a code in flight on any weekday. No sweep can rule one out.
+- **Backups** hold rows as they stood when they were taken. The instance keeps a
+  daily backup, the last seven — about a week — each started in a window that
+  opens at 05:00 UTC ([deploy guide](deploy/README.md) section 2.2). A
+  credential issued between the sweep and the backup, which can start as late as
+  09:00 UTC, is in that backup as it was before the next sweep — with its own
+  transaction id, and its deleted pending row perhaps still in the file — for
+  as long as the backup is kept. So is every credential on a night the sweep
+  failed. A backup that copies the instance's files, taken before the first
+  sweep after the upgrade to `0015` wrote `pg_statistic` out (step 5), holds the
+  samples `ANALYZE` took before `0015` — email hashes beside expiries to the
+  microsecond — in that catalog or its files. Every backup holds the posts, and
+  with them the gaps above, whatever the sweep did; and one that copies the
+  write-ahead log with the instance's files can hold that night's sweep's own
+  copies of the credential rows as they were before it (next point), which date
+  every credential issued since the night before.
+- **The write-ahead log the server keeps for its own crash recovery.** Every
+  write reaches it first: each issuance's insert into `verification_credentials`,
+  with the row in it, and the commit record of its transaction, with the time
+  to the microsecond. Later writes copy rows into it again. With full-page
+  writes on, as PostgreSQL has them by default, the first change to a page after
+  each checkpoint logs an image of the whole page as it stood, and the sweep's
+  own delete changes every page of the credentials table. So the log written
+  since the last checkpoint before the sweep holds a copy of every credential
+  row as it was before the rewrite — in the sweep's own records, or in an
+  earlier change's since that checkpoint — each with its own transaction id,
+  which the posts' times date again: every credential issued since the previous
+  sweep, and on the first sweep that rewrites the table, every credential in
+  it. A segment of the log stays until later checkpoints let PostgreSQL delete
+  it or reuse it for new log — within hours on a busy instance, days on a quiet
+  one — so the log dates a credential until the newest segment holding its row
+  goes, which is the sweep's or close to it, not the segment its issuance was
+  written to. Until then a superuser (with `pg_walinspect`) or root on the
+  machine (with `pg_waldump`) can read it, sweep or no sweep. A backup that
+  copies the instance's files copies the log with them.
+- **Point-in-time recovery is off.** Turning it on would archive a week of
+  that log, and with it the commit time of every transaction, which dates every
+  write exactly; rewriting rows does nothing to a log of how they were written,
+  and the rewrite itself logs the rows it replaced.
+- **`track_commit_timestamp` must stay off**, as the deploy guide's section 2.2
+  says. With it on, PostgreSQL records when each transaction committed, and a
+  row's `xmin` gives the time it was written to well under a second; so does
+  each committed id missing from the posts' sequence, which turns a gap above
+  from the minutes between two posts into the moment of the write. Once the
+  sweep has rewritten a credential, the setting adds nothing to what its row
+  says, since the commit time of the sweep's id is only the time the sweep ran.
+  Until then, in a backup taken before the sweep, and for each gap, keeping the
+  setting off is what keeps the date to the minutes between two posts rather
+  than the moment of the write.
+
+Nothing more than that. In particular, the files `VACUUM FULL` drops and the
+log segments PostgreSQL deletes or reuses go the ordinary way, not wiped: what
+the disk under them still holds until it is written over is outside all of
+this.
 
 ### Domain allowlist
 
@@ -444,14 +871,14 @@ The JSON API (`-d '{"body":"…"}'`) still works for text-only posts.
 | Captcha | A self-hosted proof-of-work puzzle in ALTCHA's protocol on every unbadged post and code request, solved by the browser while the post is written; off unless `EDUCHAN_CAPTCHA_SECRET` is set, and `GET /api/site` says which |
 | Moderation | Sticky, lock, and delete a post or a whole thread, plus creating and reconfiguring boards, behind a shared moderation key |
 | Archive | Threads pushed past a board's thread limit are archived rather than deleted: they leave the index and the catalog, refuse replies, and still load by number |
-| Housekeeping | `educhan -sweep` deletes archived threads, media included, once their board's `archive_days` have passed, and spent captcha answers past their day; per-client cooldowns limit new threads, replies, and uploads, and they and the captcha's challenge count forget each address within a minute of its cooldown ending while the process has CPU between requests (see Flood control for an idle Cloud Run instance) |
+| Housekeeping | `educhan -sweep` deletes archived threads, media included, once their board's `archive_days` have passed, then rewrites the verification credentials so that every credential issued before the sweep carries the sweep's transaction id rather than its own ([Transaction ids, and the nightly rewrite](#transaction-ids-and-the-nightly-rewrite)), and last deletes spent captcha answers past their day; per-client cooldowns limit new threads, replies, and uploads, and they and the captcha's challenge count forget each address within a minute of its cooldown ending while the process has CPU between requests (see Flood control for an idle Cloud Run instance) |
 
 ## Front end
 
 The UI is three files served from the Go binary — `index.html`, `app.css`, `app.js` in
 `internal/app/web/` — with no build step and no framework, plus a vendored highlight.js
 and KaTeX, each fetched only when a post that needs it is on screen, and ALTCHA's PBKDF2
-worker, started only by something a reader does in a form that needs it (see
+worker, started only by something done in or to a form that needs it (see
 [Captcha](#captcha)), never when a page is drawn. `app.js` renders the JSON API into
 routes that mirror it (`/`, `/{slug}/`, `/{slug}/catalog`, `/{slug}/archive`,
 `/{slug}/thread/{no}`), so every view is a shareable link and the back button works.
@@ -586,9 +1013,9 @@ Accept-Encoding`; the fonts are compressed already. JSON from the API is not com
 
 - **Backend**: Go 1.22 standard library HTTP server, `pgx` for PostgreSQL
 - **Database**: PostgreSQL 16, versioned SQL migrations applied on startup
-- **Front end**: dependency-free HTML/CSS/JS served from the Go binary
-- **Deployment**: multi-stage Docker build onto a distroless base, built by Cloud Build into Artifact Registry; Cloud Run with Cloud SQL (see [Deployment](#deployment))
-- **Planned**: Google Cloud Storage, Gemini API + Cloud Vision for moderation, Cloud CDN + Cloud Armor
+- **Front end**: HTML/CSS/JS with no framework and no build step, served from the Go binary; highlight.js and KaTeX are vendored for code and maths, and ALTCHA's PBKDF2 worker for the captcha
+- **Deployment**: multi-stage Docker build onto a distroless base, built by Cloud Build into Artifact Registry; Cloud Run with Cloud SQL and Cloud Storage, behind an Application Load Balancer with Cloud Armor once the site has a domain of its own (see [Deployment](#deployment))
+- **Planned**: Gemini API + Cloud Vision for moderation, Cloud CDN
 
 ## Running locally
 
@@ -622,7 +1049,7 @@ and pushed to **Artifact Registry**, tagged with the short commit SHA and
 
 ```bash
 make cloud-build    # gcloud builds submit --config cloudbuild.yaml
-make cloud-deploy   # roll that image onto the Cloud Run service
+make cloud-deploy   # roll that image onto the Cloud Run service (and the sweeper Job, once it exists)
 ```
 
 So building the image needs a Google Cloud project rather than a Docker daemon,
@@ -654,7 +1081,7 @@ the build needs, and the rest of the walkthrough.
 | `EDUCHAN_MOD_KEY` | empty | Shared secret for the moderation and board management endpoints; unset means they refuse every request |
 | `EDUCHAN_VERIFY_SECRET` | empty | Keys institutional verification: the address hash, the pending code hash, and the credential signature. **Unset switches the whole feature off**; rotating it revokes every credential |
 | `EDUCHAN_VERIFY_CODE_TTL` | `15m` | How long an emailed code stays usable |
-| `EDUCHAN_VERIFY_CREDENTIAL_TTL` | `4320h` (180 days) | How long a badge lasts before the holder verifies again |
+| `EDUCHAN_VERIFY_CREDENTIAL_TTL` | `4320h` (180 days) | How long a badge lasts before the holder verifies again. Changing it splits the credential day it is deployed in, dating the credentials issued that day before and after the deploy apart ("What that protects, exactly"): deploy a change soon after 05:00 UTC, before anyone has verified that day |
 | `EDUCHAN_VERIFY_COOLDOWN` | `60` (seconds) | Minimum interval between code requests, per client and per address |
 | `EDUCHAN_VERIFY_DOMAINS` | embedded list | Path to an allowlist file replacing the built-in one |
 | `EDUCHAN_MAIL_DEV` | off | Allow the development mail sender, which prints codes and addresses to stdout. Without it the server refuses to start with verification on and no real sender |
@@ -721,6 +1148,20 @@ cooldowns apply:
 | Replying | `EDUCHAN_POST_COOLDOWN` | client and board |
 | Attaching an image | `EDUCHAN_UPLOAD_COOLDOWN` | client, across every board |
 
+Here and everywhere else in this README, a client address is an IPv4 address as
+it is or, for IPv6, the /64 network the address belongs to. Wherever the server
+keys on the client, such as the posting and upload cooldowns above, the
+per-client half of verification's code-request cooldown, and the poster ID of a
+post sent with no poster key, it cuts an IPv6 address to the first address of
+its /64, so `2001:db8:1:2:aaaa:bbbb:cccc:dddd` becomes `2001:db8:1:2::`, and
+that is all the key held in memory carries for an IPv6 client. A subscriber is
+normally handed at least a /64 and can use any address in it, so keyed on the
+whole address one client could take a fresh key with every request and no
+cooldown would ever apply. Everyone in one /64, such as a household or a campus
+subnet, shares those cooldowns and that poster ID, as everyone behind one IPv4
+NAT address always has. A client that holds a shorter prefix, a /56 or a /48,
+still has many /64s and so many keys; nothing in the server stops that.
+
 Posting is counted per board so one client can follow a conversation on two
 boards at once. Uploads are counted across the whole server instead, because
 decoding, thumbnailing, and storing an image costs the same wherever the post
@@ -736,14 +1177,17 @@ another board holds the upload cooldown that two image threads need.
 
 A refused request answers `429` with a `Retry-After` header in seconds and a
 `retry_after` field in the body. Set a cooldown to `0` to switch it off. A
-request rejected for any other reason — an empty body, an oversized image, a
-file that is not an accepted image or whose header claims too many pixels, a
-reply to a missing, locked or archived thread or an image past a thread's cap —
-does not start a cooldown, so a typo never costs a wait. Two refusals come
-only after the cooldowns have started: an image whose header reads but whose
-pixels do not decode, which only decoding it can find, and decoding is the cost
-the upload cooldown is there for; and the loser of two replies racing for a
-thread's last image slot (see the HTTP API). The loser of two posts racing with
+request rejected for a reason that can be known up front — such as an empty
+body, an oversized image, a file that is not an accepted image or whose header
+claims too many pixels, a reply to a missing, locked or archived thread or an
+image past a thread's cap — is turned away before flood control and does not
+start a cooldown, so a typo never costs a wait. A refusal that can be known only
+once flood control has let a post through comes after its cooldowns have
+started, for example for an image whose header reads but whose pixels do not
+decode, which only decoding it can find, and decoding is the cost the upload
+cooldown is there for; or for a thread that changed while the reply was on its
+way, locked, archived or deleted meanwhile, or given its last image slot by
+another reply racing it (see the HTTP API). The loser of two posts racing with
 one [captcha](#captcha) answer is refused before its cooldowns start.
 
 The cooldowns are keyed on client addresses, and so is the [captcha](#captcha)'s
@@ -786,13 +1230,20 @@ script from anywhere else runs on the page, and no cookie is set.
 1. When focus moves into a box to write in, in a form that needs an answer,
    however it gets there (a click or tap, Tab, quoting a post), the page asks
    `GET /api/captcha` for a challenge, unless it already holds a good answer or
-   is solving one. Attaching an image, unticking the badge, a refusal that spent
-   the answer and a press with no answer ready can start one too (the full list
-   heads `/* Captcha */` in `app.js`); drawing a page never does. A challenge is
-   a random salt and nonce, a PBKDF2-SHA-256 cost, the first half of a key, an
-   expiry half an hour away, and the server's HMAC over all of it. The server
-   made the key by choosing a counter at random, from one to just under twice
-   the work, and deriving PBKDF2 over the nonce with that counter appended.
+   is solving one. Attaching an image, unticking the badge or the page taking a
+   ticked one off a form on screen with something in it (the badge gone or
+   replaced, in another tab or in this one, or refused as expired or revoked;
+   Forget this browser, where a tab hears it as that, and `/verify` loading over
+   the form start nothing, nor does a refusal of a form off the screen, while a
+   post link's lookup loads say, nor the form a redraw draws in its place, noted
+   or told of the refusal), the press then refused once to say so, a refusal
+   saying it spent the answer while its form is on screen, and a press with no
+   answer ready can start one too (the full list heads `/* Captcha */` in
+   `app.js`); drawing a page never does. A challenge is a random salt and nonce,
+   a PBKDF2-SHA-256 cost, the first half of a key, an expiry half an hour away,
+   and the server's HMAC over all of it. The server made the key by choosing a
+   counter at random, from one to just under twice the work, and deriving PBKDF2
+   over the nonce with that counter appended.
 2. ALTCHA's worker, vendored at `web/lib/altcha/pbkdf2.js`, runs in up to four
    copies and tries counters until a key starts with that half. That is about
    1500 attempts on average at the default work and never more than 3000, done
@@ -821,69 +1272,150 @@ address, under that address's flood control.
 The answer is checked, the lookup included, before flood control. It is spent
 once flood control has found no cooldown to wait out, and flood control then
 checks again as it starts the post's cooldowns. So a post refused by the captcha
-starts no cooldown, and a post refused by a cooldown keeps its answer for when
-it is let through, unless another post from the same address started that
-cooldown between the two checks: of several sent at once, the one let through
-starts it; those that had already passed the first check have spent their
-answers, and those that reach it afterwards keep theirs. Two posts racing with
-one answer can both pass the lookup; the spend lets one through and refuses the
-other as used, with no cooldown started for it, so one answer sent to many
-boards at once starts only what the one let through starts, as it would alone:
-its board's thread or reply cooldown and, with an image, its address's upload
-cooldown, or, for a code request, its client's and its email address's. The page
-never hands one answer to two requests at once: each request takes its answer
-out of the page, so a post sent while another is on its way solves a puzzle of
-its own. A request refused for the answer itself is answered `403` with
-`"captcha": "required" | "invalid" | "expired" | "used"` beside the message; the
-page solves a fresh puzzle and sends the post once more, so the reader presses
-the button once (unless they have left the form meanwhile, or this browser was
-forgotten since the press: a request goes only from a form still on screen, in a
-browser not forgotten since, and a post the forget stopped says "This browser
-was forgotten before the post went through, so nothing was posted."). A `used`
-answer was spent by an earlier request, which, like others from the same
-address, may have started cooldowns, so the resend can meet one of them; the
-page then says how long to wait and keeps the fresh answer for the next press.
-Every response to a request whose answer was spent carries
-`Educhan-Captcha: spent`, a refusal written after the spend included: a cooldown
-another request started meanwhile (one from the same address or, for a code
-request, one for the same email address from anywhere), an image whose pixels
-fail to decode, or a thread that filled up meanwhile. The page keeps its answer
-through any other refusal without that header (the captcha's own refusals carry
-none, and drop it), so the next press goes straight out, and starts the next
-puzzle as soon as one with it arrives, while its form is on screen. A request
-that brought no response at all puts its answer back too, which may have been
-spent, so the next press can be told it was used and solve a fresh one.
+starts no cooldown, and a post refused by a cooldown leaves its answer unspent
+for when it is let through, unless another post from the same address started
+that cooldown between the two checks: of several sent at once, the one let
+through starts it; those that had already passed the first check have spent
+their answers, and those that reach it afterwards leave theirs unspent. Two
+posts racing with one answer can both pass the lookup; the spend lets one
+through and refuses the other as used, with no cooldown started for it, so one
+answer sent to many boards at once starts only what the one let through starts,
+as it would alone: its board's thread or reply cooldown and, with an image, its
+address's upload cooldown, or, for a code request, its client's and its email
+address's. The page never hands one answer to two requests at once: each request
+takes its answer out of the page, so a post sent while another is on its way
+solves a puzzle of its own. A request refused for the answer itself is answered
+`403` with `"captcha": "required" | "invalid" | "expired" | "used"` beside the
+message; the page solves a fresh puzzle and sends the post once more, so the
+reader presses the button once (unless they have left the form meanwhile, or
+this browser was forgotten since the press: a request that waits for a puzzle
+goes only from a form still on screen, in a browser not forgotten since, and a
+post the forget stopped says "This browser was forgotten before the post went
+through, so nothing was posted."). A `used` answer was spent by an earlier
+request, which, like others from the same address, may have started cooldowns,
+so the resend can meet one of them; the page then says how long to wait and
+keeps the fresh answer for the next press, on the terms below. Every response
+written after a request's answer is spent carries `Educhan-Captcha: spent`,
+whatever its status, a refusal included, such as one for a cooldown another
+request started meanwhile (one from the same address or, for a code request, one
+for the same email address from anywhere), an image whose pixels fail to decode,
+a thread that filled up or was archived, locked or deleted meanwhile, or, for a
+code request, a code that could not be sent. The one exception is a spend the
+database applied but whose reply was lost: the answer is spent, though the
+response, a `500` saying the server could not check the captcha, carries no
+header. The page keeps its answer through any other refusal without that header
+(the captcha's own refusals carry none, and drop it), though only while it is
+good and until another answer takes its place, one a puzzle started meanwhile
+solves, before the refusal or after it, say, so the next press goes straight
+out; and it starts the next puzzle as soon as a refusal with the header arrives,
+while its form is on screen in a browser not forgotten since the press. A
+request that brought no response at all puts its answer back on the same terms,
+though it may have been spent: then, as after that `500`, the first request
+whose captcha check can look it up is refused as used and solves a fresh one,
+while one refused before that check, such as a reply to a thread locked
+meanwhile or an image whose header does not read, or by a lookup that fails (a
+`500` with no header), does not learn it was used and keeps it again, and one
+checked after the captcha secret was rotated is refused as invalid and solves a
+fresh one too.
 
-While a post or a code request waits for its puzzle and its answer, its form
-is held: its boxes and buttons are switched off, and look it, so what is sent
-is what the form shows. A reader who goes to another page before the answer is
-ready sends nothing, and what they wrote is dropped with the page they left,
+While a post or a code request waits for its puzzle and its answer, its form is
+held: its boxes and buttons are switched off, and look it, so what is sent is
+what the form shows, but for what a forget or a change of badge does to it
+meanwhile, such as the Name emptied or the badge box taken out, or drawn for
+another badge, switched off and unticked, while a post that still goes carries
+what was read at the press. A reader who goes to another page before the answer
+is ready sends nothing, and what they wrote is dropped with the page they left,
 never put into a form on the page they went to, even after a double click; the
-answer is put back for the next press, and a request that had already gone is
-not reported on that page either. Update, pressed meanwhile, redraws the thread
-around the same form, still held, and the post goes ahead and is answered there:
-the form is cleared and the thread shows the post when it went, and the form
-is switched back on with the reason when it was refused. If the thread will
+answer is put back for the next press, on the same terms, and a request that had
+already gone is not reported on that page either. A post pressed just after a
+link to another page or board, before that page is drawn, goes all the same if
+its answer is ready or it needs none, to the form's own board and thread, never
+the one being loaded, and is answered like one whose form has left the screen,
+not on the page the reader went to, unless that page carries the form (below). A
+code request pressed just after a link is answered the same way, drawing no code
+step over the page being left. A post link that leads back into the form's own
+thread (`>>>/board/N` naming a post there, which the page looks up) takes the
+form off the screen while the post is looked up and, if the page blanks
+meanwhile, until the thread is drawn again. The lookup then puts the form back
+into the thread that it draws, emptied if its post went (a thread locked or
+archived meanwhile draws no form, and keeps the text that was not sent under its
+note instead), or, if the thread will not load and the page has not blanked yet,
+leaves the page as it was, form and all, with a notice saying why. A lookup that
+fails itself (a `500`, say, or the server unreachable) draws the error in the
+page's place, as another page that will not load does, and the form goes with
+it: a post already sent is answered like one whose form has left the screen, one
+still waiting for its puzzle is not sent, and neither is said anywhere, nor is a
+notice the form was owed. A post refused, or not sent, while the form was off
+the screen is told what it would have been told on screen, such as the refusal
+or, for a post that was not sent, that nothing was posted, by whatever redraw
+brings the form back to its page, begun before the answer or after it: that
+lookup, say, or Update, the same link again or Back to the thread, pressed
+during it. It is told once, worded when it is told, for the form as it stands
+then, the text left in it say, ahead of any reason the thread did not load, with
+its button given the focus as after a refusal. A post pressed while a redraw
+that brings its form back loads, such as that lookup or the same post link
+pressed again, Update, or another page of the same board's index, before the
+page blanks, is carried as if pressed just before it began: the lookups, that
+one, the same link again or Update pressed during it, which looks the post up
+again, put the form back as above, the page blanking meanwhile if they are slow,
+while Update pressed on the thread's own address, and another page of the index,
+keep the page on screen for it. Answered on its page, a success goes to the new
+post and a refusal is said once, with the focus as on screen; answered while the
+lookup has the form off the screen, it is told as above. Either way nothing it
+sent is left in a new form to be posted twice. A press refused before anything
+is sent, an empty one say, or one refused to say the page took a ticked badge
+off, is answered on its form too, so every press made while such a redraw loads
+is, sent or not: its refusal, said at the press, stays up while the redraw loads
+and, while it is still the notice on screen, is worded again on the form the
+redraw draws, for that form as it stands, with its button given the focus if the
+focus was lost, or kept with the error after it on a page kept when the redraw
+will not load. Words that come out the same are left as they are, and words that
+no longer hold, something written since an empty press say, are taken off. A
+refusal the reader has dismissed, or that another notice has taken the place of,
+is said no more, and one whose form is not drawn again, another page, a page
+with no form, the age screen or an error drawn in its place, is taken off. After
+a refusal of the image itself (the image limit reached, or uploads switched off)
+the image is taken off, as on screen, and a page left as it was switches the
+picker off and updates the thread's counts, as on screen, as does a press of the
+form made first, unless an image has been attached since, which is left for the
+server to answer, while a thread drawn again draws both as the server now says,
+taking off with nothing more said an image attached since that its picker does
+not take, so the refusal is said once. A redraw for another page, or one the
+reader begins once the page has blanked, does not bring the form back, and what
+it was owed goes with it; a press of the form drops what it was owed too, so the
+form is told only of that press. Update draws again whatever address is in the
+address bar. Pressed meanwhile on the thread's own address, it redraws the
+thread around the same form, still held, and the post goes ahead and is answered
+there: the form is cleared and the thread shows the post when it went, and the
+form is switched back on with the reason when it was refused. If the thread will
 not load, the page stays as it was, form and all, with a notice saying why, and
-the post is answered on it just the same. A post answered after a redraw, or
-while one loads, success or refusal, has its image picker left as the redraw
-draws it: switched off if the thread takes no more images, taking off the
-image a refused post still held, and back on if it takes them again; a refusal
-of the image itself then switches it off. Where the image was taken off, any
-other notice about the post says so and, unless the thread takes no posts at
-all (archived, locked or gone), says why and tells a post left with nothing
-to send to write something instead. Every page of a board's index carries the
-same new-thread form, so going to another page of the index keeps a new thread
-going as Update does: the page is drawn around the held form, and the thread is
-posted from there or, if that page will not load, from the page still on screen.
+the post is answered on it just the same. Pressed during a post link's lookup,
+whose address is the post's, it looks the post up again, as above. A post
+answered after a redraw, or while one loads, success or refusal, has its image
+picker left as the redraw draws it: switched off if the thread takes no more
+images, taking off the image a refused post still held, and back on if it takes
+them again; a refusal of the image itself then switches it off. Where the image
+was taken off, any other notice about the post says so and, unless the thread
+takes no posts at all (archived, locked or gone), says why and tells a post left
+with nothing to send to write something instead. Every page of a board's index
+carries the same new-thread form, so going to another page of the index keeps a
+new thread going as Update does: the page is drawn around the held form, and the
+thread is posted from there or, if that page will not load, from the page still
+on screen, whose address goes back into the address bar, in the history entry
+the reader is on. With nothing pressed while the new page loads, that is the
+entry the link, Back or Forward led to: after a link the history then holds the
+page kept twice, so one Back press stays on it, and after Back or Forward the
+entry gone to now holds the page kept. A link pressed during the load, the same
+one again or a jump within the page, adds an entry of its own, which then holds
+the page kept, and Back from it loads the page that failed again.
 
 An address that asks for challenges faster than people post gets harder ones: up
 to 60 a minute at the base work, then twice the work for each further 60, to at
 most eight times the base, and past 300 in a minute `GET /api/captcha` answers
 `429`, which the page reports as too many checks started from the reader's
 network, with the wait, rather than as a post's cooldown. The count is kept per
-client address, an IPv6 address counted by its `/64` (the block one connection
-is usually given), in one-minute windows, in each instance's memory like flood
+client address, which for an IPv6 address is its `/64`, as everywhere else in
+this README, in one-minute windows, in each instance's memory like flood
 control, and swept with the cooldowns (see [Flood control](#flood-control));
 behind several instances an address can ask each of them for that many. A
 challenge is not tied to the address that fetched it, which would fail a phone
@@ -891,16 +1423,17 @@ moving between networks, so the harder puzzles slow a script that asks from one
 address, not one that fetches from many. Spent challenges are kept in
 `captcha_spent`, shared by every instance so they agree on what was used, as a
 hash of the challenge's signature and its expiry rounded up to the next UTC
-midnight, as a credential's is, so the only date a row stores is the day. Each
-spend deletes a batch of the rows past their day, and the daily
-[sweep](#the-archive-sweeper) the rest, so a row is gone a day or so after its
-puzzle was solved. Nothing stored in the table names the post or code request an
-answer let through, or who solved it. Where a row sits is another matter: until
-it is deleted, its place in the table and the transaction that wrote it, which
-Postgres keeps with every row, lie beside the post's or the code request's, so
-whoever reads the database files can pair the two and date the row by the post.
-That shows only that the post carried an answer, which every post without a
-badge does while the captcha is on.
+midnight, so the only date a row stores is the day. Each spend deletes a batch
+of the rows past their day, and the daily [sweep](#the-archive-sweeper) the
+rest, so a row is gone a day or so after its puzzle was solved. Nothing stored
+in the table names the post or code request an answer let through, or who solved
+it. Where a row sits is another matter: its place in the table and the
+transaction that wrote it, which Postgres keeps with every row, lie beside the
+post's or the code request's until it is deleted, and stay in the table's file
+after that until its space there is written over, which the sweep does not
+hurry, so whoever reads the database files can pair the two and date the row by
+the post. That shows only that the post carried an answer, which every post
+without a badge does while the captcha is on.
 
 Proof of work slows a script down; it does not tell a person from one. It
 makes each post cost the poster's processor a moment and a bulk poster's a
@@ -991,15 +1524,17 @@ locked one `{"error":"thread is locked"}`, and one bringing an image to a thread
 at its board's image limit `{"error":"image limit reached"}`. These refusals,
 and a reply to a thread that does not exist, come before flood control and
 before the image is stored, so they start no cooldown, and a reply refused at
-the image limit posts at once when sent again without the image. (Two replies
-racing for a thread's last image slot can both get that far; the loser is
-refused inside the transaction, after its cooldowns have started.)
+the image limit posts at once when sent again without the image. A thread that
+changes after these checks have let a reply through refuses it after its
+cooldowns have started, inside the transaction: one archived, locked or deleted
+meanwhile, or one whose last image slot another reply racing it took.
 
 `"captcha"` is the answer to a challenge from `GET /api/captcha`, base64 JSON of
 `{"challenge":{"parameters","signature"},"solution":{"counter","derivedKey"}}`.
 It is needed when the captcha is on, except on a post that asks for a badge and
 gets it. [Captcha](#captcha) has its refusals, and the `Educhan-Captcha: spent`
-header on any response to a request that used one up.
+header on every response to a request that used one up, but for the one `500` it
+describes, after a spend whose reply from the database was lost.
 
 JSON request bodies must be `application/json`; unknown fields are rejected. The
 two posting endpoints also accept `multipart/form-data` with the same fields
@@ -1128,28 +1663,40 @@ as a non-root user — `cloudbuild.yaml` is how that image is built and pushed, 
 # Build on Cloud Build, push to Artifact Registry as :<short SHA> and :latest
 make cloud-build
 
-# Roll it onto the existing service, keeping every other setting
+# Roll it onto the existing service (and the sweeper Job, once it exists),
+# keeping every other setting
 make cloud-deploy
 ```
 
-Both are thin wrappers, so the underlying commands are no secret:
+Both are thin wrappers, so the underlying commands are no secret. The third
+command below moves the archive sweeper Job onto the same image, so that the
+two never disagree about the schema; `make cloud-deploy` runs it only when
+that Job exists:
 
 ```bash
 gcloud builds submit --config cloudbuild.yaml \
   --substitutions "_REGION=$REGION,_REPOSITORY=educhan,_IMAGE=educhan,_TAG=$(git rev-parse --short HEAD)"
 
 gcloud run deploy educhan --image "$IMAGE" --region "$REGION"
+gcloud run jobs update educhan-sweep --image "$IMAGE" --region "$REGION"   # only once the sweeper Job exists
 ```
 
 The first deploy is longer, because it is what establishes the configuration that
-later deploys inherit — the runtime service account, the Cloud SQL instance, the
-secrets, and the settings the service runs with. `bash deploy/first-deploy.sh
-PROJECT_ID`, run in Cloud Shell, does all of it, the archive sweeper Job
-included. The full `gcloud run deploy`, for doing it by hand, is in
-[`deploy/README.md` section 2.6](deploy/README.md#26-deploy).
+later deploys inherit — the runtime service account, the Cloud SQL instance, and
+the secrets. `bash deploy/first-deploy.sh PROJECT_ID`, run in Cloud Shell, does
+all of it, the archive sweeper Job included; by hand it is:
 
-One-time setup — enabling the Cloud Build and Artifact Registry APIs, creating
-the repository, and the roles the build service account needs to push — is in
+```bash
+gcloud run deploy educhan --image "$IMAGE" --region "$REGION" \
+  --service-account "$RUN_SA" \
+  --add-cloudsql-instances "$CLOUDSQL_INSTANCE" \
+  --set-secrets "DATABASE_URL=educhan-database-url:latest,EDUCHAN_POSTER_ID_SALT=educhan-poster-id-salt:latest,EDUCHAN_MOD_KEY=educhan-mod-key:latest" \
+  --set-env-vars "EDUCHAN_TRUST_PROXY=1,EDUCHAN_MEDIA_BACKEND=gcs,EDUCHAN_GCS_BUCKET=$MEDIA_BUCKET,EDUCHAN_GCS_PREFIX=media,EDUCHAN_LOG_FORMAT=json,EDUCHAN_UPLOADS_ENABLED=false" \
+  --allow-unauthenticated
+```
+
+One-time project setup — enabling the APIs, creating the repository and the
+account the service runs as, and granting the first roles — is in
 [`deploy/README.md`](deploy/README.md#21-one-time-project-setup).
 
 Cloud Run mounts the Cloud SQL instance's Unix socket at
@@ -1167,17 +1714,17 @@ and `DATABASE_URL` becomes an ordinary TCP connection string.
 
 Four things need setting for a real deployment, and the deploy guide covers
 each: `EDUCHAN_POSTER_ID_SALT` has to be a stable secret or poster IDs differ
-between instances; `EDUCHAN_TRUST_PROXY` is `1` behind Cloud Run's front end;
-media belongs in Cloud Storage — `EDUCHAN_MEDIA_BACKEND=gcs` with an
-`EDUCHAN_GCS_BUCKET` and `EDUCHAN_GCS_PREFIX`, which the sweeper Job must match
-exactly, because the container filesystem does not outlive the container; and
-Cloud Run's request logs, which carry every visitor's IP, must be excluded from
-Cloud Logging before the service takes traffic (deploy guide section 2.8), or
-the promise that IPs are not logged does not hold.
-`EDUCHAN_CAPTCHA_SECRET` switches the posting captcha on. `first-deploy.sh`
-creates it in Secret Manager and mounts it on the service; `make cloud-deploy`
-carries over only what the service already has, so a service made before the
-captcha needs it added once (deploy guide section 2.4).
+between instances; `EDUCHAN_TRUST_PROXY` is `1` behind Cloud Run's front end
+and `2` behind the load balancer that puts the site on its own domain, where
+the deploy script sets it only while `run.app` is closed to the public (deploy
+guide section 2.10); media belongs in Cloud Storage —
+`EDUCHAN_MEDIA_BACKEND=gcs` with an `EDUCHAN_GCS_BUCKET` and
+`EDUCHAN_GCS_PREFIX`, which the sweeper Job must match exactly, because the
+container filesystem does not outlive the container; and Cloud Run's request
+logs, and the load balancer's once there is one, which carry every visitor's
+IP, must be excluded from Cloud Logging before the service takes traffic
+(deploy guide section 2.8), or the promise that IPs are not logged does not
+hold.
 
 ### The archive sweeper
 
@@ -1189,30 +1736,17 @@ educhan -sweep          # or, from a checkout: make sweep
 ```
 
 It loads the usual configuration, connects, applies any pending migrations,
-deletes every archived thread whose board's `archive_days` have passed — posts,
-attachment rows, and then the images and thumbnails in the media store — and
-exits. It works in batches of 100 threads, one transaction each. Each batch
-records the storage keys of its threads' files in the `media_deletions` table in
-the same transaction as it deletes the rows; once the batches are done the sweep
-removes each queued file and forgets its key. A batch that fails is rolled back,
-and no file is removed after it: every queued key waits for the next sweep. A
-file the store refuses to delete keeps its key, so the next sweep tries it again
-rather than leaving an image public with nothing left to say it exists. Last,
-whatever happened to the threads and the files, it deletes the spent
-[captcha](#captcha) answers past their day, the ones no later post or code
-request came along to prune. A sweep that is stopped, say by the SIGTERM a Cloud
-Run Job gets at its task timeout, deletes them too: the batch it is on commits
-or rolls back whole, the file it is removing is finished while a lookup of the
-next one is cut short, and then the spent answers go, given at most five
-seconds. It then writes its error (the stop, and the prune's own failure if the
-prune could not finish, but no failure the stop caused) and exits non-zero,
-waiting at most two seconds for its connections to close. So even with the
-database not answering, the error is written and the process exits inside the
-ten seconds Cloud Run waits before it kills it, as long as no file is being
-removed when the media store or the database stops answering: the file in hand
-is finished whatever the stop, and that waits on both. A stop that comes once
-the files are done, while the spent answers go, finds nothing left to stop: the
-sweep finishes, and exits as one that was not stopped.
+checks that the bucket answers when the media store is Cloud Storage, deletes
+every archived thread whose board's `archive_days` have passed — posts,
+attachment rows, and then the images and thumbnails in the media store — sees
+to the verification tables and the spent captcha answers (below), and exits.
+It works in batches of 100 threads, one transaction each. Each batch records the
+storage keys of its threads' files in the `media_deletions` table in the same
+transaction as it deletes the rows; once the batches are done the sweep removes
+each queued file and forgets its key. A batch that fails is rolled back, and no
+file is removed after it: every queued key waits for the next sweep. A file the
+store refuses to delete keeps its key, so the next sweep tries it again rather
+than leaving an image public with nothing left to say it exists.
 
 A file the media store does not hold also keeps its key and fails the sweep.
 Every queued key is a file the server stored, so a store without it is almost
@@ -1223,14 +1757,152 @@ fixed, the next sweep removes them. A file that really is gone for good (lost
 with a container's disk, or removed by hand) fails every sweep until its row is
 deleted from `media_deletions` by hand.
 
+Then, whatever became of the files, it deletes the verification codes that
+expired unconfirmed, rewrites the verification credentials, and runs
+`VACUUM FULL` on both verification tables and, in the same passes, on the
+`pg_statistic` catalog, so that every credential issued before the sweep
+carries the sweep's transaction id rather than its own, no abandoned code keeps
+the time it was asked for, and no sample `ANALYZE` took of the tables before
+migration `0015` stays in the catalog's files ([Transaction ids, and the nightly
+rewrite](#transaction-ids-and-the-nightly-rewrite) says why, and exactly what
+that protects). A file the store refused to delete or did not hold does not
+keep it from that, but a batch that failed does, and so does the database
+failing while the files are removed: the sweep leaves the verification tables
+to the next run then, as it does when it is stopped (below). It needs no
+verification secret for that, but its database role needs two things. It must
+own the verification tables and `vacuum_probe`, or the database, which the role
+that ran the migrations does. And it must own the database, be a member of the
+owner's role that inherits its privileges, or be a superuser, because only
+those may vacuum `pg_statistic`: owning every table is not enough, and nor is a
+membership that does not inherit. `VACUUM FULL` skips a table or catalog its
+role may not vacuum with only a warning, so the sweep checks that each one
+moved to a new file and fails at once if not, with an error that says which
+(`TestSweepFailsWhenVacuumLeavesATableInItsFile`,
+`TestSweepFailsWhenVacuumLeavesPgStatisticInItsFile`) — so a role that has the
+first and not the second fails every sweep. Run it as the server's role, which
+ran the migrations, and before scheduling it check that role with the
+`pg_has_role(datdba, 'USAGE')` query at the end of step 5 above; on a database a
+superuser created, `ALTER DATABASE … OWNER TO` the role gives it what it lacks.
+The Job in the [deploy guide](deploy/README.md)'s section 2.9 connects with the
+service's `DATABASE_URL`, so it runs as the service's role.
+
+The rewrite waits at most five seconds for its lock. That lock lets plain reads
+through and waits for everything else on the credentials table: a transaction
+that has written to it or locked rows in it, a `VACUUM`, `ANALYZE` or index
+build on it, a change to its schema, or another sweep's rewrite or vacuum. While
+it waits, confirmations queue behind it, each holding one of its server
+instance's few database connections, and once they hold them all every request
+on that instance waits too. Five seconds bounds the wait, not the queue: once
+the lock is granted, confirmations wait out the rewrite as well, which grows
+with the table — about three seconds for 220,000 credentials, measured on a
+development machine — so a confirmation can wait five seconds plus the rewrite.
+The vacuum does not wait for a table another session holds. It passes over the
+table, which VACUUM reports only as a warning; the sweep's connection asks for
+warnings itself, so a `client_min_messages` in `DATABASE_URL` or a role's
+default cannot make a moment's reader look like a role that may not vacuum the
+table (`TestSweepHearsVacuumsWarningsWhateverTheConnectionAsksFor`). Once it has
+a table it can still wait for something else, holding the table while the
+requests that need it wait behind it: its TOAST table, which a `VACUUM` of that
+TOAST table by name holds, as autovacuum does `pg_statistic`'s (the
+verification tables' TOAST tables take their tables' `autovacuum_enabled =
+false`, so autovacuum comes to them only near transaction id wraparound, which
+the nightly `VACUUM FULL` keeps away); its row in `pg_class`, which an open
+`GRANT` or `REVOKE` on the table has updated; or one of its indexes, which an
+open `COMMENT ON INDEX` holds. It would wait for the last two only after
+copying the whole table, so a run then would hold those requests up for the
+whole copy and then give the table up, try after try. So before each run the
+sweep looks in `pg_locks` for another session holding any of these, and while
+one does it leaves the table alone and tries again later
+(`TestSweepRunsNoVacuumWhileItWouldWait`). One that begins during a run, after
+the look, the run waits for a tenth of a second at most before it gives the
+table up, or less, when a `GRANT` it waits for commits meanwhile, which ends
+the run with PostgreSQL's "tuple concurrently updated" error; either way the
+next try's look sees the holder, or that it has ended
+(`TestVacuumLetsGoOfATableWhileAnotherLockItNeedsIsHeld`,
+`TestVacuumTriesAgainWhenTheGrantItWaitsForCommits`). A transaction left
+open on the database's own row — an `ALTER DATABASE`, or a `GRANT` on the
+database — does not hold it up: the step at the end of a `VACUUM` that waits
+for one comes after the table is written out, and the sweep's runs leave it to
+autovacuum (`TestVacuumDoesNotWaitForTheDatabasesRow`). And a run that
+has its locks holds the table against reads as well as writes until it has
+written the table out, so badged posts and confirmations wait for the whole run:
+between about half a second and two and a half seconds for 220,000 credentials,
+measured on development machines, and once they hold all of a server instance's
+database connections (three by default) every request on that instance waits
+too. So the sweep takes a table only when the run can leave none of the old rows
+in its new file, which is not until the oldest transaction that began before the
+rewrite has ended; until then it waits, trying the cutoff on an empty table of
+its own (`vacuum_probe`) that holds nobody up. It keeps at that for a minute and
+then fails, so a session holding a table, something a run would wait for, or an
+old snapshot for longer — an export, a `GRANT` left open, say — costs a failed
+run, which the Job's retry or the next night's run repeats, but no run of
+`VACUUM FULL` on the table it holds up (for an old snapshot, on either
+verification table), rather than a site stalled again and again or a run that
+reports success with the old rows still in the tables' files. The run that
+succeeds still holds badged posts up for as long as it takes, once a night, and
+each holder that begins during a run costs a run more.
+
+Last, whatever happened to the threads, the files and the verification tables,
+it deletes the spent [captcha](#captcha) answers past their day, the ones no
+later post or code request came along to prune. It neither rewrites nor vacuums
+`captcha_spent`, whose rows hold nothing about anyone ([The privacy property,
+exactly](#the-privacy-property-exactly) says what they do hold). A sweep that is
+stopped once it is under way, say by the SIGTERM a Cloud Run Job gets at its
+task timeout, deletes them too: the batch it is on commits or rolls back whole,
+the file it is removing is finished while a lookup of the next one is cut short,
+a statement of the rewrite or the vacuum is cancelled by PostgreSQL and rolls
+back whole (a vacuum that had finished stays done, and the next sweep does the
+rest), the minute's wait for the statistics ends at once, and then the spent
+answers go, given what is left of five seconds from the stop. It then writes its
+error (the stop, with PostgreSQL's report of the statement it cancelled if it
+cancelled one, any files it had found missing or could not remove, and the
+prune's own failure if the prune could not finish in the time left it) and exits
+non-zero, waiting at most two seconds for its connections to close. A stop that
+finds the rewrite or the vacuum in hand with the database not answering waits up
+to three seconds for PostgreSQL to answer its cancel request and up to three
+more for pgx to send its own, which can leave the spent answers no time, and the
+error is written up to a little over six seconds after the stop. So even with
+the database not answering, the error is written and the process exits inside
+the ten seconds Cloud Run waits before it kills it, as long as the stop finds no
+file being removed when the media store or the database stops answering: the
+file in hand is finished whatever the stop, and that waits on both. A stop that
+comes once the verification tables are done, while the spent answers go, finds
+nothing left to stop: the sweep finishes, and exits as one that was not stopped.
+So does one that comes once a failure has left the rest to the next run, a
+batch's or the database's while the files are removed: the sweep exits with that
+failure, as it would have unstopped. A stop while the sweep is still starting up
+(connecting, waiting for, running or finishing migrations, checking the bucket,
+or reading the `EDUCHAN_VERIFY_DOMAINS` file) ends it before it is under way: it
+writes the stop as its error and exits non-zero with nothing deleted, the spent
+answers included. A migration the stop lands in is rolled back, unless the stop
+came as it committed: a commit once sent is waited on for up to two seconds
+after the stop, so that migration is applied first and the next is not begun.
+The migrations' lock is given back however the sweep ends, waited on for two
+seconds at most as well, and never past two seconds after the stop, so a stop as
+a migration commits waits two seconds at most for the two together. The domain
+file is read to the end whatever the stop, and the stop is looked at once it has
+been. So the error is written at once, or once that commit, the lock's release
+or the file's read is done, or, where the media store is Cloud Storage, once its
+client's credentials have been found and have fetched the token the bucket check
+goes out with, which is the auth library's to bound and not the stop's, unless
+the database stops answering while the sweep is connected to it: then the error
+waits until the connection is given up, fifteen seconds later, or seventeen if
+what went unanswered was a commit or the lock's release, which is longer than
+Cloud Run waits. A commit left unanswered is reported as failed, though the
+database may have applied it: the next start finds it recorded, or applies it.
+
 It logs one line of counts (threads, posts, attachments, files removed, failed,
-and missing, and spent captchas deleted) and nothing about which boards or
-threads went, and exits non-zero if the database fails or any file could not be
-removed or was missing; the error it exits with says why without naming the
-file. It also refuses to run on a database a newer release has migrated (see
-below). It needs none of the web server's secrets — the poster-ID salt, the
-moderation key, the verification secret, the captcha secret — and, run without
-them, it does not warn about them: those warnings come from the server alone.
+and missing, credentials rewritten, and spent captchas deleted) and nothing
+about which boards or threads went or what any credential says, and exits
+non-zero if the database fails, any file could not be removed or was missing,
+the rewrite or a vacuum — of either verification table or of `pg_statistic` —
+did not finish, or the spent answers' prune did not; the error it exits with
+says why, giving every reason when more than one step failed, and names no file
+(`TestSweepErrorNamesEveryStepThatFailed`). It also refuses to run on a database
+a newer release has migrated (see below). It needs none of the web server's
+secrets — the poster-ID salt, the moderation key, the verification secret, the
+captcha secret — and, run without them, it does not warn about them: those
+warnings come from the server alone.
 
 On Google Cloud it is meant to run as a Cloud Run Job from the service's image,
 started by Cloud Scheduler: Cloud Run gives a service CPU only while it answers
@@ -1263,8 +1935,10 @@ Two things remain per instance:
 ```bash
 make db-up   # local PostgreSQL for development and the integration tests
 make run     # go run ./cmd/server
-make sweep   # go run ./cmd/server -sweep: delete expired archived threads and
-             # spent captcha answers, once
+make sweep   # go run ./cmd/server -sweep, once: delete expired archived threads,
+             # rewrite and vacuum the verification tables, which takes the
+             # database owner's privileges ("The archive sweeper" says more),
+             # and delete spent captcha answers past their day
 make build   # go build ./...
 make test    # go test ./... (integration tests need PostgreSQL; they skip without it)
 make check   # gofmt check, go vet, go test
@@ -1281,7 +1955,7 @@ short commit SHA.
 
 ## Contributing
 
-This project is in early stages. Contribution guidelines will be added once the initial prototype is ready.
+The prototype is built and still changing quickly. Contribution guidelines have not been written yet; `AGENTS.md` describes the conventions the code follows, and `make check` runs the formatting check, `go vet` and the tests.
 
 ## License
 

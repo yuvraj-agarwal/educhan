@@ -15,7 +15,6 @@ import (
 	"math"
 	"math/big"
 	"net/http"
-	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -438,23 +437,6 @@ func (m *captchaMeter) take(key string) (scale int, retryAfter time.Duration, ok
 	return captchaScale(c.n), 0, true
 }
 
-// captchaMeterKey is the address a challenge is counted against: the client
-// address, except that an IPv6 address counts as its /64, the block one
-// subscriber is usually given whole, so a client cannot start a fresh count by
-// moving to the next address in its own block. An address that does not parse
-// is counted as it is.
-func captchaMeterKey(ip string) string {
-	addr, err := netip.ParseAddr(ip)
-	if err != nil || !addr.Is6() || addr.Is4In6() {
-		return ip
-	}
-	prefix, err := addr.WithZone("").Prefix(64)
-	if err != nil {
-		return ip
-	}
-	return prefix.String()
-}
-
 // captchaScale is the difficulty for the nth challenge an address has asked
 // for in a window: the base for the first captchaFreeChallenges, then double
 // for each further captchaFreeChallenges, up to captchaMaxScale.
@@ -490,15 +472,15 @@ func (m *captchaMeter) sweepExpired() {
 
 func (a *App) captchaEnabled() bool { return a.captcha != nil }
 
-// handleCaptcha issues a challenge. The client asks for one only on something a
-// reader does in a posting form or the code request form, moving into a box to
-// write in most often, never when a page is drawn.
+// handleCaptcha issues a challenge. The client asks for one only on something
+// done in or to a posting form or the code request form that needs it, focus
+// moving into a box to write in most often, never when a page is drawn.
 func (a *App) handleCaptcha(w http.ResponseWriter, r *http.Request) {
 	if !a.captchaEnabled() {
 		writeError(w, http.StatusNotFound, "the captcha is not switched on here")
 		return
 	}
-	scale, wait, ok := a.captchaMeter.take(captchaMeterKey(clientIP(r, a.cfg.TrustedProxyHops)))
+	scale, wait, ok := a.captchaMeter.take(clientIP(r, a.cfg.TrustedProxyHops))
 	if !ok {
 		seconds := int(math.Ceil(wait.Seconds()))
 		w.Header().Set("Retry-After", strconv.Itoa(seconds))
@@ -524,10 +506,10 @@ func (a *App) handleCaptcha(w http.ResponseWriter, r *http.Request) {
 // It refuses every answer it can before flood control: a missing, malformed,
 // wrong or expired one, and one already spent, so a captcha refusal costs no
 // cooldown. Looking up a spent one here, rather than leaving it to the spend,
-// tells a replay "used" at once, even while a cooldown runs, so the page
-// solves a fresh puzzle instead of waiting out a cooldown for an answer that
-// can never work. It writes nothing, so a request refused afterwards, by flood
-// control or anything else before the spend, leaves its answer for the retry.
+// tells a replay "used" at once, even while a cooldown runs, so the page solves
+// a fresh puzzle instead of waiting out a cooldown for an answer that can never
+// work. It writes nothing, so a request refused afterwards, by flood control or
+// anything else before the spend, leaves its answer unspent for the retry.
 func (a *App) checkCaptcha(w http.ResponseWriter, r *http.Request, payload string, exempt bool) (*captchaTicket, bool) {
 	if !a.captchaEnabled() || exempt {
 		return nil, true
@@ -557,14 +539,28 @@ func (a *App) checkCaptcha(w http.ResponseWriter, r *http.Request, payload strin
 	return &ticket, true
 }
 
-// captchaSpentHeader is set, to "spent", on every response to a request whose
-// answer has been spent, a refusal written later included: a cooldown another
-// request started meanwhile (one from the same client address, or, for a code
-// request, one for the same email address from anywhere), an image that
-// cannot be read, or a thread that filled up while the post was on its way.
-// The client keeps its answer through any other refusal without it (the
-// captcha's own refusals carry none, and drop it) and solves the next one as
-// soon as a refusal with it arrives.
+// captchaSpentHeader is set, to "spent", by spendCaptcha before anything is
+// written, so every response written after a request's answer is spent carries
+// it, whatever its status, a refusal included, such as one for a cooldown
+// another request started meanwhile (one from the same client address, or, for
+// a code request, one for the same email address from anywhere), an image whose
+// pixels fail to decode, a thread that filled up or was archived, locked or
+// deleted while the post was on its way, a code that could not be sent, or a
+// server error. The one exception is a spend the database applied but whose
+// reply was lost: spendCaptcha then answers 500 "could not check the captcha"
+// without the header, though the answer is spent. The client keeps its answer
+// through any other refusal without it (the captcha's own refusals carry none,
+// and drop it), though only while the answer is good and until it holds
+// another, one a puzzle started meanwhile solves, before the refusal or after
+// it, say. So after that 500 the first request whose checkCaptcha looks up the
+// answer it kept, and can, is refused as used, and the client solves again. One
+// refused before checkCaptcha, such as a reply to a thread locked meanwhile or
+// an image whose header does not read, or by a lookup there that fails, a 500
+// again with no header, does not learn the answer was used and keeps it again,
+// on the same terms; and one checked after the secret was rotated is refused as
+// invalid, and the client solves again too. While the request's form is still
+// on screen, and the browser has not been forgotten since the press, it solves
+// the next puzzle as soon as a refusal with the header arrives.
 const captchaSpentHeader = "Educhan-Captcha"
 
 // spendCaptcha marks a checked answer used, refusing a second use of it. It

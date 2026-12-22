@@ -73,9 +73,12 @@ func expectCaptchaRefusal(t *testing.T, what string, status int, got captchaRefu
 }
 
 // fakeCaptcha stands in for the verifier: it issues placeholder challenges,
-// noting the difficulty each was asked at, and answers every check with err.
+// noting the difficulty each was asked at, and answers every check with err,
+// or, with none, with a ticket that runs out at expires, or captchaTTL after
+// the check where expires is not set.
 type fakeCaptcha struct {
-	err error
+	err     error
+	expires time.Time
 
 	mu     sync.Mutex
 	scales []int
@@ -93,7 +96,11 @@ func (f *fakeCaptcha) check(payload string, now time.Time) (captchaTicket, error
 		return captchaTicket{}, f.err
 	}
 	key := sha256.Sum256([]byte(payload))
-	return captchaTicket{key: key[:], expires: now.Add(captchaTTL)}, nil
+	expires := f.expires
+	if expires.IsZero() {
+		expires = now.Add(captchaTTL)
+	}
+	return captchaTicket{key: key[:], expires: expires}, nil
 }
 
 func (f *fakeCaptcha) issued() []int {
@@ -210,9 +217,9 @@ func (h *harness) createThreadWithCaptcha(board, body string) createdPost {
 	return out
 }
 
-// The captcha is checked before flood control and spent after it: a post
-// refused by the captcha starts no cooldown, and a post refused by a cooldown
-// keeps its answer for when it is let through.
+// The captcha is checked before flood control and spent once flood control's
+// first check has passed: a post refused by the captcha starts no cooldown, and
+// a post that check refuses keeps its answer for when it is let through.
 func TestCaptchaAndFloodControl(t *testing.T) {
 	h := captchaServer(t, func(cfg *Config) { cfg.ThreadCooldown = time.Hour })
 	h.addBoard("general", "other")
@@ -233,10 +240,15 @@ func TestCaptchaAndFloodControl(t *testing.T) {
 }
 
 // A refusal says whether it took the answer with it. Every refusal before the
-// spend, a cooldown included, leaves the answer for the next press and carries
-// no header; one after it, for an image the server cannot read, carries the
-// header, and the answer is refused as used from then on. So the page keeps an
-// answer exactly as long as it is good and solves the next one only when it
+// spend carries no header, and each but the captcha's own, a cooldown included,
+// leaves the answer unspent for the next press; one after it, for an image
+// whose pixels fail to decode say, carries the header, and from then on the
+// captcha check refuses the answer as used whenever its lookup can say so,
+// unless it refuses the answer first as run out, or as invalid after the secret
+// was rotated. So, but for an answer that may have been spent without the page
+// being told, as after the one 500 that captchaSpentHeader describes or a
+// request that brought no response at all, the page keeps an answer while it is
+// good and until another takes its place, and solves the next one only when it
 // has to.
 func TestARefusalSaysWhetherTheAnswerWasSpent(t *testing.T) {
 	h := captchaServer(t, func(cfg *Config) { cfg.ThreadCooldown = time.Hour })
@@ -763,9 +775,9 @@ func TestABadgedBurstFromOneAddressPostsOnce(t *testing.T) {
 }
 
 // A reply is held to the same order as a thread: a captcha refusal starts no
-// cooldown, a reply flood control refuses keeps its answer, and the answer is
-// spent before the image is processed, so a refusal for an image that fails
-// to decode says the answer went with it.
+// cooldown, a reply flood control's first check refuses keeps its answer, and
+// the answer is spent before the image is processed, so a refusal for an image
+// whose pixels fail to decode says the answer went with it.
 func TestReplyCaptchaAndFloodControl(t *testing.T) {
 	h := captchaServer(t, func(cfg *Config) {
 		cfg.PostCooldown = time.Hour
@@ -936,7 +948,7 @@ func (h *harness) holdSpend(answer string) (pid uint32, release func()) {
 		h.t.Fatalf("backend pid: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO captcha_spent (signature_hash, expires_at) VALUES ($1, $2)`,
-		ticket.key, nextDayBoundary(ticket.expires)); err != nil {
+		ticket.key, spentCaptchaExpiry(ticket.expires)); err != nil {
 		h.t.Fatalf("spend the answer: %v", err)
 	}
 	return pid, func() {
@@ -1056,6 +1068,66 @@ func TestALostSpendStartsNoCooldown(t *testing.T) {
 	})
 }
 
+// A lookup of an answer that fails, or a spend of it that the database does not
+// apply, is the server's error, not a refusal of the answer: either is answered
+// 500 "could not check the captcha", with no captcha reason and no spent
+// header, and starts no cooldown, so the client puts back its answer, which the
+// request has not spent, on keepCaptcha's terms (captchaSpentHeader): here the
+// same answer posts once the database is back. (A spend the database applied
+// but whose reply was lost answers the same 500, the answer spent.) The table
+// renamed away fails the lookup, and a trigger that raises fails the spend,
+// which the lookup, now finding the answer unspent, and flood control, which
+// the failed lookup came before, let the post through to.
+func TestAFailedCaptchaLookupOrSpendKeepsTheAnswer(t *testing.T) {
+	var logs syncBuffer
+	h := testServerLogging(t, withCaptcha(func(cfg *Config) { cfg.ThreadCooldown = time.Hour }), &logs)
+	h.addBoard("general")
+	path := "/api/boards/general/threads"
+	answer := h.solveCaptcha()
+	failed := func(what, logged string) {
+		t.Helper()
+		before := len(logs.String())
+		status, refused := h.attempt(path, map[string]any{"body": "held up", "captcha": answer})
+		if status != http.StatusInternalServerError || refused.Error != "could not check the captcha" || refused.Captcha != "" {
+			t.Fatalf("%s: status %d, captcha %q (%s), want 500 could not check the captcha, no reason",
+				what, status, refused.Captcha, refused.Error)
+		}
+		if got := h.lastHeader.Get(captchaSpentHeader); got != "" {
+			t.Errorf("%s: spent header %q, want none: the answer is kept", what, got)
+		}
+		if !strings.Contains(logs.String()[before:], logged) {
+			t.Errorf("%s: the log does not say %q failed:\n%s", what, logged, logs.String()[before:])
+		}
+	}
+
+	restore := func() { h.exec(`ALTER TABLE IF EXISTS captcha_spent_away RENAME TO captcha_spent`) }
+	t.Cleanup(restore)
+	h.exec(`ALTER TABLE captcha_spent RENAME TO captcha_spent_away`)
+	failed("a post whose lookup failed", "look up spent captcha")
+	restore()
+
+	h.exec(`CREATE FUNCTION refuse_spend() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'no spend'; END $$`)
+	h.exec(`CREATE TRIGGER refuse_spend BEFORE INSERT ON captcha_spent FOR EACH ROW EXECUTE FUNCTION refuse_spend()`)
+	failed("a post whose spend failed", "spend captcha")
+	h.exec(`DROP TRIGGER refuse_spend ON captcha_spent`)
+	if n := h.countRows("captcha_spent"); n != 0 {
+		t.Fatalf("captcha_spent holds %d rows after the failed spend, want none", n)
+	}
+
+	var created createdPost
+	if status := h.post(path, map[string]any{"body": "through", "captcha": answer}, &created); status != http.StatusCreated ||
+		h.lastHeader.Get(captchaSpentHeader) != "spent" {
+		t.Fatalf("the kept answer once the database is back: status %d (%s), spent header %q; want 201 saying it was spent",
+			status, created.Error, h.lastHeader.Get(captchaSpentHeader))
+	}
+	// The cooldown neither failure started is real: the post that went through
+	// started it.
+	if status, refused := h.attempt(path, map[string]any{"body": "again", "captcha": h.solveCaptcha()}); status != http.StatusTooManyRequests {
+		t.Errorf("a fresh answer after the post: status %d (%s), want 429 from the cooldown it started", status, refused.Error)
+	}
+}
+
 func TestCaptchaRefusalReasons(t *testing.T) {
 	for _, tc := range []struct {
 		err    error
@@ -1083,7 +1155,10 @@ func TestCaptchaChallengesPerAddress(t *testing.T) {
 		cfg.captcha = fake
 		cfg.TrustedProxyHops = 1
 	})
-	now := time.Unix(1_800_000_000, 0).Add(15 * time.Second)
+	// The wait left in the window is under half a second over a whole number of
+	// seconds, so the 45 below is that wait rounded up: cut short it would be
+	// 44, and rounded to the nearest second too.
+	now := time.Unix(1_800_000_000, 0).Add(15*time.Second + 600*time.Millisecond)
 	meterAt(h.app.captchaMeter, &now)
 
 	var out map[string]any
@@ -1104,8 +1179,15 @@ func TestCaptchaChallengesPerAddress(t *testing.T) {
 	}
 	status, header := from("203.0.113.9")
 	if status != http.StatusTooManyRequests || header.Get("Retry-After") != "45" || out["retry_after"] != 45.0 {
-		t.Errorf("challenge past the limit: status %d, Retry-After %q, retry_after %v, want 429 after the 45s left",
+		t.Errorf("challenge past the limit: status %d, Retry-After %q, retry_after %v, want 429 and 45, the 44.4s left rounded up",
 			status, header.Get("Retry-After"), out["retry_after"])
+	}
+	// On a whole second the wait is given as it is, not a second over.
+	whole := time.Unix(1_800_000_000, 0).Add(16 * time.Second)
+	meterAt(h.app.captchaMeter, &whole)
+	if _, header := from("203.0.113.9"); header.Get("Retry-After") != "44" || out["retry_after"] != 44.0 {
+		t.Errorf("challenge past the limit on a whole second: Retry-After %q, retry_after %v, want 44, the 44s left as they are",
+			header.Get("Retry-After"), out["retry_after"])
 	}
 	if status, _ := from("198.51.100.4"); status != http.StatusOK {
 		t.Errorf("another address: status %d, want 200", status)
@@ -1124,9 +1206,9 @@ func TestCaptchaChallengesPerAddress(t *testing.T) {
 		t.Errorf("another address's first challenge at scale %d, want 1", last)
 	}
 
-	// An IPv6 client is counted by its /64, the block one connection is
-	// usually given: a second address in it carries on the first's count, and
-	// an address in the next block starts its own.
+	// The count is kept on the key clientIP makes, so an IPv6 client is counted
+	// by its /64: a second address in it carries on the first's count, and an
+	// address in the next block starts its own.
 	for range captchaFreeChallenges {
 		from("2001:db8:1:2::1")
 	}
@@ -1267,6 +1349,58 @@ func TestASpendDoesNotWaitOnAnotherSpendsPruning(t *testing.T) {
 	}
 	if !held || free {
 		t.Errorf("after the spend: held row kept %t, free row kept %t; want the held one left to its holder and the free one pruned", held, free)
+	}
+}
+
+// A request spends its answer with two times, the challenge's expiry and the
+// server's clock, and each goes where the store wants it: the row is dated by
+// the challenge's expiry (spentCaptchaExpiry), and the spend prunes only the
+// rows the clock is past. Both are times, so only a test tells them apart in
+// the call. The challenge here runs out two days on, so they differ at any
+// hour: the clock in the expiry's place would date the row by the day of the
+// spend, and the expiry in the clock's would prune a row not yet past its day.
+func TestARequestSpendsItsAnswerByItsExpiryAndTheClock(t *testing.T) {
+	fake := &fakeCaptcha{expires: time.Now().Add(48 * time.Hour)}
+	h := testServer(t, func(cfg *Config) { cfg.captcha = fake })
+	h.addBoard("general")
+	key := func(s string) []byte { k := sha256.Sum256([]byte(s)); return k[:] }
+	expiry := func(answer string) (at time.Time, found bool) {
+		t.Helper()
+		err := h.app.pool.QueryRow(context.Background(),
+			`SELECT expires_at FROM captcha_spent WHERE signature_hash = $1`, key(answer)).Scan(&at)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("read the spent answer %q: %v", answer, err)
+		}
+		return at, err == nil
+	}
+
+	// An answer spent earlier today: its row runs out at the coming midnight.
+	h.exec(`INSERT INTO captcha_spent (signature_hash, expires_at) VALUES ($1, $2)`,
+		key("earlier today"), spentCaptchaExpiry(time.Now()))
+	// And two rows either side of the clock, which only the clock tells apart:
+	// one it is past by more than the margin a spend leaves, and one it has not
+	// reached.
+	h.exec(`INSERT INTO captcha_spent (signature_hash, expires_at) VALUES ($1, $2), ($3, $4)`,
+		key("past the clock"), time.Now().Add(-2*captchaPruneMargin),
+		key("ahead of the clock"), time.Now().Add(10*time.Minute))
+
+	var created createdPost
+	if status := h.post("/api/boards/general/threads", map[string]any{"body": "answered", "captcha": "an answer"}, &created); status != http.StatusCreated {
+		t.Fatalf("thread with an answer: status %d (%s)", status, created.Error)
+	}
+	want := spentCaptchaExpiry(fake.expires)
+	if at, found := expiry("an answer"); !found || !at.Equal(want) {
+		t.Errorf("the answer's row: found %t, expiring %s; want it to expire %s, the midnight after its challenge runs out",
+			found, at.UTC(), want)
+	}
+	if _, found := expiry("earlier today"); !found {
+		t.Error("the spend pruned a row that is not yet past its day")
+	}
+	if _, found := expiry("past the clock"); found {
+		t.Error("the spend left a row the clock is past")
+	}
+	if _, found := expiry("ahead of the clock"); !found {
+		t.Error("the spend pruned a row the clock has not reached")
 	}
 }
 

@@ -21,9 +21,16 @@ development — the container is a deployment artifact, not a development tool.
 ## 1. Locally, with no container at all
 
 Local development runs the server natively against a real PostgreSQL. It needs
-Go 1.22+ and nothing else: `make db-up` starts a user-owned PostgreSQL cluster on
-`localhost:5432` and ensures the `educhan` role and database exist. It is
-`.cursor/scripts/start.sh`, it is idempotent, and it is safe to re-run.
+Go 1.22+ and no container. `make db-up` starts a user-owned PostgreSQL cluster
+on `localhost:5432` and ensures the `educhan` role and database exist, for
+which it needs PostgreSQL's own programs (`pg_ctl`, `initdb`, `psql`)
+installed. It is `.cursor/scripts/start.sh`, it is idempotent, and it is safe
+to re-run. Where PostgreSQL is not installed it stops and says so; on Debian
+or Ubuntu, `bash .cursor/scripts/install.sh` installs it (if the packaged
+PostgreSQL service then holds port 5432, stop it with
+`sudo service postgresql stop` before `make db-up`; that lasts until the next
+boot, or until a PostgreSQL server package or `postgresql-common` is
+installed, upgraded or reconfigured, any of which may start it again).
 
 ```bash
 make db-up                                        # PostgreSQL on localhost:5432
@@ -89,6 +96,10 @@ git clone https://github.com/yuvraj-agarwal/educhan.git && cd educhan
 bash deploy/first-deploy.sh YOUR_PROJECT_ID            # region defaults to asia-south1
 ```
 
+With `DOMAIN=your.domain` in front, the same command also puts the site on
+that domain, behind a load balancer with Cloud Armor, and closes `run.app` to
+the public once the domain answers (section 2.10).
+
 It runs builds as a service account of its own (`educhan-build`) rather than
 the project's default build account, so the build grants below are the same in
 every project. The rest of this section is what the script does, step by step.
@@ -100,6 +111,18 @@ export PROJECT_ID=your-project
 export REGION=asia-south1
 
 gcloud config set project "$PROJECT_ID"
+# Two of these are less obvious. logging.googleapis.com is for build logs, the
+# exclusion in section 2.8, and the `gcloud logging read` checks in this guide.
+# containerscanning.googleapis.com has Artifact Analysis scan each image pushed
+# to the repository for known vulnerabilities and list what it finds beside the
+# image in Artifact Registry, and Google bills for each image scanned.
+# first-deploy.sh enables it on every run. To go without the scan, take that
+# line out here and out of the script, and where it is already on, turn it off:
+#   gcloud services disable containerscanning.googleapis.com
+# Google can refuse that for an API that was used in the last 30 days, was
+# enabled in the last 3, or has an enabled service depending on it. gcloud
+# then says to add --force, which also turns off every enabled service that
+# depends on this one.
 gcloud services enable \
   cloudbuild.googleapis.com \
   artifactregistry.googleapis.com \
@@ -107,6 +130,8 @@ gcloud services enable \
   sqladmin.googleapis.com \
   secretmanager.googleapis.com \
   storage.googleapis.com \
+  logging.googleapis.com \
+  containerscanning.googleapis.com \
   cloudscheduler.googleapis.com
 
 # Somewhere to push the image. The location is part of every image reference, so
@@ -221,11 +246,18 @@ connections; section 3 covers how the pool size and `maxScale` add up.
 **Leave `track_commit_timestamp` off.** It is off by default, in PostgreSQL and
 in Cloud SQL, and none of the commands here set it. Switched on, it records when
 each transaction committed, and `pg_xact_commit_timestamp(xmin)` turns that into
-the time any row was last written, to well under a second. Anyone holding the
-database could then date every verification credential written while it was on,
-which defeats storing the expiry rounded to a day so that an issuance cannot be
-matched to the posts around it. Never add it to `--database-flags`; this shows
-the instance's flags, and should print nothing about it:
+the time any row was last written, to well under a second. A verification
+credential issued while it was on could then be dated to that moment, not just
+placed between the two posts its own transaction id falls between, until the
+next sweep rewrites it and gives it the sweep's id, and in a backup taken before
+then for as long as that backup is kept; and so could each committed transaction
+id missing from the posts' sequence, for as long as PostgreSQL keeps its commit
+time, which turns the gap a code request or confirmation leaves among the posts'
+ids from the minutes between two posts into the moment of the write. The root
+README's [Transaction ids, and the nightly
+rewrite](../README.md#transaction-ids-and-the-nightly-rewrite) has the rest.
+Never add it to `--database-flags`; this shows the instance's flags, and should
+print nothing about it:
 
 ```bash
 gcloud sql instances describe educhan-db --format='value(settings.databaseFlags)'
@@ -235,11 +267,17 @@ gcloud sql instances describe educhan-db --format='value(settings.databaseFlags)
 backups are kept, rather than leaning on defaults. The instance keeps a daily
 backup, the last seven of them, so a deleted row can sit in a backup for about a
 week. Each backup starts somewhere in a four-hour window opening at 05:00 UTC,
-well after the archive sweeper's run at 03:17 and its one retry (section 2.9). A
-backup therefore holds as little as possible of what the sweep deletes, and if
-you move either time, move the other with it. On an instance that already has
-backups on, re-running `first-deploy.sh` moves the window to 05:00 and changes
-nothing else; it leaves alone an instance whose backups were turned off.
+after the archive sweeper's run at 03:17 and its one retry (section 2.9), so a
+backup holds as little as possible of what the sweep deletes or rewrites. 05:00
+UTC is also when the day a verification credential is dated to ends
+(`credentialDayStart` in `internal/app/verify.go`), and it ends then so that the
+sweep, which rewrites every credential, runs inside it, near its end; the
+root README's [Transaction ids, and the nightly
+rewrite](../README.md#transaction-ids-and-the-nightly-rewrite) says why. So move
+none of the three times without the others: section 2.9 says how far the
+schedule may move. On an instance that already has backups on, re-running
+`first-deploy.sh` moves the window to 05:00 and changes nothing else; it leaves
+alone an instance whose backups were turned off.
 
 Point-in-time recovery is off: `gcloud sql instances create` leaves it off for
 the Enterprise edition, where the Console would have turned it on. It would keep
@@ -305,13 +343,8 @@ looks tempting and breaks something:
 
 ### 2.4 Secrets
 
-Four values do not belong in a deployment command: the database URL (it carries
-the password), the poster-ID salt, the moderation key, and the captcha secret.
-Unset, the captcha secret switches the captcha off, the way verification is off
-without its secret; set, it must be at least 32 bytes or the server refuses to
-start, and `openssl rand -hex 32` makes 64. `first-deploy.sh` creates it the
-same way, only if it is missing. Only the service reads it: the sweeper Job
-neither has nor needs it.
+Three values do not belong in a deployment command: the database URL (it carries
+the password), the poster-ID salt, and the moderation key.
 
 ```bash
 printf 'postgres://educhan:%s@/educhan?host=/cloudsql/%s&sslmode=disable' \
@@ -324,10 +357,7 @@ openssl rand -hex 32 \
 openssl rand -hex 32 \
   | gcloud secrets create educhan-mod-key --replication-policy=automatic --data-file=-
 
-openssl rand -hex 32 \
-  | gcloud secrets create educhan-captcha-secret --replication-policy=automatic --data-file=-
-
-for secret in educhan-database-url educhan-poster-id-salt educhan-mod-key educhan-captcha-secret; do
+for secret in educhan-database-url educhan-poster-id-salt educhan-mod-key; do
   gcloud secrets add-iam-policy-binding "$secret" \
     --member="serviceAccount:${RUN_SA}" --role=roles/secretmanager.secretAccessor
 done
@@ -339,54 +369,6 @@ so the same browser shows a different ID depending on which container answered.
 A poster ID is an HMAC of the browser's poster key (or of the badge credential's
 id, on a badged post) under this salt; only a post that arrives without a poster
 key falls back to the client address.
-
-**The captcha secret signs each challenge**, so every instance has to share it:
-a challenge one container issued is checked by whichever container takes the
-post. An instance reads it once, when it starts, so rotate it by adding a
-version and rolling out a new revision straight away, which replaces every
-instance together:
-
-```bash
-export REGION="${REGION:-asia-south1}"   # the region the service runs in
-openssl rand -hex 32 | gcloud secrets versions add educhan-captcha-secret --data-file=-
-gcloud run services update educhan --region "$REGION" \
-  --update-secrets EDUCHAN_CAPTCHA_SECRET=educhan-captcha-secret:latest
-```
-
-That fails only the challenges issued in the half hour before, which browsers
-replace on their own. A version added with no new revision is worse: instances
-started after it hold the new key and those already running the old one, and
-each refuses the other's challenges for as long as both are up.
-
-**A service made before the captcha** gets its secret from the next run of
-`first-deploy.sh`. `make cloud-deploy` carries over only what the service
-already has, so on that path the captcha stays off: the server warns at start
-that `EDUCHAN_CAPTCHA_SECRET` is unset, and `GET /api/site` answers
-`"captcha":false`. To add it by hand, once:
-
-```bash
-export REGION="${REGION:-asia-south1}"   # the region the service runs in
-export RUN_SA="educhan-run@$(gcloud config get-value project).iam.gserviceaccount.com"
-openssl rand -hex 32 \
-  | gcloud secrets create educhan-captcha-secret --replication-policy=automatic --data-file=-
-gcloud secrets add-iam-policy-binding educhan-captcha-secret \
-  --member="serviceAccount:${RUN_SA}" --role=roles/secretmanager.secretAccessor
-gcloud run services update educhan --region "$REGION" \
-  --update-secrets EDUCHAN_CAPTCHA_SECRET=educhan-captcha-secret:latest
-```
-
-`service.yaml` and the long form in section 2.6 already mount
-`educhan-captcha-secret`, so if you deploy with either, run everything above
-but the closing `services update` before them: a revision whose secret is
-missing or can't be read does not start.
-
-How much work a challenge asks for is `EDUCHAN_CAPTCHA_WORK` (section 4), which
-needs no deploy change at its default. The captcha needs nothing else from the
-platform: its worker is served from the site itself under the existing CSP, so
-no CSP, load balancer or Cloud Armor change; `GET /api/captcha` answers
-`no-store` and sets no cookie; and the per-address challenge count it keeps to
-raise the work for a busy address is swept with the cooldowns, so what the root
-README's Flood control section says about CPU between requests covers it too.
 
 ### 2.5 Build and push
 
@@ -466,8 +448,8 @@ gcloud run deploy educhan \
   --region "$REGION" \
   --service-account "$RUN_SA" \
   --add-cloudsql-instances "$CLOUDSQL_INSTANCE" \
-  --set-secrets "DATABASE_URL=educhan-database-url:latest,EDUCHAN_POSTER_ID_SALT=educhan-poster-id-salt:latest,EDUCHAN_MOD_KEY=educhan-mod-key:latest,EDUCHAN_CAPTCHA_SECRET=educhan-captcha-secret:latest" \
-  --set-env-vars "EDUCHAN_TRUST_PROXY=1,EDUCHAN_MEDIA_BACKEND=gcs,EDUCHAN_GCS_BUCKET=${MEDIA_BUCKET},EDUCHAN_GCS_PREFIX=media,EDUCHAN_LOG_FORMAT=json,EDUCHAN_UPLOADS_ENABLED=false,EDUCHAN_DB_MAX_CONNS=3" \
+  --set-secrets "DATABASE_URL=educhan-database-url:latest,EDUCHAN_POSTER_ID_SALT=educhan-poster-id-salt:latest,EDUCHAN_MOD_KEY=educhan-mod-key:latest" \
+  --set-env-vars "EDUCHAN_TRUST_PROXY=1,EDUCHAN_MEDIA_BACKEND=gcs,EDUCHAN_GCS_BUCKET=${MEDIA_BUCKET},EDUCHAN_GCS_PREFIX=media,EDUCHAN_LOG_FORMAT=json" \
   --cpu 1 --memory 512Mi --concurrency 80 --max-instances 4 \
   --allow-unauthenticated
 ```
@@ -488,10 +470,20 @@ above), which is where the service's configuration is meant to live. The target
 checks the service exists first and tells you to create it if it does not, rather
 than quietly creating a bare one with no database attached.
 
+Both are written for a service on `run.app`. Once the site is behind the load
+balancer of section 2.10, the long form needs `EDUCHAN_TRUST_PROXY=2` in place
+of `1` and `--ingress internal-and-cloud-load-balancing` added, and
+`service.yaml` needs the two changes its comments name. As they stand, the
+long form would put the count back to `1` with `run.app` still closed, so that
+every visitor shared one flood-control bucket, and `services replace` would
+open `run.app` to the internet again.
+
 ### 2.7 Verify
 
 ```bash
 URL="$(gcloud run services describe educhan --region "$REGION" --format='value(status.url)')"
+# Behind the load balancer (section 2.10) run.app answers 404 to the internet:
+# use URL=https://your.domain there instead.
 # Not /healthz: Cloud Run reserves some paths ending in "z" on run.app URLs.
 curl -s "$URL/api/boards"  # the seeded boards: the database answers and migrations ran
 open "$URL"                # the UI
@@ -499,9 +491,7 @@ open "$URL"                # the UI
 # Media round-trips through the bucket. Post an image, read its URL back, and
 # fetch it — then confirm the object is really in Cloud Storage. With
 # EDUCHAN_UPLOADS_ENABLED off, as service.yaml sets it, the post answers 403
-# instead; that is the check to run until uploads are switched on. Once they
-# are, the captcha refuses this post from curl (403, "captcha":"required"), so
-# post the image from the site in a browser and run the three lines after it.
+# instead; that is the check to run until uploads are switched on.
 curl -s -X POST "$URL/api/boards/meta/threads" \
   -F subject="storage check" -F body="does this survive" -F image=@photo.jpg
 curl -s "$URL/api/boards/meta/catalog"     # threads[].attachment.url
@@ -522,22 +512,42 @@ gets there first applies them and the rest wait.
 The application never logs a client address, but Cloud Run writes its own
 request log (`run.googleapis.com/requests`) for every request, and each entry
 carries `httpRequest.remoteIp` and the user agent. A load balancer, once there
-is one, writes another (`resource.type="http_load_balancer"`). Both land in the
-`_Default` bucket and are kept for 30 days, which is a log of who posted when.
-Exclude both from the `_Default` sink before the service takes public traffic.
-In Cloud Shell:
+is one (section 2.10), writes another (`resource.type="http_load_balancer"`).
+Both land in the `_Default` bucket and are kept for 30 days, which is a log of
+who posted when. Exclude both from the `_Default` sink before the service takes
+public traffic. In Cloud Shell:
 
 ```bash
 gcloud logging sinks update _Default \
   --add-exclusion='name=no-request-logs,description=Request logs carry client IPs,filter=LOG_ID("run.googleapis.com/requests") OR resource.type="http_load_balancer"'
 ```
 
-Check it took: the first command lists the exclusion, and the second, run after
-a few requests to the service, prints nothing.
+Check that it took. The first command below lists the exclusion. For the other
+two, open the site from a phone or a laptop and learn that device's address: on
+the device, <https://checkip.amazonaws.com> shows its IPv4 address, the only one
+that a site behind the load balancer sees. (A site on `run.app` can be reached
+over IPv6 as well, so look there for the device's IPv6 address too, if it has
+one; a search for "what is my ip" shows it.) Wait a minute, then run both with
+the address in place of `YOUR.IP.ADDRESS`:
 
 ```bash
 gcloud logging sinks describe _Default --format='yaml(exclusions)'
-gcloud logging read 'LOG_ID("run.googleapis.com/requests")' --freshness=10m --limit=1
+gcloud logging read '"YOUR.IP.ADDRESS" AND NOT logName:"cloudaudit.googleapis.com"' --freshness=1d --limit=5
+gcloud logging read 'httpRequest.remoteIp:*' --freshness=1d --limit=5
+```
+
+The last two must print nothing. One looks for the address anywhere but the
+audit logs, which record what the project's own people do, with the address they
+did it from, and nothing a visitor does. The other looks for any request log
+entry at all.
+
+Behind the load balancer (section 2.10), ask for its two redirects before the
+wait: it answers those by itself, without the service, and a browser that knows
+the site no longer asks for the first. Each of these prints `301`:
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' http://educhan.org/
+curl -sS -o /dev/null -w '%{http_code}\n' https://www.educhan.org/
 ```
 
 An exclusion stops entries from being stored; it does not delete the ones
@@ -546,21 +556,33 @@ sink only carries audit logs, so it holds no request entries. Application logs
 (stdout and stderr) are unaffected and still reach Cloud Logging, which is why
 the app keeps addresses out of them itself.
 
+`first-deploy.sh` adds the exclusion before the service exists and puts it
+back on every run, enabled and with this filter, so one that was disabled or
+edited while debugging does not stay that way. An exclusion belongs to its
+sink, though. A sink added later, in this project or above it in an
+organisation, sends request logs to a destination of its own unless it
+excludes them too.
+
 ### 2.9 The archive sweeper
 
 A thread that falls off the end of its board is archived, and the sweeper
-deletes it, with its images, once its board's `archive_days` (7 by default)
-have passed. The same run deletes spent captcha answers past their day. It is
-the same image run as `educhan -sweep`: one pass, then it exits. It runs as a
-Cloud Run **Job**, started once a day by Cloud Scheduler,
-because a Cloud Run service only has CPU while it answers a request, so a timer
-inside it would fire whenever it happened to.
+deletes it, with its images, once its board's `archive_days` (7 by default) have
+passed. Each run also rewrites the verification tables, so that every credential
+issued before it carries the run's transaction id rather than its own; the root
+README's [Transaction ids, and the nightly
+rewrite](../README.md#transaction-ids-and-the-nightly-rewrite) says how closely
+that still dates it. It is the same image run as `educhan -sweep`: one pass,
+then it exits. It runs as a Cloud Run **Job**, started once a day by Cloud
+Scheduler, because a Cloud Run service only has CPU while it answers a request,
+so a timer inside it would fire whenever it happened to.
 
-The Job runs as the service's account and needs only what deleting takes: the
+The Job runs as the service's account and needs only what its work takes: the
 database, and `storage.objects.list`, `.get` and `.delete` on the bucket, all
 already in the `roles/storage.objectAdmin` grant from section 2.3 (startup lists
 the bucket to check it is usable, and the sweep checks that each file is there
-before deleting it). It gets neither the moderation key nor
+before deleting it). It connects with the service's `DATABASE_URL`, so as the
+service's database role, which ran the migrations and owns the tables the sweep
+rewrites. It gets neither the moderation key nor
 `EDUCHAN_VERIFY_SECRET`, which it has no use for (and the server refuses to start
 with that secret set and no mail sender). The poster-ID salt is left out too, as
 nothing the sweeper does touches a poster ID.
@@ -596,6 +618,53 @@ gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name=
   --freshness=1h --limit=1 --format='value(jsonPayload)'
 ```
 
+That first run also checks the database role. The sweep runs `VACUUM FULL` on
+the `pg_statistic` catalog, which only the database's owner, or a member of the
+owner's role that inherits its privileges, may vacuum, so a role without that
+fails every sweep. A database made with `gcloud sql databases create`, as in
+section 2.2, should belong to Cloud SQL's `cloudsqlsuperuser` role, and the
+`educhan` user, like every user `gcloud sql users create` makes, is a member of
+it, so the run should pass; but no sweep has run on Cloud SQL yet. If `--wait`
+says the execution failed, this prints why:
+
+```bash
+gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="educhan-sweep" AND (jsonPayload.msg="fatal" OR textPayload:"ERROR fatal")' \
+  --freshness=1h --limit=1 --format='value(timestamp,jsonPayload.error,textPayload)'
+```
+
+An error saying `VACUUM FULL left pg_catalog.pg_statistic in its old file` is
+the role: it names the query that says whether the role has the owner's
+privileges, and the root README's [archive
+sweeper](../README.md#the-archive-sweeper) says what the role needs. Any other
+is most likely the media settings or the store (below). A stray argument, or a
+setting the image refuses as soon as it reads it (a bad `EDUCHAN_LOG_FORMAT` or
+`EDUCHAN_MEDIA_BACKEND`, say), is reported before the image starts logging JSON,
+so it is printed as plain text at the end of the line; a `DATABASE_URL`, Cloud
+SQL instance or bucket that does not work is reported as JSON, like any other
+error. If it prints nothing, the execution ended without a word from the image,
+killed for want of memory, say, or before it started: `gcloud run jobs
+executions describe NAME --region "$REGION"`, with the failed execution's name
+from `gcloud run jobs executions list --job educhan-sweep --region "$REGION"`,
+says how.
+
+Once verification is on, start the sweep by hand only after that night's
+scheduled run has finished and no later than 04:00 UTC, which leaves it and its
+one retry the half hour to spare before 05:00 that the schedule has (below); or
+else when nobody has verified since the last 05:00 UTC and nobody will until it,
+and its retry if it fails, has finished, since its rewrite comes last and takes
+in every credential issued before it. Otherwise its last rewrite splits the day
+it falls in: until the next night's sweep, and in the backups taken meanwhile,
+its transaction id dates the credentials issued between 05:00 and that rewrite
+to those hours. The server logs a `verification issued` line, and nothing about
+whose, for each credential it hands out, so this prints when the latest one in
+the past day was; nothing, or a time before the last 05:00 UTC, means nobody has
+verified since:
+
+```bash
+gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="educhan" AND jsonPayload.msg="verification issued"' \
+  --freshness=1d --limit=1 --format='value(timestamp)'
+```
+
 Then schedule it. Cloud Scheduler calls the Run API as its own service account,
 which may run this one Job and nothing else:
 
@@ -613,18 +682,487 @@ gcloud scheduler jobs create http educhan-sweep-daily \
   --oauth-service-account-email "$SCHEDULER_SA"
 ```
 
-03:17 UTC leaves the sweep and its one retry time to finish before the
-database's backup window opens at 05:00 (section 2.2). Keep it that way if you
-move either.
+03:17 UTC leaves the sweep and its one retry, up to 15 minutes each, time to
+finish before 05:00 UTC, when the database's backup window opens and a
+verification credential's day ends (section 2.2). The day the sweep runs in has
+to end half an hour or more after the latest the sweep and its retry can still
+be running, and two hours at most after the scheduled time, so with this retry
+and timeout the schedule can move only between 03:00 and 04:00 UTC.
+`TestCredentialDaysEndAfterTheSweep` reads `--schedule`, `--max-retries` and
+`--task-timeout` from this guide and from `first-deploy.sh`, and fails outside
+that. Beyond it, move `credentialDayStart` in `internal/app/verify.go` and the
+backup window with the schedule, and ship the three together by re-running
+`first-deploy.sh` with its `--schedule` and its `BACKUP_START` edited to match,
+which moves the image, the Scheduler job and the backup window in one run;
+`make cloud-deploy` moves only the images. Afterwards `gcloud sql instances
+describe educhan-db --format='value(settings.backupConfiguration.startTime)'`
+should print the new start; a re-run leaves alone an instance whose backups were
+turned off (section 2.2). A new `credentialDayStart` splits the credential day
+it is deployed in (the root README's [Transaction ids, and the nightly
+rewrite](../README.md#transaction-ids-and-the-nightly-rewrite) says what that
+dates), so deploy it soon after the later of the old start and the new, once the
+`verification issued` lines in the server's log (the command above prints the
+latest) show that nobody has verified since the old start. The credentials
+issued from the deploy until the next new start share their expiry with no
+others, so a later deploy dates them to the fewer hours left in between, for as
+long as they are kept. A credential issued on the old revision while the new one
+rolls out still gets the old expiry, and is dated with those issued before the
+deploy. A start moved earlier can instead go out at any time between that day's
+new start and its old one, whether or not anyone has verified, once that night's
+sweep on the old schedule, and its retry if it fails, has finished, and with the
+deploy over before the old start: the credentials issued before the deploy and
+those after it then each span at least a day less the move. A deploy before that
+sweep has finished would have it split the new day, or move the Scheduler job
+past it and leave that night without one.
 
 A sweep that could not remove a file exits non-zero, so the execution shows as
 failed in the console (`gcloud run jobs executions list --job educhan-sweep
 --region "$REGION"`). The file's key stays in `media_deletions` and the next run,
 or the Job's own retry, tries it again, so a retry is always safe. In the log,
 `blobs_missing` above zero means the media settings are wrong; `blob_failures`
-means the store refused or was unreachable. `spent_captchas` counts the spent captcha
-answers past their expiry that the run deleted, the ones no later post pruned;
-the Job needs no captcha secret to do it.
+means the store refused or was unreachable.
+
+### 2.10 A domain of your own
+
+The `run.app` address works, but the site belongs on its own domain, behind a
+global external Application Load Balancer with Cloud Armor in front. Cloud
+Run's own domain mapping is not the way: it is Preview, Google calls it not
+production-ready, and it is not offered in `asia-south1` at all. The script
+builds the load balancer when it is given the domain:
+
+```bash
+DOMAIN=educhan.org bash deploy/first-deploy.sh YOUR_PROJECT_ID
+```
+
+`DOMAIN` is the bare name, in lower case, with no `https://`. Early on, the
+script reserves an address and prints two DNS records: an `A` record for the
+domain and one for `www.` the domain (only the first when the domain is itself
+a `www.` name). Add them while the rest of the run goes on, and delete any
+other `A`, `AAAA` or `CNAME` record on those two names. In Cloudflare that is
+**DNS > Records**, with **Proxy status** set to **DNS only**, the grey cloud,
+on both. Proxied, the orange cloud, would break three things:
+
+- **Privacy.** A proxied record sends every visitor to Cloudflare, which ends
+  TLS and so sees each visitor's address and every request they make, the one
+  thing the site says no one keeps. With **DNS only**, Cloudflare answers DNS
+  lookups and no visit passes through it. Those lookups come from resolvers,
+  an internet provider's or a public one, and Cloudflare keeps about a month
+  of statistics on them, the resolver's address included. That address points
+  at a reader only where the resolver does: a campus's own, or one a reader
+  runs for themselves.
+- **The certificate.** Google issues a managed certificate, and later renews
+  it, only while the name resolves to the load balancer; proxied, it resolves
+  to Cloudflare.
+- **The hop count.** Cloudflare would be one more proxy in front, so the
+  visitor's address would no longer be where the app looks for it, and Cloud
+  Armor would count Cloudflare's machines rather than visitors.
+
+The script checks this itself. On every run with a domain it looks both names
+up, as Cloud Shell sees them, and warns about one that does not lead to the
+load balancer's address and to no other, which is how a proxied record looks
+from outside. It moves visitors to the domain only once the bare name does. On
+a machine with no `getent`, which Cloud Shell has, the script cannot look: it
+says so, and does not move a site that is still on `run.app`. It warns as well
+about an `AAAA` record on either name: at the end of every run and, while the
+site is still on `run.app`, before it starts to wait for the domain. Google
+issues and renews no certificate for a name that resolves anywhere but the
+load balancer, which has no IPv6 address, and a visitor whose network has
+IPv6, as many mobile networks do, goes to an `AAAA` record first. A proxied
+record shows up in that warning too: Cloudflare answers for it with IPv6
+addresses of its own (`2606:4700:…`), which are no record of yours and go when
+the record is **DNS only**. On a machine with no `dig`, which Cloud Shell also
+has, the script says that it did not look for `AAAA` records.
+
+Two settings in Cloudflare are worth changing once the site answers on the
+domain. Raise the TTL of both records from **Auto**, which is five minutes, to
+a day: the address does not change, and resolvers then ask Cloudflare less
+often. And disable Universal SSL for the zone (**SSL/TLS > Edge
+Certificates**): Cloudflare issues a certificate of its own for the name even
+while every record is **DNS only**, so a record switched to proxied by mistake
+would go on working, through Cloudflare, with nothing to show that it had.
+Without that certificate it fails at once. The warning Cloudflare shows there
+is about sites it proxies, and it serves nothing of this one.
+
+The load balancer answers on IPv4 only for now, so there is no `AAAA` record
+to add. The app counts an IPv6 client by its `/64`, the block of addresses a
+subscriber usually holds and can move between
+([Flood control](../README.md#flood-control)). Cloud Armor's limit does not:
+it counts every address apart, so over IPv6 it would hold only a client that
+stays on one address. IPv6 follows as a change of its own, which has to answer
+that and check the count of `X-Forwarded-For` entries over IPv6 as well.
+Nobody is shut out meanwhile: a network that gives its subscribers IPv6 only,
+as many mobile networks do, carries them to IPv4 sites itself. What IPv4 alone
+does cost is sharing. Such a network puts many subscribers behind a few IPv4
+addresses, so strangers on one network can meet each other's cooldown, as
+readers behind one campus address do.
+
+If the zone has any `CAA` record, the domain's set must allow both of the
+authorities Google issues these certificates from: add `0 issue "pki.goog"`
+and `0 issue "letsencrypt.org"` on the bare name, which covers `www.` too.
+With no `CAA` records at all, any authority may issue, and there is nothing to
+add. Cloudflare publishes some `CAA` records of its own once a zone has any,
+and does not list them, so check what is really published with
+`dig +short CAA educhan.org` rather than in the dashboard. Those records of
+Cloudflare's can name the same two authorities, and they go when Universal SSL
+is disabled (above). So add the two yourself even where `dig` already shows
+them, and look again once Universal SSL is off.
+
+What the run builds, all named so a later run finds it again:
+
+| Resource | Name | What it does |
+| --- | --- | --- |
+| Global address | `educhan-ip` | The IPv4 address the DNS records point at |
+| Serverless network endpoint group | `educhan-neg` (in `REGION`) | How the load balancer reaches the Cloud Run service |
+| Backend service | `educhan-backend` | `EXTERNAL_MANAGED`, request logging off, the Armor policy attached, and `Strict-Transport-Security: max-age=31536000` on every answer from the service |
+| Cloud Armor policy | `educhan-edge` | One rule at priority 1000: more than 1200 requests a minute from one address get `429`. The script makes the rule where the policy has none and leaves one that is there as it stands, so a rule changed by hand stays changed; a run with `EDGE_RATE=n`, from 1 to 1000000, sets every part of the script's rule again, with `n` requests a minute, and takes it out of preview |
+| Certificates | `educhan-cert`, `educhan-cert-www` | Google-managed, one per name, so each goes live with its own DNS record |
+| SSL policy | `educhan-tls` | `MODERN`, TLS 1.2 and up |
+| URL maps | `educhan`, `educhan-http` | Everything goes to the service, except that `www.` is redirected to the bare name and `http://` to `https://`, both with `301` |
+| Target proxies | `educhan-https`, `educhan-http` | Hold the certificates and the URL maps |
+| Forwarding rules | `educhan-https`, `educhan-http` | Ports 443 and 80 on the address |
+
+All of these belong to Compute Engine, so with a domain the script enables one
+API more, `compute.googleapis.com`, which a site on `run.app` alone does not
+need.
+
+**Nothing here keeps a visitor's address.** A load balancer's request log has an
+entry for every request with the visitor's address and the time (section 2.8),
+so on every run, not only the first, the script switches the backend's request
+logging off again, puts its policy and its `Strict-Transport-Security` header
+back, and puts the exclusion of section 2.8 back, enabled and with its filter,
+in case any of them was changed by hand. The request logging and the exclusion
+are put right before the deploy, so a run that stops further down has still done
+both. Any other response header that someone added to the backend is kept. The
+Armor rule is the one thing here that a run does not put back: where the rule is
+no longer the limit the script made (every request counted by its address, `429`
+past the limit, and enforced rather than in preview), the run says so in a note
+at the end, and `EDGE_RATE` sets the script's own again. An update may not write
+over everything a hand has put on a rule: where something survives it, or Cloud
+Armor refuses the update, the run says so, and how to replace the rule. Cloud
+Armor, as this policy is built, writes no log entry of its own: what it decides
+goes into that same request log, so with the log off it uses the visitor's
+address for the count and the address goes into no log. (Adaptive Protection is
+a separate switch on the policy, which the script never turns on, and it logs
+separately.) The two redirects, from `http://` and from `www.`, are answered by
+the URL maps and never reach the backend service, so its logging switch, the
+Armor rule and the `Strict-Transport-Security` header do not apply to them;
+whatever Google logs of them is the load balancer's
+(`resource.type="http_load_balancer"`), which the exclusion keeps out of the
+`_Default` bucket. The exclusion also covers Cloud Run's own request log, which
+is still written for requests that come through the load balancer.
+
+**Moving visitors from `run.app` to the domain is two updates, in a fixed
+order.** The app finds the visitor's address in `X-Forwarded-For` by counting
+entries from the right (`EDUCHAN_TRUST_PROXY`, section 4). On `run.app` the
+count is one: Cloud Run's front end adds the caller's address. The load
+balancer adds two entries, the visitor's address and then its own, so behind
+it the count is two. Two is only safe with `run.app` closed: open, a client
+could send an `X-Forwarded-For` of its own straight to `run.app` and pick its
+own flood-control bucket. One with `run.app` closed is the lesser fault: every
+visitor shares the load balancer's bucket, so one person's post holds up
+everyone else's for the cooldown. So the script closes `run.app` first, with
+`--ingress internal-and-cloud-load-balancing`, which answers outside requests
+to `run.app` with `404` and lets the load balancer's through. It waits, about
+five minutes at most, until Cloud Run reports the setting in force and a
+request from Cloud Shell to `run.app` is refused, and only then raises the
+count to two. For the few minutes in between, visitors share one bucket; at no
+point can a client choose its own. A run that stops between the two leaves
+`run.app` closed with the count at one, and the next run finishes the move.
+
+A run that stops part of the way, on an error or on Ctrl-C, ends with a few
+lines about it wherever it may have left something that should not wait: every
+visitor in one bucket, traffic still pinned to an older revision ("Later runs",
+below), or a count that went up and that nobody has checked. They say "may",
+because `gcloud` asks Cloud Run for a change first and then waits for it, so a
+command that failed can still have done its work. Put right whatever stopped the
+run, and run the script again. Where the count may have gone up, make the check
+below once that next run has gone through: it can find the count at two already,
+and then does not ask for it.
+
+Every later run makes the same two checks before it deploys, and the count is
+two only where both pass: Cloud Run reports `run.app` closed, and a request
+from Cloud Shell to it is refused. A run that cannot confirm that deploys with
+the count at one and says why. It then checks the site through the load
+balancer and, where the site answers, finishes the move as the first run made
+it, raising the count once the closing is confirmed. If it still cannot
+confirm it, the run ends with a warning that says what it saw, and this shows
+what Cloud Run reports, the setting (`run.googleapis.com/ingress`) and the one
+in force (`run.googleapis.com/ingress-status`):
+
+```bash
+gcloud run services describe educhan --region asia-south1 --format='yaml(metadata.annotations)'
+```
+
+A last request to `run.app` follows each deploy or update that sets the count
+to two. If the site answers that one, the run puts the count back to one and
+stops there. And a run that finds `run.app` open while the latest revision
+counts two, a state the script never leaves but a hand can make, puts the
+count back to one before it builds anything.
+
+The script makes the move only once the bare name resolves to the load
+balancer and to nowhere else (above), and a request through the load balancer
+has been answered over HTTPS, which shows that Google has issued the
+certificate and the load balancer is serving it. Until then the site stays on
+`run.app`, unchanged. The script waits about 20 minutes at most, printing
+where things stand about once a minute; Ctrl-C ends the wait and nothing else,
+and the script finishes its closing lines. Google usually issues a certificate
+within an hour of its DNS record resolving, and the load balancer can take
+half an hour more to start serving it, so on a first run the wait often ends
+first. The script then says what it is waiting for. Run it again as soon as
+that has happened: from the moment the domain answers until the move, anyone
+who reaches the site through it shares one flood-control bucket with everyone
+else who does.
+
+The move is also where a browser starts again. What it kept under the
+`run.app` address stays there: the poster key, so the same person's later
+posts carry a new poster ID; the remembered name, with its tripcode secret;
+the answer to the age screen; and a verification badge, where verification is
+on. None of it follows a reader to the domain, so move before the site has
+readers to lose it.
+
+**Certificates.** Google renews each certificate by itself for as long as its
+name's record leads to the load balancer. This lists them, with the state of
+each and of its name:
+
+```bash
+gcloud compute ssl-certificates list --global \
+  --format='table(name,managed.status,managed.domainStatus.list())'
+```
+
+`ACTIVE` is issued, and the load balancer can take half an hour more to start
+serving a certificate that has only just become `ACTIVE`. `PROVISIONING` is
+Google still at work, and `PROVISIONING_FAILED` a try that failed and will be
+made again; for both, the name's own state says what is in the way.
+`FAILED_NOT_VISIBLE` means Google does not see the name resolving to the load
+balancer and nowhere else: check its record, that it is **DNS only**, and that
+the name has no `AAAA` record. `FAILED_CAA_FORBIDDEN` means a `CAA` record
+leaves Google out (above), and `FAILED_CAA_CHECKING` that Google could not
+read the zone's `CAA` records at all, which is a fault in the zone's DNS and
+not in a record. `FAILED_RATE_LIMITED` means too many certificates were issued
+for the domain lately, and passes with time. Two states do not mend by
+themselves: `PROVISIONING_FAILED_PERMANENTLY`, which Google does not try
+again, and `RENEWAL_FAILED`, where the old certificate goes on serving until
+it expires and no new one follows it.
+
+Once the site is on the domain, the script lists any Google-managed
+certificate on the load balancer that is not `ACTIVE` at the end of every run,
+so a renewal that failed shows there, but only when the script runs. A
+certificate lasts 90 days, and Google starts renewing it about a month before
+it expires. So where weeks pass between deploys, run the list above about once
+a month.
+
+**Replacing a certificate** in either of those two states starts with putting
+its name's record right, since nothing is issued until it is. Then a spare
+for that name serves beside the failed certificate while a new one is made,
+so that the name is never without one. That matters for `RENEWAL_FAILED`,
+where the old certificate is still what visitors get. `ACTIVE` is not yet
+served (above), so each wait below ends half an hour after the state turns
+`ACTIVE`, and a certificate comes off the proxy only then. The lines below
+are for a failed `educhan-cert`:
+
+```bash
+# 1. A spare for the failed certificate's name, on the proxy beside the two it
+#    already holds.
+gcloud compute ssl-certificates create educhan-cert-spare --global \
+  --domains educhan.org
+gcloud compute target-https-proxies update educhan-https --global \
+  --ssl-certificates educhan-cert,educhan-cert-www,educhan-cert-spare
+
+# 2. Wait until this says ACTIVE, and then half an hour more.
+gcloud compute ssl-certificates describe educhan-cert-spare --global \
+  --format='value(managed.status,managed.domainStatus.list())'
+
+# 3. Take the failed certificate off the proxy, delete it, and run the script,
+#    which makes it again and leaves the spare where it is.
+gcloud compute target-https-proxies update educhan-https --global \
+  --ssl-certificates educhan-cert-www,educhan-cert-spare
+gcloud compute ssl-certificates delete educhan-cert --global --quiet
+bash deploy/first-deploy.sh YOUR_PROJECT_ID
+
+# 4. Once the list above shows them all ACTIVE, and half an hour more has
+#    passed, take the spare off the proxy and delete it.
+gcloud compute target-https-proxies update educhan-https --global \
+  --ssl-certificates educhan-cert,educhan-cert-www
+gcloud compute ssl-certificates delete educhan-cert-spare --global --quiet
+```
+
+For a failed `educhan-cert-www`, give the spare `--domains www.educhan.org` in
+step 1 and exchange the names `educhan-cert` and `educhan-cert-www` in step 3.
+If both have failed, give the spare both names (`--domains
+educhan.org,www.educhan.org`), which Google issues only once both records are
+right, and do step 3 once for each. A `www.` `DOMAIN` has one name and only
+`educhan-cert`: give the spare that name alone, leave `educhan-cert-www` out
+of every line, and put `DOMAIN=` and the name in front of the script in step
+3, as on the first run, because the script finds its load balancer by its own
+certificates and that step leaves it none. It goes by what is left instead,
+and stops if that serves another name than `DOMAIN`: the URL map, which
+redirects `www.` to the bare name only where `DOMAIN` was a bare name, and
+otherwise the `www.` names on the certificates the proxy still holds. It stops
+as well where neither gives a name, as with a spare made for the wrong one, and
+says how to go on. Until step 4 the script notes, at the end of every run, that
+the proxy holds a certificate it did not make.
+
+**Later runs** find the load balancer from `educhan-cert`, or from
+`educhan-cert-www` while the bare name's certificate is being replaced, and
+keep the service behind it, so `DOMAIN` can be left off. A run with a
+different `DOMAIN` stops instead (below). The `run.app` address stays enabled:
+with this ingress setting it already refuses the internet, which the script
+checks on every run, and disabling it as well (`--no-default-url`) would close
+nothing more. Where it has been disabled after the move, the script has no
+address to check and says so. Disabled before the move, it stops the script,
+which moves a site only from a `run.app` address that answers. The other ways
+of deploying each treat the two settings differently:
+
+- `make cloud-deploy` only changes the image, so it keeps both, and so does
+  going back to an older image with it.
+- The long form in section 2.6 sets the count back to `1` and leaves `run.app`
+  closed, the lesser fault above. Behind the load balancer, give it
+  `EDUCHAN_TRUST_PROXY=2` and add `--ingress internal-and-cloud-load-balancing`.
+- `services replace` with `service.yaml` puts ingress back to `all` and the
+  count back to `1`. Set both in the file first (it says where), or run the
+  script afterwards, which waits for the domain and makes the move again.
+- A rollback made in the console, by sending traffic to an older revision,
+  brings back that revision's count while the ingress stays as it is now. So
+  never send traffic to a revision from the other side of the move: one that
+  counts two lets a client choose its own bucket while `run.app` is open, and
+  one that counts one puts everyone in the same bucket while it is closed. The
+  script does not read a pinned revision's count. It ends any pin it finds,
+  after saying so before the build starts, since a run of the script ships its
+  checkout. Where the revision that then serves counts two, the run ends by
+  asking for the check below once more.
+- `first-deploy.sh` from a checkout older than this section knows nothing of
+  the load balancer: it sets the count back to `1` and leaves `run.app`
+  closed. The current script puts that right on its next run.
+- An ingress of `internal`, which only someone's own command sets, takes the
+  site offline for everyone. The script stops before it builds or deploys
+  anything, and says how to open it again.
+
+**Check the count once it is live**, before the address is given to anyone.
+The run that raises the count to two ends by asking for this check, and so does
+one that cannot tell whether it raised it, because it ended a pin or could not
+read the count that was there. The app writes no address anywhere, so the check
+is what flood control does: a second new thread on one board from one address
+within 30 seconds is refused with `429`. It needs a second device, a phone or a
+laptop on whatever network it has, and a quiet site, since each instance keeps
+its own count (section 5) and a quiet site runs one. On that device, open
+`https://educhan.org/meta/`, write a new thread and do not post it yet. Then, in
+Cloud Shell:
+
+```bash
+SITE=https://educhan.org
+post() { curl -sS -w '  HTTP %{http_code}\n' -X POST "${SITE}/api/boards/meta/threads" \
+  -H 'Content-Type: application/json' -d '{"subject":"launch check","body":"testing flood control"}' "$@"; }
+post                                          # 201, and the new thread's number
+post -H 'X-Forwarded-For: 198.51.100.7'       # 429: a header of the client's own changes nothing
+```
+
+and, within 30 seconds of the first of those (sooner is surer), post the
+thread on the other device.
+
+| First `post` | Second `post` | Other device | What it means |
+| --- | --- | --- | --- |
+| `201` | `429` | goes through | The count is right |
+| `201` | `201` | either | The count is too high: the app read the entry the client wrote, so a client can pick its own bucket |
+| `201` | `429` | refused as too quick | The app is not finding the visitor's address, and every visitor shares one bucket |
+
+Whatever the result, delete the test threads before anything else, with each
+one's number:
+
+```bash
+MOD_KEY="$(gcloud secrets versions access latest --secret=educhan-mod-key)"
+curl -sS -X DELETE "${SITE}/api/boards/meta/threads/NUMBER" -H "X-Mod-Key: ${MOD_KEY}"
+```
+
+A first `post` that is not `201` is another matter, and its answer says what.
+The second or third row means the count the script sets behind the load
+balancer is wrong for this service. That is a fault in
+`deploy/first-deploy.sh` to report, not a setting to change, and the site
+should not be opened to the public as it stands. Go back to `run.app`
+meanwhile, with the first block of commands under "Going back to `run.app`"
+below, and then either take the load balancer down with the second block or
+leave the script alone until it is mended: a run of it moves visitors behind
+the load balancer again.
+
+**Cost.** About $25 a month before any traffic, at the list prices of November
+2026, and billed around the clock whether or not anyone visits. The forwarding
+rules are $0.025 an hour for the first five together (this uses two), about
+$18.25 a month. Cloud Armor is $5 a month for the policy and $1 for its rule,
+then $0.75 per million requests. The load balancer also charges for the data
+it carries, about a cent per GiB in each direction. The certificates, the SSL
+policy and the address, while a forwarding rule uses it, cost nothing extra.
+Prices move: Google's pricing pages for [Cloud Load
+Balancing](https://cloud.google.com/load-balancing/pricing) and [Cloud
+Armor](https://cloud.google.com/armor/pricing) have the current ones. A
+billing account still in its free trial can have no Cloud Armor allowance at
+all. The policy then fails with a quota error that names a limit of 0, and the
+script stops there, with the site still at the address it had; activating the
+full account is the thing to try. The address that run reserved stays
+reserved, and one that no forwarding rule uses is billed by the hour. A later
+run without `DOMAIN` notes it and says how to give it up safely.
+
+**Moving to another domain** is not a re-run, because the badge, the poster key
+and anything else a browser keeps belong to the address it was kept under, and
+none of it follows readers to a new one. If that is still what you want, run
+both blocks under "Going back to `run.app`" below, the three updates and then
+the deletions, and only then run the script with the new `DOMAIN` and add the
+DNS records it prints. The address can stay reserved meanwhile, and the new
+records then point at the same one; the old domain's records are yours to
+delete.
+
+**Going back to `run.app`** is the move in reverse: the count is lowered
+first, and only then is `run.app` opened. Run these one at a time, and go on
+only once each has gone through:
+
+```bash
+REGION=asia-south1
+gcloud run services update educhan --region "$REGION" --update-env-vars EDUCHAN_TRUST_PROXY=1
+gcloud run services update-traffic educhan --region "$REGION" --to-latest
+gcloud run services update educhan --region "$REGION" --ingress all
+```
+
+The second is for a service whose traffic is pinned to an older revision, as a
+rollback made in the console leaves it. The first does not reach that revision,
+which keeps the count it was made with: two, say, which is not safe once
+`run.app` is open. So the second ends the rollback, and where there is none it
+changes nothing.
+
+That alone brings the site back on `run.app`, but only until the next run of
+the script: while either of its certificates exists, the script takes the load
+balancer for wanted, rebuilds whatever is missing, and moves visitors behind
+it again as soon as the domain answers. Taking the load balancer down for good
+means deleting what the script built as well, in this order, and from then on
+no `DOMAIN` in front of the script:
+
+```bash
+REGION=asia-south1
+gcloud compute forwarding-rules delete educhan-https educhan-http --global --quiet
+gcloud compute target-https-proxies delete educhan-https --global --quiet
+gcloud compute target-http-proxies delete educhan-http --global --quiet
+gcloud compute url-maps delete educhan educhan-http --global --quiet
+gcloud compute ssl-certificates delete educhan-cert --global --quiet
+gcloud compute ssl-certificates delete educhan-cert-www --global --quiet   # not there for a www. DOMAIN
+gcloud compute ssl-policies delete educhan-tls --global --quiet
+gcloud compute backend-services delete educhan-backend --global --quiet
+gcloud compute security-policies delete educhan-edge --global --quiet
+gcloud compute network-endpoint-groups delete educhan-neg --region "$REGION" --quiet
+```
+
+Last, delete the two DNS records, wait out their TTL, and only then release
+the address:
+
+```bash
+gcloud compute addresses delete educhan-ip --global --quiet
+```
+
+Released while a record still points at it, the address can go to someone
+else's project, and the domain's visitors with it. Left reserved with no
+forwarding rule using it, it is billed by the hour, and a run of the script
+in between notes it and gives the same order.
+
+**Not built here yet:** IPv6 (above), Cloud CDN for `/media/` (it waits for
+image uploads), the moderators' `mod.` hostname behind Identity-Aware Proxy
+(moderation still uses `EDUCHAN_MOD_KEY` on the main host), and WAF rules,
+which would refuse honest posts about SQL or `<script>` until tuned.
 
 ---
 
@@ -668,7 +1206,7 @@ reserved for Cloud SQL's own superuser:
 | --- | --- |
 | Service: `maxScale` 4 × `EDUCHAN_DB_MAX_CONNS` 3 | 12 |
 | A rollout's new revision starting while the old one drains | up to 12 more briefly, usually far fewer |
-| One-off Cloud Run Jobs (admin bootstrap, a sweeper), at the same cap | 3 |
+| The archive sweeper Job (section 2.9), or any one-off Cloud Run Job, at the same cap | 3 |
 | You in Cloud SQL Studio or `psql` | 1–2 |
 
 Raising either `maxScale` or the pool size means doing this sum again, or
@@ -692,10 +1230,8 @@ ones whose value differs between a development machine and Cloud Run:
 | `EDUCHAN_GCS_PREFIX` | unused | `media` | Optional key prefix, so the bucket can hold other things too |
 | `EDUCHAN_POSTER_ID_SALT` | random per process | from Secret Manager | Set it locally too, or poster IDs change on every restart. Must be stable across instances and revisions |
 | `EDUCHAN_MOD_KEY` | unset; export a throwaway | from Secret Manager | Unset means every moderation endpoint answers `403` |
-| `EDUCHAN_CAPTCHA_SECRET` | unset unless testing the captcha | from Secret Manager | Keys the posting captcha's challenges. Unset switches the captcha off; under 32 bytes refuses to start. Same value on every instance; rotate it with a new revision (section 2.4), which fails only challenges from the last half hour |
-| `EDUCHAN_CAPTCHA_WORK` | `1500` (default) | `1500` (default) | Work a challenge asks for: the average counter its answer is at, so about this many PBKDF2 attempts (one more on average), raised for an address asking for challenges quickly. Between `1` and `7500` |
 | `EDUCHAN_VERIFY_SECRET` | unset unless testing verification | **unset** | Institutional verification. Unset switches it off; rotating it revokes every badge. Left off on Cloud Run until a mail `Sender` exists — see below |
-| `EDUCHAN_TRUST_PROXY` | `0` | `1` | Cloud Run's front end appends exactly one hop to `X-Forwarded-For` |
+| `EDUCHAN_TRUST_PROXY` | `0` | `1`, or `2` behind the load balancer | How many entries at the end of `X-Forwarded-For` Google wrote. On `run.app`, Cloud Run's front end appends one, the caller's address. The load balancer of section 2.10 appends two, the visitor's address and then its own. Raised only after `run.app` is closed, and lowered before it opens again (section 2.10) |
 | `EDUCHAN_LOG_FORMAT` | `text` (default) | `json` | JSON is what Cloud Logging parses into structured fields |
 | `EDUCHAN_THREAD_COOLDOWN` / `_POST_` / `_UPLOAD_` | `30` / `5` / `15` | same | Seconds; `0` disables one |
 | `EDUCHAN_MAX_UPLOAD_BYTES` | `8388608` | `8388608` | Cloud Run's own request limit is 32 MiB |
@@ -703,12 +1239,15 @@ ones whose value differs between a development machine and Cloud Run:
 | `EDUCHAN_UPLOADS_ENABLED` | `1` when testing images | **`false`** | Off refuses image posts with `403`. Keep it off until images are stripped of metadata and scanned |
 | `EDUCHAN_MAIL_DEV` | `1` when testing verification | **unset** | Allows the development sender. Never on Cloud Run, where stdout is Cloud Logging |
 
-`EDUCHAN_TRUST_PROXY` is the one worth getting right. It is a hop count, and a
-value higher than the real chain lets a client pick its own rate-limit bucket by
-sending an `X-Forwarded-For` of its own. Poster IDs mostly no longer depend on
-it: they come from the browser's poster key, and only a post sent without one
-(a script, say) falls back to the client address. Cloud Run is one hop; put a
-load balancer or CDN in front and it becomes two.
+`EDUCHAN_TRUST_PROXY` is the one worth getting right. It counts entries from
+the right-hand end of `X-Forwarded-For`, and a value higher than the real chain
+lets a client pick its own rate-limit bucket by sending an `X-Forwarded-For` of
+its own. Poster IDs mostly no longer depend on it: they come from the browser's
+poster key, and only a post sent without one (a script, say) falls back to the
+client address. On `run.app` it is one. Behind the load balancer of section
+2.10 it is two, since that one proxy writes two entries, and `first-deploy.sh`
+raises it only once `run.app` is closed. A CDN or another proxy in front would
+add more.
 
 ---
 
@@ -742,14 +1281,10 @@ storage — Memorystore, or a table — means replacing that one type, which not
 else depends on. The verification code cooldown rides on the same limiter, so it
 is per instance too.
 
-**So is the captcha's challenge count.** `captchaMeter` in
-`internal/app/captcha.go` counts each address's challenges in process memory, so
-behind N instances an address gets N times the challenges before they grow harder
-or are refused. Spent answers are not per instance: they are in `captcha_spent`.
-
 **Institutional verification has no mail sender yet.** `EDUCHAN_VERIFY_SECRET` is
 left unset in `service.yaml`, which switches the feature off, and it should stay
-that way here until `internal/mailer` grows an SMTP or Google Workspace `Sender`.
+that way here until `internal/mailer` grows a real `Sender` for a dedicated
+transactional mail provider.
 Setting it anyway makes the server refuse to start unless `EDUCHAN_MAIL_DEV=1`
 is also set, which it must not be here.
 The development sender prints the code *and the address it was sent to* to
@@ -776,9 +1311,9 @@ runs the tests on every push and does not build the image. Adding a trigger is a
 console or `gcloud builds triggers create` change and needs no edit to this
 config, beyond letting `$SHORT_SHA` supply `_TAG` — see section 2.5.
 
-**Not covered here:** Cloud Build triggers and CD, custom domains and
-certificates, Cloud CDN, Cloud Armor, and backups beyond Cloud SQL's automatic
-ones.
+**Not covered here:** Cloud Build triggers and CD, Cloud CDN, Cloud Armor
+rules beyond section 2.10's flood limit, and backups beyond Cloud SQL's
+automatic ones.
 
 ---
 

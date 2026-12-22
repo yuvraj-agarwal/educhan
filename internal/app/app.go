@@ -48,7 +48,17 @@ type App struct {
 }
 
 // New connects to Postgres, verifies connectivity, applies pending migrations,
-// and prepares the media store.
+// and prepares the media store. ctx bounds all of it. A step that waits on
+// something ends when ctx does, but for the two answers migrate waits for
+// whatever the stop (a migration's COMMIT, and the migrations' lock given back,
+// both until migrateAnswerTimeout after ctx ends at most), the read of the
+// domain file, which ctx does not cut short though it can wait, on a slow mount
+// say, and a Cloud Storage client's credentials, found and asked for the bucket
+// check's token on the auth library's terms (media.NewGCSStore). So New looks
+// at ctx after migrate and after the domain file, and after the media store
+// too, for one that answers just as ctx ends. A stop, or a bound, that ends ctx
+// while New runs ends New, with what it opened closed and ctx's error as its
+// own.
 func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 	if err := checkMailer(cfg); err != nil {
 		return nil, err
@@ -72,11 +82,18 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 		return nil, fmt.Errorf("ping postgres: %w", err)
 	}
 	schemaAhead, err := migrate(ctx, pool, log)
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
 	blobs, err := newMediaStore(ctx, cfg)
+	if err == nil && ctx.Err() != nil {
+		closeMediaStore(blobs, log)
+		err = ctx.Err()
+	}
 	if err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("prepare media store: %w", err)
@@ -85,8 +102,12 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 	// does not load is a configuration mistake worth hearing about at startup
 	// rather than the first time somebody tries to verify.
 	domains, err := loadDomainAllowlist(cfg.VerifyDomainsFile)
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		pool.Close()
+		closeMediaStore(blobs, log)
 		return nil, fmt.Errorf("load verification domains: %w", err)
 	}
 
@@ -122,10 +143,10 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 
 // WarnServingSettings logs the settings a web server is missing or should not
 // have: the salt that keeps poster IDs stable across restarts, the moderation
-// key, verification, and the development mail sender. It is the serving path's
-// to call, not New's, because the sweeper builds an App too and runs without
-// any of them by design; warnings about a server it is not running would only
-// teach an operator to give it secrets it does not need.
+// key, verification, the development mail sender and the captcha secret. It is
+// the serving path's to call, not New's, because the sweeper builds an App too
+// and runs without any of them by design; warnings about a server it is not
+// running would only teach an operator to give it secrets it does not need.
 func (a *App) WarnServingSettings() {
 	if a.cfg.PosterIDSaltEphemeral {
 		a.log.Warn("EDUCHAN_POSTER_ID_SALT is unset; poster IDs and secure tripcodes will change on restart")
@@ -195,11 +216,14 @@ func checkMailer(cfg Config) error {
 func newMediaStore(ctx context.Context, cfg Config) (media.Store, error) {
 	switch cfg.MediaBackend {
 	case MediaBackendGCS:
-		// The client outlives startup, so it must not hold a context that is
-		// cancelled once startup is over: cmd/server bounds app.New with a
-		// timeout, and a client whose credentials could not refresh past it
-		// would fail its first upload half a minute in.
-		return media.NewGCSStore(context.WithoutCancel(ctx), cfg.GCSBucket, cfg.GCSPrefix)
+		// ctx bounds the check that the bucket answers, as it bounds the rest
+		// of startup (New), so a sweep's stop or cmd/server's startup bound
+		// ends New there too. The client, which outlives startup, is built on a
+		// context that is not cancelled with it (NewGCSStore): one whose
+		// credentials could get no new token once startup's context was done
+		// would fail every request to the bucket made after the token startup
+		// fetched ran out.
+		return media.NewGCSStore(ctx, cfg.GCSBucket, cfg.GCSPrefix)
 	case MediaBackendLocal, "":
 		// Empty means local as well, so a Config built in code — the tests do —
 		// needs no backend field to behave as it always has.
@@ -218,9 +242,14 @@ func (a *App) Close() {
 	if a.pool != nil {
 		a.pool.Close()
 	}
-	if closer, ok := a.media.(io.Closer); ok {
+	closeMediaStore(a.media, a.log)
+}
+
+// closeMediaStore closes a media store that holds a connection of its own.
+func closeMediaStore(blobs media.Store, log *slog.Logger) {
+	if closer, ok := blobs.(io.Closer); ok {
 		if err := closer.Close(); err != nil {
-			a.log.Warn("closing media store", "error", err)
+			log.Warn("closing media store", "error", err)
 		}
 	}
 }

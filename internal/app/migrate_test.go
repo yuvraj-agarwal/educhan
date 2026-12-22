@@ -1,14 +1,24 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -241,5 +251,262 @@ func TestSchemaFromANewerReleaseStopsTheSweeper(t *testing.T) {
 	var out map[string]any
 	if status := h.do(http.MethodGet, "/api/boards", nil, &out); status != http.StatusOK {
 		t.Errorf("GET /api/boards on a newer schema: status %d, want the server still serving", status)
+	}
+}
+
+// The migrations' lock is the session's, so a connection whose unlock failed
+// still holds it, and handed back to the pool it would keep every other
+// instance waiting in migrate until the pool retires it, up to an hour later
+// by pgxpool's default lifetime. migrate closes it instead, and the lock goes
+// with its session. Here the unlock is refused as an operator's
+// pg_cancel_backend would refuse it, by a proxy that answers it in the
+// database's place, which leaves the connection otherwise sound.
+func TestAnUnlockThatFailsClosesItsConnection(t *testing.T) {
+	ctx := context.Background()
+	databaseURL := testDatabaseURL(t)
+	admin, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(admin.Close)
+
+	proxy := startRefusingProxy(t, databaseURL, "pg_advisory_unlock")
+	appName := fmt.Sprintf("educhan_unlock_refused_%d", time.Now().UnixNano())
+	u, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatalf("parse the database URL: %v", err)
+	}
+	u.Host = proxy
+	query := u.Query()
+	query.Del("host")
+	query.Set("application_name", appName)
+	u.RawQuery = query.Encode()
+	pool, err := pgxpool.New(ctx, u.String())
+	if err != nil {
+		t.Fatalf("connect through the proxy: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	var logs syncBuffer
+	if _, err := migrate(ctx, pool, slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	// The unlock was refused, so the lock was still the session's.
+	if out := logs.String(); !strings.Contains(out, "could not release migration lock") || !strings.Contains(out, refusedUnlock) {
+		t.Fatalf("the unlock was not refused; the log:\n%s", out)
+	}
+
+	held := true
+	for deadline := time.Now().Add(5 * time.Second); held && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if err := admin.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+			WHERE l.locktype = 'advisory' AND a.application_name = $1)`, appName).Scan(&held); err != nil {
+			t.Fatalf("look for the migrations' lock: %v", err)
+		}
+	}
+	if held {
+		t.Errorf("the pool still held the migrations' lock five seconds after migrate returned, on the connection whose unlock was refused (%d open)",
+			pool.Stat().TotalConns())
+	}
+}
+
+// The docs say that migrate waits two seconds at most for the migrations'
+// lock to be given back, and for a migration's COMMIT after a stop.
+func TestMigrateWaitsTwoSecondsForWhatItOwes(t *testing.T) {
+	if migrateAnswerTimeout != 2*time.Second {
+		t.Errorf("migrate waits %v for a commit or the lock's release, want the two seconds the docs quote", migrateAnswerTimeout)
+	}
+}
+
+// refusedUnlock is what startRefusingProxy answers in the database's place.
+const refusedUnlock = "canceling statement due to user request"
+
+// startRefusingProxy forwards connections to the database at databaseURL,
+// but for the first message a client sends that holds statement: that one
+// goes no further, and the client is answered with refusedUnlock and then
+// ready for the next query, as a statement cancelled by the database would
+// be. It returns the proxy's address.
+func startRefusingProxy(t *testing.T, databaseURL, statement string) string {
+	t.Helper()
+	cfg, err := pgconn.ParseConfig(databaseURL)
+	if err != nil {
+		t.Fatalf("parse the database URL: %v", err)
+	}
+	network, upstream := "tcp", net.JoinHostPort(cfg.Host, fmt.Sprint(cfg.Port))
+	if strings.HasPrefix(cfg.Host, "/") {
+		network, upstream = "unix", filepath.Join(cfg.Host, fmt.Sprintf(".s.PGSQL.%d", cfg.Port))
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	// An ErrorResponse, then a ReadyForQuery outside any transaction.
+	fields := []byte("SERROR\x00VERROR\x00C57014\x00M" + refusedUnlock + "\x00\x00")
+	refusal := binary.BigEndian.AppendUint32([]byte{'E'}, uint32(4+len(fields)))
+	refusal = append(refusal, fields...)
+	refusal = append(refusal, 'Z', 0, 0, 0, 5, 'I')
+
+	var mu sync.Mutex
+	var refused bool
+	var conns []net.Conn
+	t.Cleanup(func() {
+		ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			c.Close()
+		}
+	})
+	go func() {
+		for {
+			client, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial(network, upstream)
+			if err != nil {
+				client.Close()
+				continue
+			}
+			mu.Lock()
+			conns = append(conns, client, server)
+			mu.Unlock()
+			go func() {
+				defer server.Close()
+				_, _ = io.Copy(client, server)
+			}()
+			go func() {
+				defer client.Close()
+				buf := make([]byte, 32<<10)
+				for {
+					n, err := client.Read(buf)
+					if n > 0 {
+						mu.Lock()
+						refuse := !refused && bytes.Contains(buf[:n], []byte(statement))
+						refused = refused || refuse
+						mu.Unlock()
+						if refuse {
+							_, _ = client.Write(refusal)
+						} else if _, err := server.Write(buf[:n]); err != nil {
+							return
+						}
+					}
+					if err != nil {
+						server.Close()
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// ANALYZE copies a sample of each column's values into pg_statistic, where
+// pg_stats shows them, and autovacuum runs it by itself after enough writes:
+// for the pending table, email hashes of codes in flight beside expiries to
+// the microsecond, kept after the rows are gone and through every rewrite and
+// vacuum of the verification tables. 0015 deletes what had been gathered
+// before it, stops anything being gathered again, and turns autovacuum off on
+// both tables, since the times it last ran follow the writes that set it off.
+// Its delete leaves the old versions in pg_statistic's files, where no query
+// sees them, so the sweep writes that catalog out anew.
+func TestVerificationTablesKeepNoStatistics(t *testing.T) {
+	pool, url := databaseAt(t, 14)
+	ctx := context.Background()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, query, args...); err != nil {
+			t.Fatalf("exec %q: %v", query, err)
+		}
+	}
+	// fill writes a few rows into both tables, as requests and
+	// confirmations would, and analyses them.
+	fill := func(from int) {
+		t.Helper()
+		for i := from; i < from+5; i++ {
+			exec(`INSERT INTO verification_pending (email_hash, token_hash, code_hash, label, expires_at)
+				VALUES (int4send($1::int), sha256(int4send($1::int)), '\x00', 'Somewhere',
+				        now() + $1 * interval '1 second')`, i)
+			exec(`INSERT INTO verification_credentials (email_hash, credential_id_hash, label, expires_at)
+				VALUES (int4send($1::int), sha256(int4send($1::int)), 'Somewhere',
+				        date_trunc('day', now()) + interval '181 days')`, i)
+		}
+		exec(`ANALYZE verification_pending, verification_credentials`)
+	}
+	sampled := func() []string {
+		t.Helper()
+		rows, err := pool.Query(ctx, `
+			SELECT tablename || '.' || attname FROM pg_stats
+			WHERE schemaname = current_schema()
+			  AND tablename IN ('verification_pending', 'verification_credentials')
+			ORDER BY 1`)
+		if err != nil {
+			t.Fatalf("read pg_stats: %v", err)
+		}
+		columns, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read pg_stats: %v", err)
+		}
+		return columns
+	}
+
+	// Positive control: before 0015, ANALYZE keeps a sample of every column,
+	// the email hashes of codes in flight among them.
+	fill(0)
+	if columns := sampled(); !slices.Contains(columns, "verification_pending.email_hash") {
+		t.Fatalf("before 0015, pg_stats holds %v and no email hashes; the check cannot be trusted", columns)
+	}
+
+	h := serverOn(t, url)
+	if columns := sampled(); len(columns) != 0 {
+		t.Errorf("after 0015, pg_stats still holds statistics for %v", columns)
+	}
+	fill(100)
+	if columns := sampled(); len(columns) != 0 {
+		t.Errorf("ANALYZE after 0015 gathered statistics for %v", columns)
+	}
+
+	var autovacuumed []string
+	rows, err := h.app.pool.Query(ctx, `
+		SELECT relname FROM pg_class
+		WHERE oid IN ('verification_pending'::regclass, 'verification_credentials'::regclass)
+		  AND NOT ('autovacuum_enabled=false' = ANY (coalesce(reloptions, '{}')))`)
+	if err != nil {
+		t.Fatalf("read reloptions: %v", err)
+	}
+	if autovacuumed, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		t.Fatalf("read reloptions: %v", err)
+	}
+	if len(autovacuumed) != 0 {
+		t.Errorf("autovacuum is still on for %v", autovacuumed)
+	}
+
+	// The samples are out of pg_stats, but 0015 only deleted them: the old
+	// versions, the email hashes' histogram in pg_statistic's TOAST table and
+	// the expiries' in the catalog itself, stay in those files until VACUUM
+	// FULL writes the catalog out anew, and a VACUUM FULL drops them only if
+	// its cutoff has passed the transaction that applied 0015.
+	statistics := func() (heap, toast int64, clean bool) {
+		t.Helper()
+		if err := h.app.pool.QueryRow(ctx, `
+			SELECT pg_relation_filenode(c.oid)::bigint, pg_relation_filenode(c.reltoastrelid)::bigint,
+			       age(c.relfrozenxid) < (SELECT age(m.xmin) FROM schema_migrations m WHERE m.version = 15)
+			FROM pg_class c WHERE c.oid = 'pg_catalog.pg_statistic'::regclass`).Scan(&heap, &toast, &clean); err != nil {
+			t.Fatalf("read pg_statistic's files: %v", err)
+		}
+		return heap, toast, clean
+	}
+	heap, toast, _ := statistics()
+	if _, err := h.app.Sweep(ctx); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	swept, sweptToast, clean := statistics()
+	if swept == heap || sweptToast == toast {
+		t.Errorf("pg_statistic is in files %d and %d after the sweep, as before it: the samples 0015 deleted "+
+			"are still in them", swept, sweptToast)
+	}
+	if !clean {
+		t.Error("the sweep wrote pg_statistic out with a cutoff no newer than 0015, keeping what 0015 deleted")
 	}
 }

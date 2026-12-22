@@ -489,24 +489,6 @@ func TestCaptchaMeterSweepsWhenFull(t *testing.T) {
 	}
 }
 
-// An IPv6 client is counted by its /64, so moving to another address in the
-// block it was given does not start a fresh count.
-func TestCaptchaMeterKey(t *testing.T) {
-	for ip, want := range map[string]string{
-		"203.0.113.7":                    "203.0.113.7",
-		"2001:db8:1:2:3:4:5:6":           "2001:db8:1:2::/64",
-		"2001:db8:1:2:ffff:ffff:ffff:ff": "2001:db8:1:2::/64",
-		"2001:db8:1:3::1":                "2001:db8:1:3::/64",
-		"fe80::1%eth0":                   "fe80::/64",
-		"::ffff:203.0.113.7":             "::ffff:203.0.113.7",
-		"not an address":                 "not an address",
-	} {
-		if got := captchaMeterKey(ip); got != want {
-			t.Errorf("captchaMeterKey(%q) = %q, want %q", ip, got, want)
-		}
-	}
-}
-
 func TestCaptchaConfig(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		t.Setenv("EDUCHAN_CAPTCHA_SECRET", "")
@@ -611,6 +593,27 @@ func TestTheCaptchaNumbersTheDocsQuote(t *testing.T) {
 	} {
 		if tc.got != tc.want {
 			t.Errorf("the docs say %s, which no longer holds: got %v, want %v", tc.quoted, tc.got, tc.want)
+		}
+	}
+}
+
+// A spent answer's row dates it only to the day: its expiry is the next UTC
+// midnight after the challenge's, in whatever zone the challenge's was read,
+// and a challenge running out at midnight is kept until the midnight after.
+func TestSpentCaptchaExpiry(t *testing.T) {
+	kolkata := time.FixedZone("IST", 5*3600+1800)
+	for _, tc := range []struct{ expires, want time.Time }{
+		{time.Date(2026, 10, 15, 14, 21, 33, 500, time.UTC), time.Date(2026, 10, 16, 0, 0, 0, 0, time.UTC)},
+		{time.Date(2026, 10, 15, 23, 59, 59, 0, time.UTC), time.Date(2026, 10, 16, 0, 0, 0, 0, time.UTC)},
+		{time.Date(2026, 10, 15, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 16, 0, 0, 0, 0, time.UTC)},
+		{time.Date(2026, 10, 16, 2, 0, 0, 0, kolkata), time.Date(2026, 10, 16, 0, 0, 0, 0, time.UTC)},
+	} {
+		got := spentCaptchaExpiry(tc.expires)
+		if !got.Equal(tc.want) || got.Location() != time.UTC {
+			t.Errorf("spentCaptchaExpiry(%s) = %s, want %s", tc.expires, got, tc.want)
+		}
+		if !got.After(tc.expires) {
+			t.Errorf("spentCaptchaExpiry(%s) = %s, which does not outlast the challenge", tc.expires, got)
 		}
 	}
 }
