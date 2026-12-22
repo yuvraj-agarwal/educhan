@@ -1313,10 +1313,12 @@ function revealImageSpoiler(button) {
 }
 
 // verifiedBadgeHTML renders the institution a post was signed with. It says
-// where the poster is, and deliberately nothing else: two posts carrying the
-// same badge are no more linked to each other than any two posts.
+// where the poster is, and deliberately nothing else: to a reader, two posts in
+// different threads carrying the same badge share that institution and nothing
+// more. What the server's records can tie together is set out in README.md,
+// under "The privacy property, exactly".
 function verifiedBadgeHTML(label) {
-  return `<span class="badge verified" title="Institutional email verified; not linked to this poster">Verified: ${esc(label)}</span>`;
+  return `<span class="badge verified" title="Institutional email verified; the address itself is never stored">Verified: ${esc(label)}</span>`;
 }
 
 // The image limit badge marks a thread that has filled up. On a board whose
@@ -1502,9 +1504,9 @@ function formHTML({ kind, slug, thread = null, open = false }) {
 function badgeOptionHTML(held) {
   if (!held) return "";
   return `<label class="sage"><input type="checkbox" name="badge" aria-describedby="f-badge-hint" /> post with ${verifiedBadgeHTML(held.label)}</label>
-       <span class="hint" id="f-badge-hint">A badged post gets its own ID in each thread. A name or
-         tripcode you also use without the badge would tie those posts to it, so the badge starts
-         with the name empty.</span>`;
+       <span class="hint" id="f-badge-hint">Your badged posts share an ID of their own in each
+         thread. A name or tripcode you also use without the badge would tie your other posts to
+         them, so ticking the box empties the Name field.</span>`;
 }
 
 // badgeOffered is the number (from readBadge) of the badge a posting form's
@@ -2706,7 +2708,12 @@ function forgetBrowserHTML() {
     </div>`;
 }
 
-const BROWSER_FORGOTTEN = "This browser no longer holds your post key, your name or a badge.";
+// BROWSER_FORGOTTEN says what was just done, not what the browser holds now. It
+// is said once the page has been drawn again, after the page has asked the
+// server whether verification is on, and a badge another tab verified while
+// that request was out is drawn above it: "no longer holds a badge" was then
+// said beside one.
+const BROWSER_FORGOTTEN = "This browser was forgotten, and whatever post key, name and badge it held then are gone.";
 
 // What /verify says in a tab that hears Forget this browser from another
 // (forgottenElsewhere). It is worded as what happened, like
@@ -2978,12 +2985,33 @@ const VERIFY_INTRO = `
   <p class="verify-note">
     Verifying proves you hold an address at a recognised institution and earns
     you an optional badge. The address itself is never stored: what is kept is
-    a keyed hash of it, in a table that has no link to any post or thread. The
-    badge you get carries only the institution, an expiry and a random number,
-    so no one — this server included — can work back from a post to your
-    address. The random number is what keeps your ID the same within a thread
-    on the posts you badge. It is not made from your address, and cannot be
-    traced back to it.
+    a keyed hash of it, with your institution's name, an expiry and a hash of
+    the badge's random number, in a table with no column that points to any post
+    or thread. The badge you get carries only the institution, an expiry and
+    that random number, so nothing kept with a post points to your address. The
+    random number is what keeps your ID the same within a thread on the posts
+    you badge. It is not made from your address.
+  </p>
+  <p class="verify-note">
+    There are limits. Whoever runs this server can take any address they think
+    of, or a whole list of them, and find out which have a badge or have asked
+    for a code. That works even after you forget the badge: its record is
+    deleted only after it expires, the next time anyone verifies an address, and
+    backups can hold a copy for a while after that.
+  </p>
+  <p class="verify-note">
+    If they check your address, they may also be able to tie your badged posts
+    to you. The fewer people from your institution had a badge when you posted,
+    the easier that is: if you were the only one, the post can only be yours. It
+    also gets easier later, as other people's badges run out or they verify
+    again. A post you badge soon after verifying can be picked out by its
+    timing. And your badged posts in a thread share an ID, so whatever gives one
+    of them away gives them all away.
+  </p>
+  <p class="verify-note">
+    All of this is about what the server keeps: someone who changes it, or
+    records what is sent to it, could tie your posts, badged or not, to the
+    address you give here.
   </p>
   <p class="verify-note muted">
     The badge is off by default on every post, and is sent to the server only
@@ -3009,8 +3037,8 @@ function verifyViewHTML() {
   if (!v.enabled) {
     return `
       <div class="board-head"><h1>Institutional verification</h1></div>
-      ${VERIFY_INTRO}
       <p class="empty">${v.answered ? "Verification is not configured on this server." : esc(UNREACHABLE)}</p>
+      ${VERIFY_INTRO}
       ${forgetBrowserHTML()}`;
   }
 
@@ -3024,7 +3052,9 @@ function verifyViewHTML() {
   const wait = busy ? " disabled" : "";
 
   // While a badge held here is being replaced, either step can go back to it:
-  // asking for a new badge retires nothing until the new one is confirmed.
+  // asking for a new badge changes nothing until the new one is confirmed,
+  // which replaces this one in this browser (and cancels it on the server only
+  // when it is for the same address).
   const keep = v.badge
     ? `<button class="btn subtle" type="button" data-action="verify-keep"${wait}>Keep my badge</button>`
     : "";
@@ -3073,8 +3103,10 @@ function verifyViewHTML() {
         <p class="muted">
           Tick &ldquo;post with&rdquo; on the posting form to use it. It is kept
           in this browser and stays until it expires or you forget it &mdash;
-          closing the tab no longer discards it. Verifying another address
-          replaces it and retires this one.
+          closing the tab does not discard it. Verifying the same address again
+          cancels this badge on the server. Verifying a different address only
+          replaces it in this browser, and the old badge stays valid until it
+          expires.
         </p>
         <div class="verify-forget">
           <p><strong>On a shared or borrowed computer, forget it before you walk away.</strong>
@@ -3414,8 +3446,8 @@ const FAQ_SECTIONS = [
           campus network. Once it no longer needs it for that, it clears it out the next time
           it tidies up.</li>
         <li>educhan never asks for your email address unless you want a badge, and even then
-          it keeps only a scrambled fingerprint of it, never the address itself
-          (<a href="#faq-badge">more about the badge</a>).</li>
+          it keeps a scrambled fingerprint of it and the name of your university or college,
+          never the address itself (<a href="#faq-badge">more about the badge</a>).</li>
         <li>Each post has an ID that's the same for all your posts in one thread and different
           in every other, so people can follow a conversation without following you around
           the site (<a href="#faq-ids">more about IDs</a>).</li>
@@ -3457,13 +3489,27 @@ const FAQ_SECTIONS = [
         <li>To use it, tick <strong>post with</strong> the badge on the posting form. It's off
           by default, and it's sent only with the posts you tick it on.</li>
       </ol>
-      <p>The address itself is never stored. The server keeps only a scrambled fingerprint of
-        it, so that one address holds one badge at a time, in a table with no link to any
-        post. The badge holds the institution's name, an expiry date and a random number, and
-        nothing about you. So nothing stored with a badged post points to your email address,
-        or to the posts you make without the badge &mdash; unless you give both the same name or tripcode,
-        which would show they're yours. That's why the Name field empties when you tick the
-        badge.</p>
+      <p>The address itself is never stored. The server keeps a scrambled fingerprint of it, so
+        that one address holds one badge at a time, with the institution's name, an expiry date
+        and a fingerprint of the badge's random number, in a table with no column that points
+        to any post or thread. The badge holds the institution's name, an expiry date and that
+        random number, and nothing else about you. So nothing stored with a badged post points
+        to your email address, or to the posts you make without the badge &mdash; unless you
+        give both the same name or tripcode, which would show they're yours. That's why the
+        Name field empties when you tick the badge.</p>
+      <p>This has limits. The people who run this site can take any address they think of, or
+        a whole list of them, and find out which have a badge or have asked for a code. That
+        works even after you forget the badge: its record is deleted only after it expires, the
+        next time anyone verifies an address, and backups can hold a copy for a while after
+        that.</p>
+      <p>If they check your address, they may also be able to tie your badged posts to you. The
+        fewer people from your university or college had a badge when you posted, the easier
+        that is: if you were the only one, the post can only be yours. It also gets easier
+        later, as other people's badges run out or they verify again. A post you badge soon
+        after verifying can be picked out by its timing. And your badged posts in a thread
+        share an ID, so whatever gives one of them away gives them all away.</p>
+      <p>All of this is about what the site keeps: someone who changes the server, or records
+        what is sent to it, could tie your posts, badged or not, to the address you gave.</p>
       <p>On a shared computer, use <strong>Forget this browser</strong> on the
         <a href="/verify#forget-browser">Verify</a> page before you leave. The badge stays in
         that browser for whoever uses it next, and so do the key your IDs are made from and
@@ -4933,7 +4979,9 @@ document.addEventListener("click", (event) => {
     if (!onVerifyPage()) return;
     clearNotice();
     // replacing shows the address form over a badge that is still held and
-    // still usable — it is retired by the new one, not by asking for one.
+    // still usable — it is replaced in this browser by the new one (and
+    // cancelled on the server only if the new one is for the same address), not
+    // by asking for one.
     verifyStep = { step: "email", label: "", replacing: true };
     drawVerifyStep();
     showVerifyField("f-email");
@@ -6338,12 +6386,12 @@ el.main.addEventListener("submit", async (event) => {
 // no badge stored, no step set, nothing drawn or said. Forget this browser,
 // pressed here or in another tab, is the button that can do that, and has to
 // win: a badge stored after it would stay for whoever uses the computer next,
-// under a confirmation saying there is none. The form's own other buttons —
-// Keep my badge, Use a different address — wait for the answer with the submit
-// button, so a reader does not give up a step whose badge the server may be
-// issuing; a dropped badge is one nobody holds, and verifying the same address
-// again retires the old one. Leaving the page is not a change of step: the
-// answer is kept for when the reader comes back (onVerifyPage). Coming back
+// after the page has said the browser was forgotten. The form's own other
+// buttons — Keep my badge, Use a different address — wait for the answer with
+// the submit button, so a reader does not give up a step whose badge the server
+// may be issuing; a dropped badge is one nobody holds, and verifying the same
+// address again retires the old one. Leaving the page is not a change of step:
+// the answer is kept for when the reader comes back (onVerifyPage). Coming back
 // draws the step afresh, so the wait is kept in verifyBusy as well as on the
 // form's buttons, and the step is drawn again waiting (verifyViewHTML); a
 // second request from a step whose first is out is never sent, since the page
