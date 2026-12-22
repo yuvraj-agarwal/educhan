@@ -3002,10 +3002,11 @@ const VERIFY_INTRO = `
   <p class="verify-note">
     If they check your address, they may also be able to tie your badged posts
     to you. The fewer people from your institution had a badge when you posted,
-    the easier that is: if you were the only one, the post can only be yours. A
-    post you badge soon after verifying can be picked out by its timing. And
-    your badged posts in a thread share an ID, so whatever gives one of them
-    away gives them all away.
+    the easier that is: if you were the only one, the post can only be yours. It
+    also gets easier later, as other people's badges run out or they verify
+    again. A post you badge soon after verifying can be picked out by its
+    timing. And your badged posts in a thread share an ID, so whatever gives one
+    of them away gives them all away.
   </p>
   <p class="verify-note">
     All of this is about what the server keeps: someone who changes it, or
@@ -3503,7 +3504,8 @@ const FAQ_SECTIONS = [
         that.</p>
       <p>If they check your address, they may also be able to tie your badged posts to you. The
         fewer people from your university or college had a badge when you posted, the easier
-        that is: if you were the only one, the post can only be yours. A post you badge soon
+        that is: if you were the only one, the post can only be yours. It also gets easier
+        later, as other people's badges run out or they verify again. A post you badge soon
         after verifying can be picked out by its timing. And your badged posts in a thread
         share an ID, so whatever gives one of them away gives them all away.</p>
       <p>All of this is about what the site keeps: someone who changes the server, or records

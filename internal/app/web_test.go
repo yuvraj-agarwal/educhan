@@ -605,15 +605,16 @@ func TestAcceptsGzip(t *testing.T) {
 
 // absoluteBadgePromise is the promise the site must not make about the badge:
 // that nobody, the server included, can get from a badged post back to an
-// address. It is true of what educhan keeps, and the Verify page and the FAQ
-// say so, with its limits: whoever holds the server secret can test any address
-// they think of, timing can tie a badged post to its verification, a badge that
-// is its institution's only stored one names its row on the posts made under
-// it, and every badged post carries the credential, whose id finds the stored
-// row. Words that say no one can make that link at all or that there is no way
-// to, that the badge is not linked to its poster or to you, or that two posts
-// with the same badge are no more linked than any two, are a promise the code
-// does not keep.
+// address. What the Verify page and the FAQ say instead is that nothing kept
+// with a post points to an address, and then where that stops: whoever holds
+// the server secret can test any address they think of, the badge's label
+// narrows a post down to the people of its institution who held one, at times
+// to one of them, its timing can tie it to its verification, and whoever
+// records what is sent sees the credential on every badged post, whose id finds
+// the stored row. Words that say no one can make that link at all or that there
+// is no way to, that the badge is not linked to its poster or to you, or that
+// two posts with the same badge are no more linked than any two, are a promise
+// the code does not keep.
 var absoluteBadgePromise = regexp.MustCompile(`(?i)\b(?:server|operator) included\b|\bwork(?:s|ed)? back from\b|\btrac(?:e|ed|ing) back\b|\b(?:cannot|can't|can never) be (?:linked|traced|connected|tied)\b|\bnot (?:linked|traceable|connected|tied) to (?:(?:this|the|its|a|any|your) (?:poster|post|(?:email )?address)|you)\b|\b(?:no one|nobody)\b[^.]*\bcan (?:ever )?(?:work|trace|link|connect|tie|find|tell)\b|\bno way to (?:get from|trace|link|connect|tie)\b|\bno more linked\b`)
 
 func TestSiteNeverPromisesTheBadgeCannotBeTraced(t *testing.T) {
@@ -734,9 +735,10 @@ func TestForgettingTheBrowserIsSaidAsDone(t *testing.T) {
 //     give, on the day of the post, and on what narrows the other posts that
 //     share its ID in the thread. Each attempt to list the cases left one out,
 //     and so told a reader their posts were safer than they are. So the copy
-//     says what makes it easier, gives the plainest case, and names no point at
-//     which it stops working: no "only", no "while", no second badge that puts
-//     an end to the matter.
+//     says what makes it easier, that this grows with time as other rows expire
+//     or move to a later day, gives the plainest case, and names no point at
+//     which it stops working: no "only while", no second badge that puts an end
+//     to the matter.
 //   - A credential's posts in one thread share an ID, so what ties one of them
 //     to its poster, or narrows it down, does the same to the others there.
 //   - Someone who records the requests has the address in a code request, and the
@@ -789,8 +791,9 @@ func TestBadgeLimitsSayWhatTheServerDoes(t *testing.T) {
 				"it expires, the next time anyone verifies an address, and backups can hold a copy for a while after that.",
 			"If they check your address, they may also be able to tie your badged posts to you. The fewer people from your " +
 				"institution had a badge when you posted, the easier that is: if you were the only one, the post can only be " +
-				"yours. A post you badge soon after verifying can be picked out by its timing. And your badged posts in a " +
-				"thread share an ID, so whatever gives one of them away gives them all away.",
+				"yours. It also gets easier later, as other people's badges run out or they verify again. A post you badge " +
+				"soon after verifying can be picked out by its timing. And your badged posts in a thread share an ID, so " +
+				"whatever gives one of them away gives them all away.",
 			"All of this is about what the server keeps: someone who changes it, or records what is sent to it, could tie " +
 				"your posts, badged or not, to the address you give here.",
 		}},
@@ -803,8 +806,9 @@ func TestBadgeLimitsSayWhatTheServerDoes(t *testing.T) {
 				"after it expires, the next time anyone verifies an address, and backups can hold a copy for a while after that.",
 			"If they check your address, they may also be able to tie your badged posts to you. The fewer people from your " +
 				"university or college had a badge when you posted, the easier that is: if you were the only one, the post can " +
-				"only be yours. A post you badge soon after verifying can be picked out by its timing. And your badged posts in " +
-				"a thread share an ID, so whatever gives one of them away gives them all away.",
+				"only be yours. It also gets easier later, as other people's badges run out or they verify again. A post you " +
+				"badge soon after verifying can be picked out by its timing. And your badged posts in a thread share an ID, so " +
+				"whatever gives one of them away gives them all away.",
 			"All of this is about what the site keeps: someone who changes the server, or records what is sent to it, could " +
 				"tie your posts, badged or not, to the address you gave.",
 		}},
