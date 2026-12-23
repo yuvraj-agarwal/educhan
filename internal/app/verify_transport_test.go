@@ -153,8 +153,9 @@ func TestCredentialIDOnlyFeedsThePosterID(t *testing.T) {
 }
 
 // TestCredentialHasNoEffectOffTheBadgePath is the same claim from the outside:
-// present a real, valid credential to everything else the server answers and
-// nothing changes. Whatever the source says, this is what a client can observe.
+// send a real, valid credential with posts that ask for no badge, and to the
+// read-only endpoints, and nothing changes. Whatever the source says, this is
+// what a client can observe.
 func TestCredentialHasNoEffectOffTheBadgePath(t *testing.T) {
 	h := verifyServer(t, nil)
 	h.addBoard("general")

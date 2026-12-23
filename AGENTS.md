@@ -1595,12 +1595,12 @@ written on, not just the code. Section numbers are design-recommendations.md's.
   `archive_days` (gone at the next sweep).
 - **Verified Anonymity is a privacy guarantee before it is a feature, and the README
   states it in full.** Three rules make it true, and a change that breaks any of them
-  breaks the promise rather than just the code: the address is never written anywhere
-  (only `HMAC(EDUCHAN_VERIFY_SECRET, normalised address)` is, as a uniqueness key); the
-  credential carries only a label, an expiry, and a random id; and nothing links a
-  credential to a post. Practical consequences when editing `verify.go`, `store.go`,
-  `0004_verification.sql`, `0015_verification_statistics.sql`, or
-  `0016_vacuum_probe.sql`:
+  breaks the promise rather than just the code: the address is never written to the
+  database (only `HMAC(EDUCHAN_VERIFY_SECRET, normalised address)` is, as a uniqueness
+  key); the credential carries only a label, an expiry, and a random id; and nothing
+  stored links a credential to a post (within the limits the README states). Practical
+  consequences when editing `verify.go`, `store.go`, `0004_verification.sql`,
+  `0015_verification_statistics.sql`, or `0016_vacuum_probe.sql`:
   - Never add a column to `verification_pending` or `verification_credentials` that could
     be joined to a post, and never add `created_at` or a "last used" — an issuance or use
     timestamp correlates with the posts around it. `CredentialLabel` is a read and has to
@@ -1868,8 +1868,9 @@ written on, not just the code. Section numbers are design-recommendations.md's.
     cookie fallback, and never read the credential from a handler that is not creating a
     post — `TestCredentialIsReadOnlyOnTheBadgePath` parses this package and pins the call
     graph (header read in `credential`, called only by `postBadge`, called only by the
-    two posting handlers), and `TestCredentialHasNoEffectOffTheBadgePath` presents a
-    valid credential to every other endpoint and diffs the responses
+    two posting handlers), and `TestCredentialHasNoEffectOffTheBadgePath` sends a valid
+    credential with a thread and a reply that ask for no badge, which get none, and with a
+    `GET` to each of ten read-only endpoints, whose answers it must not change
     (`TestCredentialHasNoEffectOnTheCaptcha` for `GET /api/captcha`, whose challenges are
     random). In particular `GET /api/verify` reports whether the feature is configured
     and nothing about the caller: answering "am I verified?" would mean the credential
@@ -1880,8 +1881,10 @@ written on, not just the code. Section numbers are design-recommendations.md's.
   - The trade-off `localStorage` buys that with is documented in the README: it is
     JS-readable where an HttpOnly cookie was not, which is acceptable because the CSP
     forbids inline scripts (`TestWebAssetsHaveNoInlineStylesOrScripts` keeps it that
-    way) and a stolen credential grants only posting under that label — no account, no
-    history, no PII, and no route back to the address.
+    way) and a stolen credential grants only posting under that label, without the
+    captcha, and under the poster ID the owner's badged posts have in each thread — no
+    account, no list of the owner's posts, no PII, and nothing in it that gives the
+    address.
   - **Storage is `localStorage`, not `sessionStorage`, and that was a deliberate
     reversal.** Per-tab storage looks like the safer default, but the server issues a
     credential once and cannot reissue it, so a closed tab costs a full email round
@@ -1913,9 +1916,11 @@ written on, not just the code. Section numbers are design-recommendations.md's.
     starts, a row is written or mail is sent
     (`TestVerificationRequiresTheAdultAttestation`); `/api/verify/confirm` does not ask
     again. Why 18+: the badge is the one feature that keeps something tied to a person,
-    an email HMAC for up to 180 days, and keeping it adult-only keeps that record out of
-    India's parental-consent rule for under-18s from 13 May 2027 (design-recommendations
-    §3.3, §4.4). Why never stored: a kept answer would be a record of age about every
+    an email HMAC, kept in its credential row for the credential's lifetime (180 days by
+    default) counted from the end of the day it was issued, and then until the next
+    verification anyone completes deletes it, not at the moment it expires; keeping it
+    adult-only keeps that record out of India's parental-consent rule for under-18s from
+    13 May 2027. Why never stored: a kept answer would be a record of age about every
     badge holder, the very data those rules attach to, and a tick-box proves nothing
     worth keeping. So no column, no log field, no credential claim, no cookie and no
     client storage key holds it (`TestAdultAttestationIsNeverKept`,
