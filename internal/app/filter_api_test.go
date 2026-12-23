@@ -911,9 +911,9 @@ func TestHeldQueueListsOldestFirstWithWhatAReaderWouldSee(t *testing.T) {
 	}
 }
 
-// A threat names a place or a time, which may be today, while every other held
-// post is harmless where it is. So threats lead the queue however many older
-// holds are waiting, and the total says how many are held beyond the page.
+// A threat may be meant for today, while every other held post is harmless
+// where it is. So threats lead the queue however many older holds are waiting,
+// and the total says how many are held beyond the page.
 func TestHeldQueuePutsThreatsFirstAndCountsEverything(t *testing.T) {
 	h := modServer(t)
 	h.addBoard("urgent")

@@ -3879,6 +3879,10 @@ func FuzzCheckContent(f *testing.F) {
 	} {
 		f.Add(body)
 	}
+	// The searches are planned before the first body: a fuzzing worker gives
+	// each input ten seconds, and with coverage counted and every core busy
+	// the planning alone can take that long.
+	prepareSearches()
 	f.Fuzz(func(t *testing.T, body string) {
 		if len(body) > maxBodyLen {
 			return

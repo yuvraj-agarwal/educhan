@@ -1020,9 +1020,9 @@ const heldQueueLimit = 500
 
 // HeldPosts lists at most limit held posts (limit is at least one) for the
 // moderator queue, with the number held in all. Threats come first, oldest
-// first among them, and then everything else oldest first: a threat names a
-// place or a time, and the time may be today, while every other held post is
-// already harmless where it is, kept from every reader until someone reads it.
+// first among them, and then everything else oldest first: a threat may be
+// meant for today, while every other held post is already harmless where it
+// is, kept from every reader until someone reads it.
 // Without that order a backlog of other holds would push the threat past the
 // end of the list.
 func (s *Store) HeldPosts(ctx context.Context, limit int) (held []HeldPost, total int, err error) {

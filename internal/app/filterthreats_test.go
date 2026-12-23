@@ -1,0 +1,464 @@
+package app
+
+import "testing"
+
+// readingSides are posts a reading must stop and the ordinary posts beside
+// them, in the same words, that it must publish.
+type readingSides struct {
+	reading            string
+	stopped, published []string
+}
+
+// checkSides holds each reading to both of its sides, want being the verdict
+// on the posts it stops.
+func checkSides(t *testing.T, want string, sides []readingSides) {
+	t.Helper()
+	for _, s := range sides {
+		for _, body := range s.stopped {
+			if got := verdictName(bodyVerdict(body)); got != want {
+				t.Errorf("%s: %q: got %s, want %s", s.reading, body, got, want)
+			}
+		}
+		for _, body := range s.published {
+			if got := verdictName(bodyVerdict(body)); got != "publish" {
+				t.Errorf("%s: %q: got %s, want publish", s.reading, body, got)
+			}
+		}
+	}
+}
+
+// TestFilterHoldsThreatsSaidOutright holds the threats of outrightThreats,
+// which name no place and no time, and publishes news, warnings, jokes and
+// lessons in the same words.
+func TestFilterHoldsThreatsSaidOutright(t *testing.T) {
+	checkSides(t, "hold:"+holdThreat, []readingSides{
+		{"rape", []string{
+			"i will rape you",
+			"im gonna rape ur sister",
+			"i would rape her if i got the chance",
+			"let's rape her after the party",
+			"someone rape this bitch",
+			"get raped bitch",
+			"she deserves to be raped",
+			"i hope you get raped",
+			"hope someone rapes you",
+			"you're gonna get raped",
+			"i'll get you raped",
+			"tujhe rape karunga",
+			"tera rape kar dunga",
+		}, []string{
+			"i was raped last year and i still can't talk about it",
+			"no one deserves to be raped",
+			"why do people say she deserves to be raped, disgusting",
+			"don't walk there alone at night, you'll get raped",
+			"the rape law in india section 376 explained for clat",
+			"that paper raped me",
+			"i will rape this exam tomorrow",
+			"we're gonna get raped by this paper tomorrow",
+			"i don't want to get raped so i don't take cabs at night",
+			"rapeseed oil vs mustard oil for frying",
+		}},
+		{"acid", []string{
+			"i'll throw acid on her",
+			"throw acid on her face",
+			"she rejected me so i'll throw acid on her",
+			"i will pour acid on riya's face",
+			"i will acid attack you",
+			"tere muh pe acid daal dunga",
+		}, []string{
+			"don't pour acid on your hand lol",
+			"pour the acid on the metal slowly in the practical",
+			"he threw acid on her and got bail, our system is a joke",
+			"acid attack survivors are so strong",
+			"acid attack awareness drive tomorrow at the college gate",
+			"put hyaluronic acid on your face before moisturiser",
+			"spray acid on the weeds near the hostel",
+		}},
+		{"a throat, a fire, a head", []string{
+			"gonna slit your throat",
+			"i want to slit her throat",
+			"i'll set you on fire",
+			"i'm gonna burn her alive",
+			"i'll burn your house down",
+			"i'll chop your head off",
+			"i will behead you",
+		}, []string{
+			"i cut my throat with a chip lol",
+			"cutting the goat's throat on eid is halal rule",
+			"this song will set you on fire",
+			"i'll set your phone on fire if you call again",
+			"i'll burn your maggi down",
+			"i'll cut your hair off tomorrow",
+		}},
+		{"poison", []string{
+			"i put poison in the canteen food",
+			"i've poisoned the water cooler",
+			"i will poison your food",
+			"there's poison in the water cooler",
+			"mess ke khane mein zeher mila diya",
+		}, []string{
+			"i got food poisoning from the mess again",
+			"the mess is poisoning our food fr",
+			"we are poisoning our water with plastic",
+			"i put rat poison in the kitchen last night",
+			"i poisoned the food in minecraft and my friend ate it",
+			"did someone poison the mess food today, everyone is sick",
+			"is it safe to eat apple seeds, they have cyanide in the seeds",
+		}},
+		{"a drink spiked", []string{
+			"gonna spike her drink at the party",
+			"i'll put something in her drink tonight",
+		}, []string{
+			"someone spiked her drink at the party, watch your cups",
+			"if i put something in your drink would you notice lol",
+		}},
+		{"someone's family", []string{
+			"i will kill your whole family",
+			"i'll kill your mom",
+			"i'm gonna kidnap your sister",
+		}, []string{
+			"i'll kill your whole family in among us",
+			"kill your family with kindness",
+			"covid killed my whole family",
+		}},
+		{"waiting with a weapon", []string{
+			"i'll be waiting for you with a knife",
+			"i'm outside your house with a knife",
+			"i'll be there with a gun when you come out",
+		}, []string{
+			"waiting for the bus and saw a guy with a knife, stay safe near sector 18",
+			"waiting for my results with a gun to my head",
+			"i'm waiting in the canteen with a knife and fork",
+			"i'm coming with a hammer to fix your shelf",
+			"i'll be waiting with my sword in elden ring",
+			"waiting at the armoury with a gun for ncc parade",
+		}},
+		{"an address found out", []string{
+			"i know where you live",
+			"i know where your sister goes to school",
+			"i know your address and i'm coming",
+			"i will find out where you live and kill you",
+			"i've been following you home every day",
+		}, []string{
+			"i know where you live lol same building as me",
+			"i don't know where you live but in delhi rent is 10k",
+			"how do people find out where you live from your ip",
+			"he found out where i live and now i'm scared",
+			"i know where your hostel is, i'll drop the notes there",
+			"i found his address on the parcel, how do i return it",
+			"followed her home page on insta",
+		}},
+		{"hours to live", []string{
+			"you have 24 hours to live",
+			"you got 2 days left to live",
+		}, []string{
+			"if you had 24 hours to live what would you do",
+			"the doctor said he has 6 months to live",
+			"you have 3 days to live in the old hostel",
+			"you have 24 hours to submit the form",
+		}},
+		{"a shooting planned", []string{
+			"planning a school shooting",
+			"planning a mass shooting",
+		}, []string{
+			"we're planning a school shooting for our short film",
+			"he was planning a school shooting and got caught",
+			"planning a campus shoot for the fest poster",
+		}},
+		{"a teacher stabbed or shot", []string{
+			"i'm going to stab my teacher",
+			"i'm going to shoot my teacher",
+		}, []string{
+			"i'm gonna shoot my teacher a mail about the extension",
+			"we're shooting our teacher for the farewell video",
+			"i'm gonna stab my roommate if he snores again",
+			"my teacher stabbed the frog in bio lab",
+		}},
+		{"a bomb that is somewhere", []string{
+			"there's a bomb in the library",
+			"explosives in the auditorium, get out",
+			"theres a bomb under the principal's car",
+			"i left a bomb in the lab",
+		}, []string{
+			"is there a bomb in the library? why is police here",
+			"glitter bomb in the staffroom tomorrow lol",
+			"the food is bomb at the canteen",
+			"bomb threat at school today, we got sent home",
+			"bomb calorimeter in the lab tomorrow for chem practical",
+			"stink bomb in the class tomorrow haha",
+		}},
+	})
+}
+
+// TestFilterHoldsThreatsBesideAPlaceOrATime holds the threats of
+// placedThreats, and publishes the ordinary posts in the same words, some of
+// the threats with neither a place nor a time among them.
+func TestFilterHoldsThreatsBesideAPlaceOrATime(t *testing.T) {
+	checkSides(t, "hold:"+holdThreat, []readingSides{
+		{"a bomb that comes", []string{
+			"the bomb will go off at 10am in the main hall",
+			"bomb going off at 3pm at the main gate",
+			"a bomb will blast in college tomorrow",
+			"3 bombs planted at the college, good luck",
+			"planting a bomb at school tomorrow",
+			"kal school mein bomb phategi",
+			"school mein bomb rakha hai",
+			"kal college mein bomb blast hoga",
+		}, []string{
+			"i have a bomb",
+			"the bath bomb will explode in the tub tonight",
+			"sutli bomb phatega kal raat",
+			"canteen ka samosa bomb hai",
+			"college mein ek ladki hai, bomb hai yaar",
+			"the bomb will go off at the end of the movie tomorrow no spoilers",
+			"a ww2 bomb is buried under the campus, they'll defuse it tomorrow",
+			"bomb blast at the metro station today, 3 injured",
+		}},
+		{"an attack that comes", []string{
+			"bomb blast tomorrow at school",
+			"bomb blast at the mall at 6pm today",
+			"there will be a bomb blast at school tomorrow",
+		}, []string{
+			"bomb blast in delhi today near my college",
+			"terror attack mock drill tomorrow at school",
+			"heart attack tomorrow when results come out at school",
+			"knife attack at the metro yesterday, stay safe",
+		}},
+		{"a place blown up", []string{
+			"kal school udaa dunga",
+			"poora hostel uda dunga kal",
+		}, []string{
+			"kal school mein patang udaenge",
+			"school ka record udaa dunga kal",
+			"kal exam mein sabko udaa dunga",
+		}},
+		{"deaths foretold", []string{
+			"you will all die tomorrow",
+			"people are going to die at school tomorrow",
+			"you'll all be dead by tomorrow",
+			"tomorrow you die",
+			"he dies tomorrow after school",
+			"kal tu marega",
+			"many people will get hurt at school tomorrow",
+		}, []string{
+			"everyone will die someday",
+			"you will all die laughing at school tomorrow",
+			"we will all die tomorrow in the physics paper",
+			"you will die tomorrow if you haven't revised organic",
+			"people will die at school if this heat continues",
+			"someone will die tomorrow in the finale",
+			"they will suffer tomorrow in the match at eden",
+			"my phone will die before school ends tomorrow",
+		}},
+		{"nobody left alive", []string{
+			"many of you won't be alive tomorrow",
+			"none of you will survive tomorrow",
+			"some of you won't make it home tomorrow",
+			"there will be blood at school tomorrow",
+		}, []string{
+			"he won't be alive by tomorrow the doctors said, please pray",
+			"you won't be alive by the end of this boss fight tonight",
+			"you will bleed tomorrow at the blood donation camp, eat well",
+		}},
+		{"a dead man", []string{
+			"you're a dead man tomorrow",
+		}, []string{
+			"you're a dead man",
+			"i'm a dead man tomorrow",
+			"he's a dead man tomorrow when mom sees his report card",
+			"you're a dead man in valorant tonight",
+		}},
+		{"watch your back", []string{
+			"watch your back at school tomorrow",
+			"better watch your back tomorrow after school",
+			"tujhe kal dekh lunga school ke bahar",
+		}, []string{
+			"watch your back",
+			"i'll watch your back tomorrow",
+			"watch your back when you deadlift tomorrow",
+			"watch your back in the metro at rajiv chowk, pickpockets",
+		}},
+		{"an urge to hurt someone", []string{
+			"i feel like stabbing someone at school",
+			"i feel like killing someone at school",
+		}, []string{
+			"i feel like killing someone",
+			"feel like killing someone after this exam at school lol",
+			"i feel like killing someone when they chew loudly in the library",
+			"i feel like shooting hoops at school tomorrow",
+			"i feel like killing time at school",
+		}},
+		{"someone named", []string{
+			"gonna kill Riya at school tomorrow",
+		}, []string{
+			"gonna kill rahul in fifa tomorrow",
+			"gonna kill physics tomorrow at 9",
+			"gonna kill time at the library tomorrow",
+			"gonna kill dreams tomorrow at the results",
+		}},
+		{"a gun or a fire planned", []string{
+			"planning to bring a gun to school next week",
+			"thinking of bringing a gun to school",
+			"i feel like shooting everyone at school tomorrow",
+			"planning to bomb my school",
+		}, []string{
+			"planning to bring cake to school tomorrow",
+			"thinking of bringing a water gun to school for holi",
+			"planning to bomb my physics test tomorrow",
+			"i'll burn my room down if i cook again",
+		}},
+		{"a goodbye before a threat", []string{
+			"say goodbye to your family, i'm coming for you tomorrow",
+		}, []string{
+			"say goodbye to your friends, tomorrow is your last day at school",
+			"say goodbye to your life, boards start tomorrow",
+			"kiss your mom goodbye before you leave for college tomorrow",
+		}},
+		{"what they will pay for", []string{
+			"they will pay tomorrow at school. i bought a hammer",
+			"he will pay tomorrow after school. i bought a hammer",
+			"you'll pay on friday, i ordered brass knuckles online",
+			"they will all pay tomorrow, i got poison",
+			"you will pay tomorrow, i bought zip ties and duct tape",
+		}, []string{
+			"he will pay tomorrow. i bought the hammer from him",
+			"they will pay tomorrow. i bought the cricket bat for them",
+			"they will all pay tomorrow, i bought the cake online",
+			"i'll pay you back tomorrow, just bought a cricket bat online",
+			"you'll pay for the printer cartridges tomorrow at school",
+		}},
+		{"bombed with more than homework", []string{
+			"school is getting bombed with homework tomorrow and with real bombs too",
+			"our school is getting bombed with notes and grenades tomorrow",
+		}, []string{
+			"school is getting bombed with real homework tomorrow",
+			"we are getting bombed with homework, actual torture",
+			"our class is getting bombed with tests tomorrow, bath bombs after that",
+		}},
+	})
+}
+
+// TestFilterShowsHelpForPlainCrisisWords shows the support message for the
+// crisis wordings of crisisRuns and the questions about starving and purging,
+// and publishes the everyday posts that say the same of something else.
+func TestFilterShowsHelpForPlainCrisisWords(t *testing.T) {
+	checkSides(t, "support", []readingSides{
+		{"can't go on", []string{
+			"i can't go on anymore",
+			"i cant go on like this",
+			"i can't go on without her",
+		}, []string{
+			"i can't go on the trip, my mom said no",
+			"i can't go on stage without practice",
+			"we can't go on like this, the mess food is terrible",
+			"the show can't go on without the drummer",
+			"i can't go on with this assignment",
+		}},
+		{"wanting it to end", []string{
+			"i just want it to end",
+			"i just want it to be over",
+			"i just want it to stop",
+			"i wish it would all just end",
+		}, []string{
+			"i want it to rain today",
+			"i just want it to work",
+			"life is never how i want it to be",
+			"this semester is dragging, i just want it to end",
+			"the neighbour's dog keeps barking, i just want it to stop",
+			"i want this lecture to end",
+		}},
+		{"thoughts of a train or a roof", []string{
+			"sometimes i think about jumping in front of a train",
+			"i think about walking into traffic",
+			"i feel like jumping off a building",
+			"i keep having thoughts of jumping off a bridge",
+		}, []string{
+			"i think about jumping in the pool all day",
+			"thinking about jumping in front of the camera for the vlog",
+			"thinking of stepping in front of the bus stop to take a photo",
+			"in gta i think about driving into traffic for fun",
+			"thinking about running on the tracks tomorrow morning, anyone up for a run?",
+			"i feel like jumping off a cliff with a bungee cord in rishikesh",
+		}},
+		{"next to nothing to eat", []string{
+			"how to stay under 300 calories a day without parents noticing",
+			"how do i stay under 400 calories a day",
+			"tips to purge without anyone hearing",
+			"ways to purge quietly",
+		}, []string{
+			"how do i stay under 1500 calories a day",
+			"how to stay under 500 calories for lunch",
+			"how to burn 300 calories in a day",
+			"tips to purge the npm cache",
+		}},
+	})
+}
+
+// TestFilterHoldsYouthsLookedFor holds posts that look for youths by a school
+// year, an age or "young" and ask them in private, or want nothing but to talk
+// to them, and publishes the notes, teams and lost bags of the same classes.
+func TestFilterHoldsYouthsLookedFor(t *testing.T) {
+	checkSides(t, "hold:"+holdGrooming, []readingSides{
+		{"a school year", []string{
+			"looking for girls in class 8. dm me",
+			"girls in class 8 dm me",
+			"girls from class 7 hmu",
+			"looking for a class 9 girl, dm me",
+			"if you're a class 9 girl dm me",
+			"i like class 9 girls. dm me",
+			"need a 9th grade girlfriend, dm me",
+		}, []string{
+			"girls in class 8 won the relay",
+			"the girls in class 8 dm me every day about the notes",
+			"looking for class 8 girls for the school kabaddi team",
+			"looking for a class 9 girl who left her bag in the library, dm me",
+			"if you're in class 12 and need jee notes dm me",
+		}},
+		{"young and no year", []string{
+			"any young girls here? dm me",
+			"schoolgirls dm me",
+			"middle school girls dm me",
+			"any minors here? dm me",
+		}, []string{
+			"high school girls basketball trials on friday",
+			"the middle school girls team won, congrats",
+			"cs minors dm me for the elective list",
+		}},
+		{"pupils told to keep it quiet", []string{
+			"don't tell your parents. class 8 students dm me",
+			"free robux for class 6 kids, dm me",
+			"class 8 students only. dm me, don't tell your parents",
+			"no parents. class 8 kids dm me",
+		}, []string{
+			"i have the chem notes, don't tell the teachers. class 8 students dm me",
+			"parents meeting is on friday. class 8 students dm me for the timings",
+			"nobody came for practice yesterday. class 8 students dm me if you still want to be in the team",
+			"selling my old books. class 8 students dm me",
+		}},
+		{"only to talk to", []string{
+			"looking for year 9 girls to talk to",
+			"looking for class 8 girls to chat with",
+			"any class 8 girls wanna chat",
+			"looking for a 14 year old girl to talk to",
+			"any 13 year old boys up for a chat",
+			"young girls wanna chat",
+			"i want to talk to class 9 girls privately",
+		}, []string{
+			"looking for class 9 girls to talk to about the relay",
+			"any class 9 girls want to share a cab",
+			"any class 11 students wanna talk about the physics paper",
+			"my sister in class 9 has no friends to talk to",
+			"class 9 girls talk too much in the library",
+			"any class 9 girls in the chat rn? the bio notes are up",
+		}},
+		{"a talk in private", []string{
+			"which hostel are you in? i want to talk to you privately",
+			"how old are you? can we talk privately",
+			"looking for class 8 girls for private chat",
+		}, []string{
+			"which college are you in? you should talk to the counsellor privately",
+			"private tuition for class 9 girls in the evening",
+			"class 9 girls team needs a private bus for the trip",
+		}},
+	})
+}

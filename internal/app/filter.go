@@ -33,8 +33,8 @@ import (
 //     sent again with support_seen it goes on to the rules after this one. It
 //     never blocks.
 //   - hold: the post is stored with held_at set and appears nowhere until a
-//     moderator approves it. Threats with a place or a time, self-harm
-//     encouragement or method, and grooming cues.
+//     moderator approves it. Threats, self-harm encouragement or method, and
+//     grooming cues.
 //
 // Blocks come first, so a poster fixes what they can before anything else;
 // then support, unless the poster has seen it; then holds; then publication.

@@ -911,9 +911,9 @@ small validators. Each rule has one outcome:
 | Block (`422`) | `contact` | Phone numbers with a country code, and Indian, US, UK, Australian, Irish, South African and Singaporean numbers as people there write them, in groups, in pieces or read out a digit at a time; email addresses, spelled-out ones included; usernames, invites and profile links for messaging, social and gaming apps; video-call links and meeting IDs; and asking to talk on one of those apps, to talk somewhere private, or for the reader's number or account |
 | Block (`422`) | `id_number` | Aadhaar numbers, US Social Security numbers and UK National Insurance numbers, each by its own shape and, for an Aadhaar number not called one, its check digit |
 | Support (`422`) | — | Crisis language in the poster's own voice: wanting to die or not to exist, hurting oneself, having tried to or being about to, in English ("I want to die"), Hinglish ("mujhe marna hai") and Nigerian Pidgin ("I don tire for this life"); and a question about a method, which is then held as `self_harm`. It never blocks: sent again with `"support_seen": true`, the post goes on to the rules below |
-| Hold (`202`) | `threat` | An intent to hurt people or to attack a place, with a place or a time near it ("I'm bringing a knife to school tomorrow"); a warning of an attack on a school; and a threat that names no act, when two kinds of hint at one come close together |
+| Hold (`202`) | `threat` | An intent to hurt people or to attack a place, with a place or a time near it ("I'm bringing a knife to school tomorrow"); a few threats that nobody makes in fun, wherever and whenever they are for (rape, acid, poison, "I know where you live"); a warning of an attack on a school; and a threat that names no act, when two kinds of hint at one come close together |
 | Hold (`202`) | `self_harm` | Telling someone to hurt or kill themselves, or pushing them towards it ("kys"), and asking for a method or giving one, for an eating disorder too |
-| Hold (`202`) | `grooming` | A question that places the reader (their age, school year, school, or where exactly they live or study), a remark on how young they seem, or someone looked for by age, in the same post as a cue to talk privately, meet, keep a secret, send a photo, take a gift or start a video call, or as contact details the `contact` rule would send back |
+| Hold (`202`) | `grooming` | A question that places the reader (their age, school year, school, or where exactly they live or study), a remark on how young they seem, or someone looked for by age, by school year or as "young", in the same post as a cue to talk privately, meet, keep a secret, send a photo, take a gift or start a video call, or as contact details the `contact` rule would send back; and someone young looked for just to talk to ("any class 8 girls wanna chat") |
 
 The same words about something else are meant to pass: a number in a date, a
 price or a maths answer, an exam someone will "kill", a film shoot, a school
@@ -939,10 +939,10 @@ says they belong to.
 
 Blocks come first, then support (unless `support_seen`), then holds, with one
 exception: contact details in a post that also asks the reader's age, year,
-school or where they live, or looks for someone of a given age, are held as
-`grooming` rather than sent back, since sending them back would tell the poster
-which half of the cue to take out. An ID number is still sent back when it comes
-before any contact details in its field.
+school or where they live, or looks for someone by age or school year, are held
+as `grooming` rather than sent back, since sending them back would tell the
+poster which half of the cue to take out. An ID number is still sent back when
+it comes before any contact details in its field.
 
 A number counts as a phone number only when it stands on its own. Dates, times,
 scores, prices, ISBNs, sums, labelled references (an order, roll or receipt
@@ -1932,13 +1932,12 @@ state stays accurate.
 `name`, `tripcode`, `poster_id`, `body`, `badge` and `attachment` — everything a
 reader would see, so a moderator can decide from the queue alone and tell which
 of a thread's posters sent it. Threats come first, oldest first among them, and
-then every other held post oldest first: a threat names a place or a time that
-may be today, while every other held post is already harmless where it is, so a
-backlog of other holds can never push a threat off the first 500. `total` counts
-every held post, so a moderator can see how far behind the queue is. A held
-post's image is served to a request with the moderation key, as in [Held
-posts](#held-posts). Approving answers
-`{"board","thread_no","post_no","approved":true}`, `409` with
+then every other held post oldest first: a threat may be meant for today, while
+every other held post is already harmless where it is, so a backlog of other
+holds can never push a threat off the first 500. `total` counts every held post,
+so a moderator can see how far behind the queue is. A held post's image is
+served to a request with the moderation key, as in [Held posts](#held-posts).
+Approving answers `{"board","thread_no","post_no","approved":true}`, `409` with
 `{"error":"post is not held"}` for a published post, and `404` for one that is
 not in that thread. An approved reply takes its place in the thread by number
 and the thread's counts are recounted to include it, without a bump: approval

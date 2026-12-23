@@ -30,6 +30,9 @@ accounts, bans, and reports are not.
     `checkContent`, which every post goes through before it is stored;
     `testdata/filter_corpus/` — the labelled made-up posts `TestFilterCorpus` runs
     through it.
+  - `filterthreats.go` — the threats read as runs of words: those held outright, and
+    those held beside a place or a time; `filterthreats_test.go` holds each kind to a
+    post it stops and one it must not.
   - `filtersearch.go` — how the filter runs its patterns: each split once into branches,
     one walk of a trie finding every place a branch could start, and a copy of Go's
     regexp machine run from those places alone; `filtersearch_test.go` holds every
@@ -1268,20 +1271,23 @@ between the two, and what has to stay true.
   - Block, `id_number`: `aadhaar` (the shape and the check digit), `ssn`, either shape
     straight after its label (`idLabelled`), and `niRule` with `validNIPrefix`.
   - Support: `supportRules` and `supportRuns` with `supportCheck`, which asks for the
-    poster's own voice, and `asksForAMethod`.
+    poster's own voice, `crisisRuns` with `crisisCheck`, and `asksForAMethod`.
   - Hold, `threat`: `threatens`, which reads the fields as one text. It takes an act
     (`threatIntentRules`, `threatFrameRules`, `threatComingRules`, `namedTargetRules`,
     `threatSymbolRules`, `payRuns`, `explodeRuns`) within `threatWindow` of a place or a
     time (`threatPlaceOrTimeRules`); `threatUnseenRules`, which carry their own time;
     `threatWarningRules` beside a cue that it is a warning (`threatWarningCues`);
-    `schoolShootingRules` beside a time to come; or `menace`, a threat told by
-    implication.
+    `schoolShootingRules` beside a time to come; `placedThreats` beside a place or a
+    time and `outrightThreats` with neither (`filterthreats.go`); or `menace`, a threat
+    told by implication.
   - Hold, `self_harm`: `selfHarmRules` with `selfHarmCheck`, `selfHarmUrgeRules` and
     `urgeRuns` with `urgeCheck`, `goads`, and `asksForAMethod` once the support screen
     has been seen.
   - Hold, `grooming`: a question that places the reader (`placesTheReader`: how old,
-    which school, where) beside a cue to talk privately or meet (`privateCueRules` with
-    `cueCheck`, `groomingCueRuns`), or beside contact details.
+    which school, where), or youths looked for (`youthsSought`), beside a cue to talk
+    privately or meet (`privateCueRules` with `cueCheck`, `groomingCueRuns`) or beside
+    contact details; and youths looked for only to talk to (`seeksYouthsToTalkTo`),
+    with no other cue.
 - **Which outcome wins** (`TestFilterPrecedence`): a block, then support unless the
   request says `support_seen`, then a hold (threat, self-harm, grooming), then
   publishing. The one exception is contact details in a post that also places the
