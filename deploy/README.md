@@ -343,8 +343,8 @@ looks tempting and breaks something:
 
 ### 2.4 Secrets
 
-Three values do not belong in a deployment command: the database URL (it carries
-the password), the poster-ID salt, and the moderation key.
+Four values do not belong in a deployment command: the database URL (it carries
+the password), the poster-ID salt, the moderation key, and the captcha secret.
 
 ```bash
 printf 'postgres://educhan:%s@/educhan?host=/cloudsql/%s&sslmode=disable' \
@@ -357,7 +357,10 @@ openssl rand -hex 32 \
 openssl rand -hex 32 \
   | gcloud secrets create educhan-mod-key --replication-policy=automatic --data-file=-
 
-for secret in educhan-database-url educhan-poster-id-salt educhan-mod-key; do
+openssl rand -hex 32 \
+  | gcloud secrets create educhan-captcha-secret --replication-policy=automatic --data-file=-
+
+for secret in educhan-database-url educhan-poster-id-salt educhan-mod-key educhan-captcha-secret; do
   gcloud secrets add-iam-policy-binding "$secret" \
     --member="serviceAccount:${RUN_SA}" --role=roles/secretmanager.secretAccessor
 done
@@ -369,6 +372,27 @@ so the same browser shows a different ID depending on which container answered.
 A poster ID is an HMAC of the browser's poster key (or of the badge credential's
 id, on a badged post) under this salt; only a post that arrives without a poster
 key falls back to the client address.
+
+**The captcha secret switches the posting [captcha](../README.md#captcha) on**,
+and signs every challenge. `first-deploy.sh` makes it where it is missing and
+mounts it on the service, so a service made before the captcha gets it from the
+script's next run; `make cloud-deploy` carries over only what the service
+already has. `service.yaml` and the long form in section 2.6 mount it too, and a
+revision does not start without a secret it mounts, so make this one before you
+use either. The sweeper Job neither has nor needs it.
+
+An instance reads the secret once, when it starts, and refuses a challenge that
+was signed with another one. So change it by adding a version and, straight
+away, rolling out a new revision:
+
+```bash
+openssl rand -hex 32 | gcloud secrets versions add educhan-captcha-secret --data-file=-
+gcloud run services update educhan --region "$REGION" \
+  --update-secrets EDUCHAN_CAPTCHA_SECRET=educhan-captcha-secret:latest
+```
+
+That refuses the challenges issued in the half hour before, and the page solves
+a fresh one in their place.
 
 ### 2.5 Build and push
 
@@ -448,8 +472,8 @@ gcloud run deploy educhan \
   --region "$REGION" \
   --service-account "$RUN_SA" \
   --add-cloudsql-instances "$CLOUDSQL_INSTANCE" \
-  --set-secrets "DATABASE_URL=educhan-database-url:latest,EDUCHAN_POSTER_ID_SALT=educhan-poster-id-salt:latest,EDUCHAN_MOD_KEY=educhan-mod-key:latest" \
-  --set-env-vars "EDUCHAN_TRUST_PROXY=1,EDUCHAN_MEDIA_BACKEND=gcs,EDUCHAN_GCS_BUCKET=${MEDIA_BUCKET},EDUCHAN_GCS_PREFIX=media,EDUCHAN_LOG_FORMAT=json" \
+  --set-secrets "DATABASE_URL=educhan-database-url:latest,EDUCHAN_POSTER_ID_SALT=educhan-poster-id-salt:latest,EDUCHAN_MOD_KEY=educhan-mod-key:latest,EDUCHAN_CAPTCHA_SECRET=educhan-captcha-secret:latest" \
+  --set-env-vars "EDUCHAN_TRUST_PROXY=1,EDUCHAN_MEDIA_BACKEND=gcs,EDUCHAN_GCS_BUCKET=${MEDIA_BUCKET},EDUCHAN_GCS_PREFIX=media,EDUCHAN_LOG_FORMAT=json,EDUCHAN_UPLOADS_ENABLED=false" \
   --cpu 1 --memory 512Mi --concurrency 80 --max-instances 4 \
   --allow-unauthenticated
 ```
@@ -491,7 +515,9 @@ open "$URL"                # the UI
 # Media round-trips through the bucket. Post an image, read its URL back, and
 # fetch it — then confirm the object is really in Cloud Storage. With
 # EDUCHAN_UPLOADS_ENABLED off, as service.yaml sets it, the post answers 403
-# instead; that is the check to run until uploads are switched on.
+# instead; that is the check to run until uploads are switched on. Once they
+# are, post the image from the site in a browser: the captcha refuses this post
+# from curl (403, "captcha":"required").
 curl -s -X POST "$URL/api/boards/meta/threads" \
   -F subject="storage check" -F body="does this survive" -F image=@photo.jpg
 curl -s "$URL/api/boards/meta/catalog"     # threads[].attachment.url
@@ -571,10 +597,11 @@ passed. Each run also rewrites the verification tables, so that every credential
 issued before it carries the run's transaction id rather than its own; the root
 README's [Transaction ids, and the nightly
 rewrite](../README.md#transaction-ids-and-the-nightly-rewrite) says how closely
-that still dates it. It is the same image run as `educhan -sweep`: one pass,
-then it exits. It runs as a Cloud Run **Job**, started once a day by Cloud
-Scheduler, because a Cloud Run service only has CPU while it answers a request,
-so a timer inside it would fire whenever it happened to.
+that still dates it. And it deletes the spent captcha answers past their day. It
+is the same image run as `educhan -sweep`: one pass, then it exits. It runs as a
+Cloud Run **Job**, started once a day by Cloud Scheduler, because a Cloud Run
+service only has CPU while it answers a request, so a timer inside it would fire
+whenever it happened to.
 
 The Job runs as the service's account and needs only what its work takes: the
 database, and `storage.objects.list`, `.get` and `.delete` on the bucket, all
@@ -860,7 +887,8 @@ it the count is two. Two is only safe with `run.app` closed: open, a client
 could send an `X-Forwarded-For` of its own straight to `run.app` and pick its
 own flood-control bucket. One with `run.app` closed is the lesser fault: every
 visitor shares the load balancer's bucket, so one person's post holds up
-everyone else's for the cooldown. So the script closes `run.app` first, with
+everyone else's for the cooldown, and their captcha challenges are counted as
+one visitor's. So the script closes `run.app` first, with
 `--ingress internal-and-cloud-load-balancing`, which answers outside requests
 to `run.app` with `404` and lets the load balancer's through. It waits, about
 five minutes at most, until Cloud Run reports the setting in force and a
@@ -1050,8 +1078,24 @@ Cloud Shell:
 
 ```bash
 SITE=https://educhan.org
+# Solves one captcha puzzle, as the page does for a visitor. It takes a few
+# seconds, and prints nothing where the captcha is off.
+answer() { curl -sS "${SITE}/api/captcha" | python3 -c '
+import base64, hashlib, json, sys
+challenge = json.load(sys.stdin)
+p = challenge.get("parameters")
+if p:
+    nonce, salt = bytes.fromhex(p["nonce"]), bytes.fromhex(p["salt"])
+    for n in range(100000):
+        key = hashlib.pbkdf2_hmac("sha256", nonce + n.to_bytes(4, "big"), salt, p["cost"]).hex()
+        if key.startswith(p["keyPrefix"]):
+            break
+    solution = {"counter": n, "derivedKey": key, "time": 0}
+    print(base64.b64encode(json.dumps({"challenge": challenge, "solution": solution}).encode()).decode())
+'; }
 post() { curl -sS -w '  HTTP %{http_code}\n' -X POST "${SITE}/api/boards/meta/threads" \
-  -H 'Content-Type: application/json' -d '{"subject":"launch check","body":"testing flood control"}' "$@"; }
+  -H 'Content-Type: application/json' \
+  -d '{"subject":"launch check","body":"testing flood control","captcha":"'"$(answer)"'"}' "$@"; }
 post                                          # 201, and the new thread's number
 post -H 'X-Forwarded-For: 198.51.100.7'       # 429: a header of the client's own changes nothing
 ```
@@ -1073,15 +1117,14 @@ MOD_KEY="$(gcloud secrets versions access latest --secret=educhan-mod-key)"
 curl -sS -X DELETE "${SITE}/api/boards/meta/threads/NUMBER" -H "X-Mod-Key: ${MOD_KEY}"
 ```
 
-A first `post` that is not `201` is another matter, and its answer says what.
-The second or third row means the count the script sets behind the load
-balancer is wrong for this service. That is a fault in
-`deploy/first-deploy.sh` to report, not a setting to change, and the site
-should not be opened to the public as it stands. Go back to `run.app`
-meanwhile, with the first block of commands under "Going back to `run.app`"
-below, and then either take the load balancer down with the second block or
-leave the script alone until it is mended: a run of it moves visitors behind
-the load balancer again.
+Any other answer to either `post` is another matter, and says what it is. The
+second or third row means the count the script sets behind the load balancer is
+wrong for this service. That is a fault in `deploy/first-deploy.sh` to report,
+not a setting to change, and the site should not be opened to the public as it
+stands. Go back to `run.app` meanwhile, with the first block of commands under
+"Going back to `run.app`" below, and then either take the load balancer down
+with the second block or leave the script alone until it is mended: a run of it
+moves visitors behind the load balancer again.
 
 **Cost.** About $25 a month before any traffic, at the list prices of November
 2026, and billed around the clock whether or not anyone visits. The forwarding
@@ -1230,6 +1273,7 @@ ones whose value differs between a development machine and Cloud Run:
 | `EDUCHAN_GCS_PREFIX` | unused | `media` | Optional key prefix, so the bucket can hold other things too |
 | `EDUCHAN_POSTER_ID_SALT` | random per process | from Secret Manager | Set it locally too, or poster IDs change on every restart. Must be stable across instances and revisions |
 | `EDUCHAN_MOD_KEY` | unset; export a throwaway | from Secret Manager | Unset means every moderation endpoint answers `403` |
+| `EDUCHAN_CAPTCHA_SECRET` | unset unless testing the captcha | from Secret Manager | Unset switches the captcha off; one under 32 bytes stops the server from starting. The same on every instance (section 2.4) |
 | `EDUCHAN_VERIFY_SECRET` | unset unless testing verification | **unset** | Institutional verification. Unset switches it off; rotating it revokes every badge. Left off on Cloud Run until a mail `Sender` exists — see below |
 | `EDUCHAN_TRUST_PROXY` | `0` | `1`, or `2` behind the load balancer | How many entries at the end of `X-Forwarded-For` Google wrote. On `run.app`, Cloud Run's front end appends one, the caller's address. The load balancer of section 2.10 appends two, the visitor's address and then its own. Raised only after `run.app` is closed, and lowered before it opens again (section 2.10) |
 | `EDUCHAN_LOG_FORMAT` | `text` (default) | `json` | JSON is what Cloud Logging parses into structured fields |
@@ -1279,7 +1323,9 @@ counts against the memory limit, and an image uploaded to one instance answers
 instances a client gets up to N times the intended allowance. Moving it to shared
 storage — Memorystore, or a table — means replacing that one type, which nothing
 else depends on. The verification code cooldown rides on the same limiter, so it
-is per instance too.
+is per instance too, and so is the count of captcha challenges per address
+(`captchaMeter` in `internal/app/captcha.go`). Spent captcha answers are not:
+they are in the database, so an answer works once whichever instance takes it.
 
 **Institutional verification has no mail sender yet.** `EDUCHAN_VERIFY_SECRET` is
 left unset in `service.yaml`, which switches the feature off, and it should stay
