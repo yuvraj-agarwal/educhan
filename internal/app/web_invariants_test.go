@@ -2592,8 +2592,7 @@ func TestAPendingFormIsHeld(t *testing.T) {
 	// this one's place; a /verify form, which no redraw carries, is released
 	// without the refocus (below). The page does not scroll to the button: a
 	// reader who scrolled away meanwhile, which leaves the focus lost, stays
-	// where they are, whether or not that is the top of the page, where the
-	// notice is.
+	// where they are, and the notice, in the sticky header, is in view there.
 	inOrder(t, "holdForm", hold,
 		"const focused = form.contains(document.activeElement);",
 		"control.disabled = true;",
@@ -4951,8 +4950,9 @@ func TestVerifyStepIsDrawnForAReaderArriving(t *testing.T) {
 // When the server drops the code being typed, the code box gives way to the
 // address step, and the reason is said in that step: at the top of its form,
 // where the box was, read out with the address field and scrolled into view.
-// Said only in the notice, it was a screen above the form on a phone, so the
-// box turned into an empty address form with nothing on screen to say why.
+// Said only in the page's notice, which was then at the top of the page and a
+// screen above the form on a phone, it left an empty address form with nothing
+// in view to say why.
 func TestEndedCodeSaysWhyWhereTheBoxWas(t *testing.T) {
 	script := appScript(t)
 	notes := regexp.MustCompile(`(?s)\nconst CODE_ENDED_NOTES = \{\n(.*?)\n\};\n`).FindStringSubmatch(script)
@@ -5702,15 +5702,16 @@ func jsCalls(t *testing.T, code, name string) []string {
 	return calls
 }
 
-// On a phone the notice at the top of the page is a screen above the Verify
-// form, so what was said only there changed nothing in view: after a wrong
-// code the box still held it, focus had fallen to the page and only the
+// The page's notice was once at the top of the page, on a phone a screen above
+// the Verify form, so what was said only there changed nothing in view: after a
+// wrong code the box still held it, focus had fallen to the page and only the
 // button's label had flickered; the 18+ refusal and Forget this browser's
 // confirmation were out of sight too. Each is said where the reader is
-// looking instead. A refusal goes in the form, under its fields and above its
-// buttons, describes the fields, and puts the reader back in the field it is
-// about, a wrong code selected to be typed again. The confirmation goes under
-// the button that did it.
+// looking instead, and still is now that the notice is in the sticky header
+// (TestTheNoticeIsInTheStickyHeader). A refusal goes in the form, under its
+// fields and above its buttons, describes the fields, and puts the reader back
+// in the field it is about, a wrong code selected to be typed again. The
+// confirmation goes under the button that did it.
 func TestVerifyRefusalsAreSaidInTheForm(t *testing.T) {
 	script := appScript(t)
 	view := withoutComments(jsFunction(t, script, "verifyViewHTML"))
@@ -5760,7 +5761,7 @@ func TestVerifyRefusalsAreSaidInTheForm(t *testing.T) {
 	// passed while the guide said submitVerification raised no notice at all,
 	// so the calls are followed to every top-level function they reach.
 	if strings.Contains(submit, "showNotice(") {
-		t.Errorf("submitVerification says something in the notice, a screen above the form on a phone:\n%s", submit)
+		t.Errorf("submitVerification says something in the page's notice, away from the form it is about:\n%s", submit)
 	}
 	if got, want := noticeCallees(t, script, submit), []string{"codeSpentElsewhere", "holdForm", "storeCredential"}; !slices.Equal(got, want) {
 		t.Errorf("submitVerification calls %v, which say something in the notice; want %v, about a badge just issued, "+

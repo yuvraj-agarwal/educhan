@@ -1416,8 +1416,7 @@ function postHTML(post, context) {
 const FIELD_IDS = { subject: "f-subject", name: "f-name", body: "f-body", image: "f-image" };
 // The form's own notice, above its buttons, for what the content rules said
 // about the post just sent: what to take out, or that it is waiting for a
-// moderator. It sits where the poster is looking, which on a long thread the
-// page's notice at the top is not.
+// moderator. It sits beside the text it is about, where the poster is looking.
 const FORM_NOTICE_ID = "f-notice";
 
 // What a posting form says beside its button while the captcha is on: a form
@@ -2569,7 +2568,7 @@ const forgottenAt = new WeakMap();
 // goes, as it did in the tab the button was pressed in, and /verify, when it is
 // on screen here, is drawn again without the badge or the code step, unless the
 // reader has drawn another step there by the time the page has asked the server
-// (renderVerify). Its notice says why, at the top of the page: the reader was
+// (renderVerify). Its notice says why, in the page's header: the reader was
 // not at the button that would say it below (confirmBrowserForgotten). A badge
 // or a key storage holds that this tab did not write stays, whenever this tab
 // hears: it was stored since the forget, by someone else. So the notice says
@@ -2743,8 +2742,7 @@ function codeSpentElsewhere() {
 // forgetBrowserHTML is the control for forgetBrowser, on the Verify page
 // whatever state verification is in, since the key and the name are there
 // for every poster. Its confirmation is said under the button
-// (confirmBrowserForgotten), where the reader is looking: on a phone the
-// notice at the top of the page is a screen or more above it.
+// (confirmBrowserForgotten), where the reader is looking.
 function forgetBrowserHTML() {
   return `
     <div class="verify-forget forget-browser" id="forget-browser">
@@ -2946,9 +2944,9 @@ const CODE_EXPIRED = "that code has expired, request a new one";
 const CODE_GUESSES_SPENT = "too many wrong codes, request a new one";
 
 // Why the code box has gone, said in the address step that replaces it, next
-// to the field the reader is sent to. The notice at the top of the page is
-// not enough on its own: on a phone the box sits a screen below it, and the
-// box would turn into an empty address form with its reason out of sight.
+// to the field the reader is sent to and read out with it. The page's notice is
+// not enough on its own: the box would turn into an empty address form that
+// does not say why.
 // NO_CODE_PENDING's note puts expiry first, since that is what it usually
 // means; otherwise the code was confirmed in another tab, or replaced by a
 // newer one asked for the same address somewhere else.
@@ -2962,9 +2960,8 @@ const CODE_ENDED_NOTES = {
 // unticked, an address the allowlist does not know, a cooldown, no answer. It
 // sits under the form's fields, above its buttons, so it is next to the field
 // it is about and in view of the button just pressed, and the fields are
-// described by it. The notice at the top of the page was a screen above the
-// form on a phone: a wrong code changed nothing in view but the button's
-// label, and focus fell to the page.
+// described by it. Said in the page's notice alone, a wrong code changed
+// nothing in the form but the button's label, and focus fell to the page.
 const VERIFY_REFUSED_HTML = `<p class="verify-refused" id="f-verify-refused" role="alert" hidden></p>`;
 
 // What a step's submit button says while its request is out: in the form that
@@ -6257,9 +6254,9 @@ function unsentOnScreen(form) {
 // lost, on the page itself or nowhere: a reader who moved it during the wait,
 // to read a post say, keeps it where they put it. And it does not scroll the
 // page: a reader who scrolled away during the wait stays where they are. The
-// notice saying what happened is at the top of the page, in view only of a
-// reader who is there. Until release, the form is in heldForms, and a redraw of
-// its page carries it across as it is (captureDraft, restoreDraft).
+// notice saying what happened is in the sticky header, so it is in view there
+// too. Until release, the form is in heldForms, and a redraw of its page
+// carries it across as it is (captureDraft, restoreDraft).
 function holdForm(form) {
   const controls = Array.from(form.elements).filter((control) => !control.disabled);
   const focused = form.contains(document.activeElement);
@@ -6997,8 +6994,8 @@ async function submitVerification(form) {
     if (!onVerifyPage()) return;
     if (ended) {
       drawVerifyStep();
-      // The reason, not the notice at the top, is brought into view: on a
-      // phone that is a screen above the form.
+      // The reason, which the step gives above its field, is brought into
+      // view.
       const why = document.getElementById("f-email-ended");
       if (why) why.scrollIntoView({ block: "center" });
       const input = document.getElementById("f-email");

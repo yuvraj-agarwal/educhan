@@ -672,12 +672,13 @@ properties and needs a browser check before the test changes.
   restored only alongside the file it was ticked for, and the badge box only for the
   badge it was ticked for.
 - **The content rules' answers** (see Content rules and held posts below) are given in
-  the form, never as a page change, because on a long thread the poster is looking at
-  the bottom of the page and not at its top. They go in the form's own notice
-  (`data-form-notice`, above the buttons; `showFormNotice`). Every other refusal of a
-  post stays in the page's `#notice`, after **Post anyway** too. The draft stays as it
-  was for a block and for support, and a held post empties the form as a published one
-  does.
+  the form, never as a page change, beside the text they are about. They go in the
+  form's own notice (`data-form-notice`, above the buttons; `showFormNotice`). Every
+  other refusal of a post stays in the page's `#notice`, after **Post anyway** too. That
+  notice is in the sticky header, because from the reply form of even a short thread the
+  top of the page is out of sight (`TestTheNoticeIsInTheStickyHeader`). The draft stays
+  as it was for a block and for support, and a held post empties the form as a published
+  one does.
   - **A block** is worded by `blockedMessage` (through `errorMessage`): the server's
     sentence, which says what it found and in which field, then the server's `match`,
     quoted. A refusal without the sentence gets this page's words for its rule.
@@ -986,7 +987,7 @@ properties and needs a browser check before the test changes.
   nothing pending (`NO_CODE_PENDING`, `CODE_EXPIRED`, `CODE_GUESSES_SPENT`: its own
   words, held to them by `TestClientKnowsWhenNoCodeIsPending`) goes back to the address
   step, which says why at the top of its form (`verifyStep.ended`, `CODE_ENDED_NOTES`)
-  and brings that into view, since on a phone the notice is a screen above it; a wrong
+  and brings that into view, just above the field the reader is then put in; a wrong
   code keeps the box. An expired code reaches a browser as `NO_CODE_PENDING`, not
   `CODE_EXPIRED`: the pending cookie lasts exactly as long as the code, so the browser
   has dropped it by then, and that note leads with expiry

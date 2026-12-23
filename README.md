@@ -1245,7 +1245,8 @@ view.
   waiting for a moderator, or that it has not gone up and where help is (the second not in
   a browser forgotten since the press); a post sent back for contact details is told only
   if its form comes back, as other refusals are. Every other refusal is said in the page's
-  notice, after **Post anyway** too.
+  notice, after **Post anyway** too; it sits in the header, which stays at the top of the
+  screen, so it can be read from the form however long the thread.
 - **Image cap**: the index and catalog show how many images a thread has, and on a server
   that takes images the thread view shows the count against its board's cap. A thread at the cap keeps its reply form
   with the image picker switched off and the reason beside it; if the cap is reached

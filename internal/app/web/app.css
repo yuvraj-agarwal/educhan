@@ -320,9 +320,14 @@ main[aria-busy="true"] { opacity: 0.55; transition: opacity 0.15s ease 0.15s; }
 
 /* Notices ----------------------------------------------------------------- */
 
+/* The page's notice is under the rows of the sticky header, so what it says is
+   in view wherever the page is scrolled to. One too long for a small screen
+   scrolls inside itself, so it never covers the page. */
 .notice {
-  width: min(var(--wrap), 100% - 2 * var(--gutter));
-  margin: 12px auto -4px;
+  width: calc(min(var(--wrap), 100%) - 2 * var(--gutter));
+  max-height: 40vh;
+  overflow-y: auto;
+  margin: 0 auto 10px;
   padding: 10px 12px;
   display: flex;
   align-items: flex-start;
@@ -702,8 +707,8 @@ button.link:hover { text-decoration: underline; }
   color: var(--text);
 }
 
-/* Why the form was refused, under its fields and above its buttons, where a
-   phone shows it: the notice at the top of the page is a screen above. */
+/* Why the form was refused, under its fields and above its buttons, next to the
+   button just pressed. */
 .verify-panel .verify-refused { color: var(--danger); }
 .verify-panel .verify-refused[hidden] { display: none; }
 .verify-panel .field input[aria-invalid="true"] { border-color: var(--danger); }

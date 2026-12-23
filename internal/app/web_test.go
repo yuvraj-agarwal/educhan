@@ -455,6 +455,48 @@ func TestNarrowScrollMarginsMatchTheHeaderWrap(t *testing.T) {
 	}
 }
 
+// The page's notice says why a post was refused: a cooldown, the captcha, no
+// answer. From the reply form of even a short thread the top of the page is out
+// of sight, on a phone and on a wide screen, so said there a refusal changed
+// nothing in view: the button's label flickered and no post appeared. So the
+// notice is in the header, which stays at the top of the screen, and a long one
+// scrolls inside itself, so that it can never cover the page.
+func TestTheNoticeIsInTheStickyHeader(t *testing.T) {
+	shell, err := fs.ReadFile(webFS(), "index.html")
+	if err != nil {
+		t.Fatalf("reading index.html: %v", err)
+	}
+	const notice = `<div class="notice" id="notice" role="alert" hidden></div>`
+	header := regexp.MustCompile(`(?s)<header class="site-header">.*?</header>`).Find(shell)
+	if !strings.Contains(string(header), notice) {
+		t.Errorf("index.html: the header does not hold the page's notice, %s:\n%s", notice, header)
+	}
+	if n := strings.Count(string(shell), `id="notice"`); n != 1 {
+		t.Errorf("index.html has %d elements with the notice's id, want one", n)
+	}
+
+	body, err := fs.ReadFile(webFS(), "app.css")
+	if err != nil {
+		t.Fatalf("reading app.css: %v", err)
+	}
+	css := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(body), "")
+	for selector, wants := range map[string][]string{
+		".site-header": {"position: sticky;", "top: 0;"},
+		".notice":      {"max-height: 40vh;", "overflow-y: auto;"},
+	} {
+		rules := regexp.MustCompile(`(?m)^\s*`+regexp.QuoteMeta(selector)+` \{([^}]*)\}`).FindAllStringSubmatch(css, -1)
+		if len(rules) != 1 {
+			t.Errorf("app.css has %d rules for %s alone, want one", len(rules), selector)
+			continue
+		}
+		for _, want := range wants {
+			if !strings.Contains(rules[0][1], want) {
+				t.Errorf("app.css: %s has no %q:\n%s", selector, want, rules[0][1])
+			}
+		}
+	}
+}
+
 func TestWebShellReferencesItsAssets(t *testing.T) {
 	body, err := fs.ReadFile(webFS(), "index.html")
 	if err != nil {
