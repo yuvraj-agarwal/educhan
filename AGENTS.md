@@ -1836,12 +1836,14 @@ curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO \
   once the map has doubled since the last sweep (`sweepAt`): a map of live cooldowns,
   which no sweep can shrink, swept on every record would cost every admission a pass over
   it while holding `admission` (`TestCooldownLimiterSweepsOnceEachTimeItDoubles`).
-- `EDUCHAN_TRUST_PROXY` is a hop count, not a boolean (`true` still means 1). `clientIP`
-  in `middleware.go` reads the Nth `X-Forwarded-For` entry **from the right**, because each
-  proxy appends and everything to the left is client-supplied; a chain shorter than the
-  configured depth or a non-IP entry falls back to the peer address. Setting it higher than
-  the real chain hands clients control of their own rate-limit bucket, their captcha
-  challenge count, and their poster ID when they send no poster key.
+- `EDUCHAN_TRUST_PROXY` is a count, not a boolean (`true` still means 1), and what it
+  counts is the entries the proxies in front append to `X-Forwarded-For`, not the
+  proxies: Google's load balancer is one and appends two. `clientIP` in `middleware.go`
+  reads the Nth entry **from the right**, because everything to the left of what the
+  proxies append is client-supplied; fewer entries than the count or a non-IP entry
+  falls back to the peer address. Setting it higher than what they append hands clients
+  control of their own rate-limit bucket, their captcha challenge count, and their
+  poster ID when they send no poster key.
 - Moderation is one shared key rather than accounts: `authorizeMod` in `moderation.go`
   is the single gate, so replacing it with real janitor roles later touches only that
   file. Deleting a post or thread removes the attachment blobs after the transaction

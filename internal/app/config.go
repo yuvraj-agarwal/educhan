@@ -28,10 +28,11 @@ type Config struct {
 	// PosterIDSaltEphemeral reports that no salt was configured and a random one
 	// was generated for this process.
 	PosterIDSaltEphemeral bool
-	// TrustedProxyHops is how many reverse proxies stand in front of the server,
-	// each appending the address it saw to X-Forwarded-For. Zero — the default —
-	// ignores the header entirely and keys on the peer address, which is the only
-	// safe reading for a server exposed directly. See clientIP.
+	// TrustedProxyHops is how many entries at the end of X-Forwarded-For the
+	// reverse proxies in front of the server wrote: one each for most of them,
+	// two for Google's load balancer. Zero — the default — ignores the header
+	// entirely and keys on the peer address, which is the only safe reading for
+	// a server exposed directly. See clientIP.
 	TrustedProxyHops int
 	// ThreadCooldown, PostCooldown, and UploadCooldown are the minimum intervals
 	// between two new threads, two replies, and two attachments from the same
@@ -352,9 +353,9 @@ func envBool(key string) (bool, error) {
 	return false, fmt.Errorf("%s: want a boolean, got %q", key, raw)
 }
 
-// envProxyHops reads the trusted proxy depth. It accepts a hop count, and the
-// booleans the setting used to take: "true" means the single proxy the original
-// flag implied, anything false-ish means none.
+// envProxyHops reads how many X-Forwarded-For entries to trust. It accepts a
+// count, and the booleans the setting used to take: "true" means the one entry
+// of the single proxy the original flag implied, anything false-ish means none.
 func envProxyHops(key string) (int, error) {
 	raw := strings.TrimSpace(os.Getenv(key))
 	switch strings.ToLower(raw) {
