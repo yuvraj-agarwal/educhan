@@ -1,13 +1,13 @@
 -- Held posts.
 --
 -- The content filter (filter.go) keeps some posts back for a moderator instead
--- of publishing them: a threat with a place or a time, self-harm encouragement
--- or method, and an age or location question paired with a private-contact
--- cue. A held post is stored like any other so that a moderator can read it and
--- approve or delete it, and until then it is in no public view and changes
--- nothing a reader can see: no thread, index, catalog or archive shows it, it
--- cannot be quoted or resolved, and its thread's counters and bump order are
--- as if it had not been sent.
+-- of publishing them: a likely threat, self-harm encouragement or method, and
+-- signs of grooming, such as an age or location question paired with a
+-- private-contact cue. A held post is stored like any other so that a moderator
+-- can read it and approve or delete it, and until then it is in no public view
+-- and changes nothing a reader can see: no thread, index, catalog or archive
+-- shows it, it cannot be quoted or resolved, and its thread's counters and bump
+-- order are as if it had not been sent.
 --
 -- held_reason is the rule's name and nothing more: not what matched, and not
 -- the text, which is already in body. Both columns are set together and

@@ -5,6 +5,7 @@ import (
 	"math"
 	"regexp"
 	"regexp/syntax"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strconv"
@@ -158,7 +159,24 @@ func newWindowSearch(src string) *search {
 // of it; anything else that reads a post plans them on first use.
 func prepareSearches() { searches.once.Do(planSearches) }
 
+// planningMemory is what the Go runtime is asked to stay within while the
+// searches are planned. Planning throws away several times what it keeps, and
+// left to itself the garbage collector lets that reach about 400 MiB, too near
+// all that a 512 MiB instance has; asked this, it collects a little more often
+// and planning takes no longer. The limit is a soft one: planning that needed
+// more would take more.
+const planningMemory = 240 << 20
+
 func planSearches() {
+	// A limit set lower than this one (GOMEMLIMIT) stays as it is.
+	if limit := debug.SetMemoryLimit(-1); limit > planningMemory {
+		debug.SetMemoryLimit(planningMemory)
+		defer debug.SetMemoryLimit(limit)
+	}
+	// What planning threw away goes back to the system at once, rather than
+	// over the next few minutes.
+	defer debug.FreeOSMemory()
+
 	p := newPlanner(numFamilies + searches.windows)
 	for _, s := range searches.all {
 		re, err := syntax.Parse(s.src, syntax.Perl)

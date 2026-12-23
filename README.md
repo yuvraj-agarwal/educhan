@@ -1013,17 +1013,17 @@ moderation action is.
 
 The filter runs in the server's own process and sends nothing anywhere, and what
 it costs grows in step with the length of the post. On one core of an Intel Xeon
-at 2.3 GHz, an ordinary post of 500 characters takes about 0.7 ms, one of the
-maximum length about 8 ms, and the slowest of the 155 bodies built to be slow,
-which `TestFilterCostIsBounded` holds to a bound, about 30 ms
+at 2.1 GHz, an ordinary post of 500 characters takes about 0.9 ms, one of the
+maximum length about 7 ms, and the slowest of the 155 bodies built to be slow,
+which `TestFilterCostIsBounded` holds to a bound, about 21 ms
 (`go test -run - -bench CheckContent ./internal/app` times maximum-length
 posts). A server prepares the rules once, in the background as it starts, which
-takes about 4 seconds of one core and up to about 370 MiB of memory, of which
-about 65 MiB stays in use. A post that arrives before that is done waits for it.
-A refused post costs no cooldown, so refusals are counted instead: after
-`EDUCHAN_REFUSAL_LIMIT` of them (10 by default) in a minute, a client's posts
-are answered `429` without being read until the minute is up (see [Flood
-control](#flood-control)).
+takes about 4 seconds of one core. The process reaches about 270 MiB of memory
+while it does, and holds about 130 MiB once it has. A post that arrives before
+that is done waits for it. A refused post costs no cooldown, so refusals are
+counted instead: after `EDUCHAN_REFUSAL_LIMIT` of them (10 by default) in a
+minute, a client's posts are answered `429` without being read until the minute
+is up (see [Flood control](#flood-control)).
 
 The web page answers each outcome in the posting form: a block gives the
 server's sentence, quotes what to remove and selects that copy in its field, and

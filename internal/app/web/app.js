@@ -3424,10 +3424,10 @@ function renderRules() {
           the part to take out. Take it out and post again.</li>
         <li>A post that might be a threat, that might hurt someone who is struggling (by
           telling them to hurt or kill themselves, say, or by talking about ways to do it), or
-          that asks someone's age or where they live and also asks to talk privately, waits
-          until a moderator has checked it, and so does one that asks their age or where they
-          live and has contact details in it, instead of being sent back. It only appears if
-          they approve it.</li>
+          that asks someone's age or where they live and also asks to talk privately, or that
+          looks for someone young to talk to, waits until a moderator has checked it, and so
+          does one that asks their age or where they live and has contact details in it,
+          instead of being sent back. It only appears if they approve it.</li>
         <li>If your post talks about wanting to hurt yourself or to die, you'll see
           <a href="#help">where to get help</a> first. You can still post it.</li>
       </ul>
@@ -3519,10 +3519,10 @@ const FAQ_SECTIONS = [
         <li><strong>Posts that wait for a moderator.</strong> A post that might be a threat,
           that might hurt someone who is struggling (by telling them to hurt or kill
           themselves, say, or by talking about ways to do it), or that asks someone's age or
-          where they live, or looks for someone of a certain age, and also asks to talk
-          privately or meet, is kept back until a moderator has checked it. So is one that asks
-          someone's age or where they live and has contact details in it, instead of being
-          sent back to you. It only appears if they approve it. Words you say someone else
+          where they live and also asks to talk privately or meet, or that looks for someone
+          young to talk to or meet, is kept back until a moderator has checked it. So is one
+          that asks someone's age or where they live and has contact details in it, instead of
+          being sent back to you. It only appears if they approve it. Words you say someone else
           said or sent you, like a threat you were sent or being told to hurt yourself, aren't
           read as yours when you say who sent or left them ("got this from an unknown
           number", "someone left this in my locker") or that you keep getting them ("i keep

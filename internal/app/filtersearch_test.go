@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"reflect"
 	"regexp/syntax"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"unicode"
@@ -244,6 +245,16 @@ func TestFilterSearchesMatchTheirRegexps(t *testing.T) {
 		if found[s] == 0 {
 			t.Errorf("search %.80q matched none of its own samples", s.String())
 		}
+	}
+}
+
+// TestPlanningLiftsItsMemoryLimit holds that the limit planning runs under
+// goes once it is done: left on, it would have the collector run without end
+// on a server that needs more.
+func TestPlanningLiftsItsMemoryLimit(t *testing.T) {
+	prepareSearches()
+	if limit := debug.SetMemoryLimit(-1); limit == planningMemory {
+		t.Errorf("planning left the runtime's memory limit at %d bytes", limit)
 	}
 }
 

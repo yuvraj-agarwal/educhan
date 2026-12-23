@@ -126,8 +126,8 @@ const defaultDBMaxConns = 3
 
 // defaultRefusalLimit is generous for a person, who is sent back once or twice
 // while taking a phone number out, and bounds what a script can make the
-// content rules cost: each check is milliseconds on an ordinary post, and the
-// slowest post that can be built costs a tenth of a second or more.
+// content rules cost: a check takes about a millisecond on an ordinary post and
+// tens of them on one built to be slow.
 const defaultRefusalLimit = 10
 
 // defaultMaxUploadBytes caps a single attachment. Imageboard posts are small;

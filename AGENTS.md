@@ -1305,8 +1305,9 @@ between the two, and what has to stay true.
   every one. `filtersearch.go` splits each pattern once into branches, finds every place
   a branch could start in one walk of a trie, and runs a copy of Go's regexp machine
   from those places alone. The plans are built once per process (about 4 seconds of one
-  core, with about 65 MiB kept), in the background from `Routes` (`prepareSearches`),
-  and a post that comes first waits for them; the README has the timings.
+  core), in the background from `Routes` (`prepareSearches`), and a post that comes
+  first waits for them; the README has the timings. `planningMemory` keeps what planning
+  throws away from filling a 512 MiB instance as it starts, and is lifted after.
   `TestFilterCostIsBounded` counts steps rather than time (`workPerByte`, `workPerChar`,
   and ten times the steps at most for eight times the text), so it does not depend on
   the machine. A new rule that trips it is rewritten, not given a bigger bound, and the
