@@ -82,6 +82,10 @@ const (
 	holdSelfHarm = "self_harm"
 )
 
+// holdReasons is every hold reason, as the moderator queue counts and lists
+// them.
+var holdReasons = []string{holdThreat, holdGrooming, holdSelfHarm}
+
 // The fields a block can name.
 const (
 	fieldSubject = "subject"

@@ -254,7 +254,7 @@ psql -h localhost -p 5432 -U educhan -d educhan \
 ```
 
 Flood control is on by default (`EDUCHAN_THREAD_COOLDOWN=30`, `EDUCHAN_POST_COOLDOWN=5`,
-`EDUCHAN_UPLOAD_COOLDOWN=15` seconds, and `EDUCHAN_REFUSAL_LIMIT=10` posts the content
+`EDUCHAN_UPLOAD_COOLDOWN=15` seconds, and `EDUCHAN_REFUSAL_LIMIT=60` posts the content
 rules send back per minute), so scripted loops will see `429` with a `Retry-After`
 header. Set them to `0` when a test needs to post rapidly, or to probe the content rules
 with many refused posts:
@@ -1308,6 +1308,9 @@ between the two, and what has to stay true.
   core), in the background from `Routes` (`prepareSearches`), and a post that comes
   first waits for them; the README has the timings. `planningMemory` keeps what planning
   throws away from filling a 512 MiB instance as it starts, and is lifted after.
+  `postReaders` lets no more posts be read at once than there are processors, or a
+  crowd of posts waiting for the plans would fill it instead
+  (`TestPostsWaitTheirTurnToBeRead`).
   `TestFilterCostIsBounded` counts steps rather than time (`workPerByte`, `workPerChar`,
   and ten times the steps at most for eight times the text), so it does not depend on
   the machine. A new rule that trips it is rewritten, not given a bigger bound, and the
@@ -1353,7 +1356,7 @@ between the two, and what has to stay true.
   file (`TestRefusedPostsCostNoCooldownAndStoreNoFile`,
   `TestContentRulesAndTheCaptcha`). It is counted by `refusalBudget` instead, because
   the rules are the most expensive thing a post does before it is stored: after
-  `EDUCHAN_REFUSAL_LIMIT` of them (10 by default) in a minute, on any board, that
+  `EDUCHAN_REFUSAL_LIMIT` of them (60 by default) in a minute, on any board, that
   client's posts are answered `429` unread until the minute is up
   (`TestRefusalsAreBudgetedPerClient`, `TestTheRefusalBudgetKeepsTheAnswer`). A held
   post spends its answer and starts its cooldowns as a published one does
@@ -1403,9 +1406,11 @@ between the two, and what has to stay true.
   not expired. Any other file is `404` with `no-store`, except to a request with the
   moderation key (`isModerator`), which gets it with `no-store` and never `immutable`
   (`TestHeldImagesAreServedOnlyToModerators`, `TestFilesWhoseRowsAreGoneAreNotServed`).
-- **The queue**, behind `authorizeMod`. `GET /api/held` answers `{"posts","total"}`:
-  threats first and then oldest first, so that a backlog of other holds cannot bury one,
-  at most `heldQueueLimit` (500) of them, with `total` counting every one
+- **The queue**, behind `authorizeMod`. `GET /api/held` answers
+  `{"posts","total","by_reason"}`: threats first and then oldest first, so that a
+  backlog of other holds cannot bury one, at most `heldQueueLimit` (500) of them, with
+  `total` counting every one and `by_reason` how many each reason holds; `?reason=`
+  lists one reason alone, so that a backlog of threats cannot bury the rest
   (`TestHeldQueuePutsThreatsFirstAndCountsEverything`).
   `POST /api/boards/{slug}/threads/{no}/posts/{post}/approve` publishes one.
   `ApprovePost` takes the board's row before the thread's, as posting does

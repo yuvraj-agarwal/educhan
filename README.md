@@ -1020,10 +1020,13 @@ which `TestFilterCostIsBounded` holds to a bound, about 21 ms
 posts). A server prepares the rules once, in the background as it starts, which
 takes about 4 seconds of one core. The process reaches about 270 MiB of memory
 while it does, and holds about 130 MiB once it has. A post that arrives before
-that is done waits for it. A refused post costs no cooldown, so refusals are
-counted instead: after `EDUCHAN_REFUSAL_LIMIT` of them (10 by default) in a
-minute, a client's posts are answered `429` without being read until the minute
-is up (see [Flood control](#flood-control)).
+that is done waits for it. No more posts are read at a time than the server has
+processors, and the rest wait their turn, so a crowd of long posts, even one
+that arrives as the server starts, takes hardly any more memory than one of
+them. A refused post costs no cooldown, so refusals are counted instead: after
+`EDUCHAN_REFUSAL_LIMIT` of them (60 by default) in a minute, a client's posts
+are answered `429` without being read until the minute is up (see [Flood
+control](#flood-control)).
 
 The web page answers each outcome in the posting form: a block gives the
 server's sentence, quotes what to remove and selects that copy in its field, and
@@ -1363,7 +1366,7 @@ the build needs, and the rest of the walkthrough.
 | `EDUCHAN_THREAD_COOLDOWN` | `30` (seconds) | Minimum interval between new threads from one client, per board |
 | `EDUCHAN_POST_COOLDOWN` | `5` (seconds) | Minimum interval between replies from one client, per board |
 | `EDUCHAN_UPLOAD_COOLDOWN` | `15` (seconds) | Minimum interval between attachments from one client, across all boards |
-| `EDUCHAN_REFUSAL_LIMIT` | `10` | Posts the content rules may send back to one client in a minute before its posts get `429` unread for the rest of it; `0` switches it off |
+| `EDUCHAN_REFUSAL_LIMIT` | `60` | Posts the content rules may send back to one client in a minute before its posts get `429` unread for the rest of it; `0` switches it off |
 | `EDUCHAN_LOG_FORMAT` | `text` | `text` or `json` structured logs |
 | `EDUCHAN_MEDIA_BACKEND` | `local` | Where attachments are stored: `local` or `gcs`; see [Storage backends](#storage-backends) |
 | `EDUCHAN_UPLOAD_DIR` | `./data/uploads` | Root the `local` backend writes originals and thumbnails to; ignored by `gcs` |
@@ -1489,11 +1492,14 @@ support screen, starts no cooldown either, so a poster told to take a phone
 number out can post again at once. A post that a cooldown would turn away is
 answered `429` before the rules read it, so a client cannot use the wait to
 learn what they would have said. Each post sent back is counted instead, and a
-client sent back `EDUCHAN_REFUSAL_LIMIT` times (10 by default) within a minute
+client sent back `EDUCHAN_REFUSAL_LIMIT` times (60 by default) within a minute
 of the first is answered `429` on every post, clean or not and without it being
-read, until that minute is up. A person correcting a post is sent back once or
-twice; the limit is there because reading a post is the expensive part of
-refusing it. `0` switches it off.
+read, until that minute is up. The limit is there because reading a post is the
+expensive part of refusing it. A person correcting a post is sent back once or
+twice, but a school or a phone network can put everyone it serves behind one
+address, and so in one count, so the default is more than anyone reaches by
+hand: a low one would let a single person there stop all the others posting. `0`
+switches it off.
 
 The cooldowns are keyed on client addresses, and so are the refusal budget and
 the [captcha](#captcha)'s count of challenges, each of which counts within one
@@ -1932,7 +1938,7 @@ janitor accounts, bans, and reports are still to come.
 | `POST` | `/api/boards/{slug}/threads/{no}/unlock` | Allow replies again |
 | `DELETE` | `/api/boards/{slug}/threads/{no}` | Delete a thread with every post and attachment |
 | `DELETE` | `/api/boards/{slug}/threads/{no}/posts/{post}` | Delete one post and its attachment |
-| `GET` | `/api/held` | The held-post queue, threats first and then oldest first, at most 500, with the total held |
+| `GET` | `/api/held` | The held-post queue, threats first and then oldest first, at most 500, with how many are held; `?reason=` lists one kind |
 | `POST` | `/api/boards/{slug}/threads/{no}/posts/{post}/approve` | Publish a held post |
 
 Deleting a post removes its stored image and thumbnail from the media store as
@@ -1941,17 +1947,20 @@ response reports as `"thread_deleted": true`. After a deleted reply the thread's
 reply and image counts are recounted from its published posts, so bump-limit
 state stays accurate.
 
-`GET /api/held` answers `{"posts":[…],"total":N}`, each post with `board`,
-`thread_no`, `no`, `is_op`, `held_reason` (`threat`, `grooming` or `self_harm`),
-`created_at`, `subject` (the thread's, for an opening post; empty for a reply),
-`name`, `tripcode`, `poster_id`, `body`, `badge` and `attachment` — everything a
-reader would see, so a moderator can decide from the queue alone and tell which
-of a thread's posters sent it. Threats come first, oldest first among them, and
-then every other held post oldest first: a threat may be meant for today, while
-every other held post is already harmless where it is, so a backlog of other
-holds can never push a threat off the first 500. `total` counts every held post,
-so a moderator can see how far behind the queue is. A held post's image is
-served to a request with the moderation key, as in [Held posts](#held-posts).
+`GET /api/held` answers `{"posts":[…],"total":N,"by_reason":{…}}`, each post
+with `board`, `thread_no`, `no`, `is_op`, `held_reason` (`threat`, `grooming` or
+`self_harm`), `created_at`, `subject` (the thread's, for an opening post; empty
+for a reply), `name`, `tripcode`, `poster_id`, `body`, `badge` and `attachment`
+— everything a reader would see, so a moderator can decide from the queue alone
+and tell which of a thread's posters sent it. Threats come first, oldest first
+among them, and then every other held post oldest first: a threat may be meant
+for today, while every other held post is already harmless where it is, so a
+backlog of other holds can never push a threat off the first 500. `total` counts
+every held post, so a moderator can see how far behind the queue is, and
+`by_reason` how many are held for each reason. `?reason=grooming` (or `threat`,
+or `self_harm`) lists and totals those alone, so that a backlog of threats keeps
+nothing else out of reach; any other reason answers `400`. A held post's image
+is served to a request with the moderation key, as in [Held posts](#held-posts).
 Approving answers `{"board","thread_no","post_no","approved":true}`, `409` with
 `{"error":"post is not held"}` for a published post, and `404` for one that is
 not in that thread. An approved reply takes its place in the thread by number

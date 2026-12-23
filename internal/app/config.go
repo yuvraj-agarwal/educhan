@@ -124,11 +124,15 @@ type Config struct {
 // with a pool of its own; deploy/README.md section 3 has the budget.
 const defaultDBMaxConns = 3
 
-// defaultRefusalLimit is generous for a person, who is sent back once or twice
-// while taking a phone number out, and bounds what a script can make the
-// content rules cost: a check takes about a millisecond on an ordinary post and
-// tens of them on one built to be slow.
-const defaultRefusalLimit = 10
+// defaultRefusalLimit is one a second, so that it bounds what a script can make
+// the content rules cost (a check takes about a millisecond on an ordinary post
+// and tens of them on one built to be slow) and nothing a person does by hand
+// reaches it. A lower limit would be enough for one person, who is sent back
+// once or twice while taking a phone number out, but a school or a phone network
+// can put everyone it serves behind one address, and so in one count: at ten,
+// one of them pressing Post on a phone number ten times would stop all the
+// others posting for the rest of the minute.
+const defaultRefusalLimit = 60
 
 // defaultMaxUploadBytes caps a single attachment. Imageboard posts are small;
 // 8 MiB comfortably covers a phone photo without inviting abuse.
