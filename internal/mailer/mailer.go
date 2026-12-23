@@ -7,8 +7,10 @@
 // transactional mail provider is another implementation of this interface
 // rather than a change to any handler.
 //
-// Nothing here persists anything. A Code exists for the length of one SendCode
-// call; educhan itself stores only an HMAC of the address it went to.
+// Nothing here stores anything itself. A Code exists for the length of one
+// SendCode call, though what the development sender prints is kept wherever the
+// server's output is collected. Of the address a code went to, educhan itself
+// stores only an HMAC and the institution's label.
 package mailer
 
 import (

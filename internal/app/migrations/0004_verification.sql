@@ -7,12 +7,12 @@
 -- deliberate omissions carry it:
 --
 --   * No email column. The uniqueness key is HMAC(EDUCHAN_VERIFY_SECRET,
---     normalised address); the address itself is never written anywhere.
+--     normalised address); the address itself is never written to the database.
 --   * No reference to posts or threads. There is no foreign key, and no column
 --     either table could be joined on but the label a post's badge copies,
 --     which matches every row of that institution at once: a badge on a post
 --     says that somebody at that institution wrote it, and names the row only
---     where the institution has no other.
+--     where no other of them was valid on the day of the post.
 --   * No created_at, and no "last used" of any kind. An issuance timestamp
 --     correlates with the posts made just after it, and a use timestamp
 --     correlates with a specific post, so neither is recorded. expires_at is
@@ -61,6 +61,6 @@ CREATE INDEX IF NOT EXISTS verification_credentials_expires_idx ON verification_
 
 -- The badge a post was made with, copied from the credential at posting time.
 -- It is a label, not a reference: it matches every stored row of its
--- institution at once, and names a row only where its institution has no
--- other.
+-- institution at once, and names a row only where no other of them was valid on
+-- the day of the post.
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS badge TEXT NOT NULL DEFAULT '';

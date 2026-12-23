@@ -884,8 +884,9 @@ func TestNoEmailAddressReachesTheDatabase(t *testing.T) {
 }
 
 // The tables are arranged so that holding all of them still does not say who
-// posted what. A foreign key, or a column that could be joined on, would undo
-// that quietly — so the shape itself is asserted.
+// posted what, beyond the label a badge copies. A foreign key, or a column that
+// could be joined on, would undo that quietly — so the shape itself is
+// asserted.
 func TestVerificationTablesCannotBeJoinedToPosts(t *testing.T) {
 	h := verifyServer(t, nil)
 

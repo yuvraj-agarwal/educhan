@@ -706,16 +706,17 @@ func TestAcceptsGzip(t *testing.T) {
 
 // absoluteBadgePromise is the promise the site must not make about the badge:
 // that nobody, the server included, can get from a badged post back to an
-// address. It is true of what educhan keeps, and the Verify page and the FAQ
-// say so, with its limits: whoever holds the server secret can test any address
-// they think of, timing can tie a badged post to its verification, a badge that
-// is its institution's only stored one names its row on the posts made under
-// it, and every badged post carries the credential, whose id finds the stored
-// row. Words that say no one can make that link at all or that there is no way
-// to, that the badge is not linked to its poster or to you, or that two posts
-// with the same badge are no more linked than any two, are a promise the code
-// does not keep.
-var absoluteBadgePromise = regexp.MustCompile(`(?i)\b(?:server|operator) included\b|\bwork(?:s|ed)? back from\b|\btrac(?:e|ed|ing) back\b|\b(?:cannot|can't|can never) be (?:linked|traced|connected)\b|\bnot (?:linked|traceable|connected) to (?:(?:this|the|its|a|any|your) (?:poster|post|(?:email )?address)|you)\b|\b(?:no one|nobody)\b[^.]*\bcan (?:ever )?(?:work|trace|link|connect)\b|\bno way to get from\b|\bno more linked\b`)
+// address. What the Verify page and the FAQ say instead is that nothing kept
+// with a post points to an address, and then where that stops: whoever holds
+// the server secret can test any address they think of, the badge's label
+// narrows a post down to the people of its institution who held one, at times
+// to one of them, its timing can tie it to its verification, and whoever
+// records what is sent sees the credential on every badged post, whose id finds
+// the stored row. Words that say no one can make that link at all or that there
+// is no way to, that the badge is not linked to its poster or to you, or that
+// two posts with the same badge are no more linked than any two, are a promise
+// the code does not keep.
+var absoluteBadgePromise = regexp.MustCompile(`(?i)\b(?:server|operator) included\b|\bwork(?:s|ed)? back from\b|\btrac(?:e|ed|ing) back\b|\b(?:cannot|can't|can never) be (?:linked|traced|connected|tied)\b|\bnot (?:linked|traceable|connected|tied) to (?:(?:this|the|its|a|any|your) (?:poster|post|(?:email )?address)|you)\b|\b(?:no one|nobody)\b[^.]*\bcan (?:ever )?(?:work|trace|link|connect|tie|find|tell)\b|\bno way to (?:get from|trace|link|connect|tie)\b|\bno more linked\b`)
 
 func TestSiteNeverPromisesTheBadgeCannotBeTraced(t *testing.T) {
 	// The pattern has to catch the wording it exists for, and the wording the
@@ -735,6 +736,12 @@ func TestSiteNeverPromisesTheBadgeCannotBeTraced(t *testing.T) {
 		"There is no way to get from a post to your address.",
 		"Your badge is not linked to your email address.",
 		"No one can ever link a post to you.",
+		"Nobody can tie a post to you.",
+		"Your badged posts can't be tied to you.",
+		"The badge is not tied to your address.",
+		"There is no way to trace a badged post to you.",
+		"Nobody can find your address from a badged post.",
+		"No one can tell which badged posts are yours.",
 	} {
 		if !absoluteBadgePromise.MatchString(phrase) {
 			t.Fatalf("absoluteBadgePromise does not match %q", phrase)
@@ -744,7 +751,7 @@ func TestSiteNeverPromisesTheBadgeCannotBeTraced(t *testing.T) {
 		"so nothing kept with a post points to your address",
 		"So nothing stored with a badged post points to your email address",
 		"school students included",
-		"Institutional email verified; the address is not kept with the post",
+		"Institutional email verified; the address itself is never stored",
 		"not linked to your other posts unless you give them the same name",
 		"nobody can crack it offline by trying guesses on their own computer",
 	} {
@@ -772,7 +779,7 @@ func TestSiteNeverPromisesTheBadgeCannotBeTraced(t *testing.T) {
 	for name, wants := range map[string][]string{
 		"app.js": {
 			"so nothing kept with a post points to your address",
-			`title="Institutional email verified; the address is not kept with the post"`,
+			`title="Institutional email verified; the address itself is never stored"`,
 		},
 		"index.html": {"The address itself is never stored."},
 	} {
@@ -791,37 +798,56 @@ func TestSiteNeverPromisesTheBadgeCannotBeTraced(t *testing.T) {
 // says what was just done instead.
 func TestForgettingTheBrowserIsSaidAsDone(t *testing.T) {
 	said := jsString(t, appScript(t), "BROWSER_FORGOTTEN")
-	if !strings.HasPrefix(said, "This browser was forgotten") || strings.Contains(said, "no longer holds") {
+	if !strings.HasPrefix(said, "This browser was forgotten") || !strings.Contains(said, "held then") ||
+		strings.Contains(said, "holds") {
 		t.Errorf("BROWSER_FORGOTTEN is %q; want what was forgotten, not what the browser holds now", said)
 	}
 }
 
-// The limits the Verify page and the FAQ state have to be true of a server that
-// runs only what this repository runs by itself. The nightly clean-up is
-// educhan -sweep, a separate process someone has to schedule, so the copy may
-// mention it only as something the server might run, never as "the next" one.
-// The check on a guessed address finds a stored row, which outlives a badge the
-// browser forgot or that ran out, and a code request's row too, so the copy may
-// not say it finds only who "has a badge". The address checked is one the
-// operator brings: "an address they can list" reads as if the server could list
-// addresses. After a nightly sweep, the timing match needs no other credential
-// of the institution from that day still stored, not one issuance or one
-// address that day: two confirmations from one address leave one row, and an
-// address that verifies again on a later day moves its row to a later expiry,
-// so the copy states no condition for it rather than one narrower than the
-// rows. And each stored row keeps its label, so a badge that is its
-// institution's only stored one names its row on the posts made under it, on
-// any day, while that lasts: the copy says so, with a verb of its own and not
-// as "every post", since posts under a credential since deleted carry the same
-// label. The match is made when someone looks, so it takes in every post the
-// poster has badged, those from before theirs was the only one included: the
-// copy may not read as covering only the posts made while it lasts. That label
-// is also why the hash table may not be said to have "no link to any post" or
-// "nothing in it that points" to one: it has no column that points to one, and
-// the sole-badge limit is the exception. Both places say it in the same words.
-// The address check is said in one short sentence.
+// The Verify page and the FAQ each say what is kept of a verified address and
+// what the badge does not hide, and both have to be true of a server that runs
+// only what this repository runs by itself:
+//
+//   - The row kept for a badge holds the address's hash, the institution's
+//     label, an expiry and a hash of the credential's id, so the copy may not
+//     say that only a hash is kept. The label is also why the table may not be
+//     said to have "no link to any post" or "nothing in it that points" to one:
+//     what it lacks is a column that points to a post.
+//   - The check on an address finds a stored row, which outlives a badge the
+//     browser forgot or that ran out, and a code request's row too, so the copy
+//     may not say it finds only who "has a badge". The hash is a keyed one but a
+//     fast one, and whoever runs the server holds the key, so the copy has to
+//     say that a whole list of addresses can be checked and not only one at a
+//     time. The list is one the operator brings: "an address they can list"
+//     reads as if the server could list addresses.
+//   - An expired row stays until the next verification anyone completes deletes
+//     it, and a backup taken before then keeps its copy. The nightly clean-up
+//     only rewrites it, and is educhan -sweep, a separate process someone has
+//     to schedule: the copy may mention that as something the server might run,
+//     never as "the next" one.
+//   - After a nightly sweep, the timing match needs no other credential of the
+//     institution from that day still stored, not one issuance or one address
+//     that day: two confirmations from one address leave one row, and an
+//     address that verifies again on a later day moves its row to a later
+//     expiry. So the copy states no condition for it rather than one narrower
+//     than the rows.
+//   - How far a badge's label narrows a post down depends on which rows of its
+//     institution are stored when someone looks, on the days their expiries
+//     give, on the day of the post, and on what narrows the other posts that
+//     share its ID in the thread. Each attempt to list the cases left one out,
+//     and so told a reader their posts were safer than they are. So the copy
+//     says what makes it easier, that this grows with time as other rows expire
+//     or move to a later day, gives the plainest case, and names no point at
+//     which it stops working: no "only while", no second badge that puts an end
+//     to the matter.
+//   - A credential's posts in one thread share an ID, so what ties one of them
+//     to its poster, or narrows it down, does the same to the others there.
+//   - Someone who records the requests has the address in a code request, and the
+//     client's network address on that request and on every post, badged or not.
+//     The last limit may not cover the badged posts alone, nor read as if it
+//     held for someone who never gave an address.
 func TestBadgeLimitsSayWhatTheServerDoes(t *testing.T) {
-	said := regexp.MustCompile(`\s+`).ReplaceAllString(appScript(t), " ")
+	said := regexp.MustCompile(`\s+`).ReplaceAllString(withoutComments(appScript(t)), " ")
 	for _, wrong := range []string{
 		"the next nightly clean-up",
 		"has a badge.",
@@ -829,12 +855,17 @@ func TestBadgeLimitsSayWhatTheServerDoes(t *testing.T) {
 		"the only one at your",
 		"address they can list",
 		"works on any day",
-		"only one address",
+		"only one address at your",
 		"so can every post",
-		"or a list of them",
 		"the posts you badge can be tied",
 		"no link to any post",
 		"nothing in it that points",
+		"keeps only a scrambled fingerprint",
+		"could tie your badged posts to your address",
+		"with or without the badge",
+		"is the only badge from your",
+		"can still be narrowed down",
+		"any on a whole list, has a badge",
 	} {
 		if strings.Contains(said, wrong) {
 			t.Errorf("app.js says %q", wrong)
@@ -842,27 +873,51 @@ func TestBadgeLimitsSayWhatTheServerDoes(t *testing.T) {
 	}
 	cleanUp := regexp.MustCompile(`(\S+ \S+ \S+) nightly clean-up`)
 	for _, m := range cleanUp.FindAllStringSubmatch(said, -1) {
-		if !strings.HasSuffix(m[1], "runs a") {
+		if !strings.HasSuffix(m[1], " runs a") && !strings.HasSuffix(m[1], " run a") {
 			t.Errorf("app.js says %q, which assumes the server runs a nightly clean-up", m[0])
 		}
 	}
-	// The Verify page and the FAQ each state the limits once, in the same words
-	// apart from who runs the site.
-	for _, want := range []string{
-		"Whoever runs this server can check any address they think of for a badge or a code request, even one since forgotten or expired.",
-		"The people who run this site can check any address they think of for a badge or a code request, even one since forgotten or expired.",
-		"and your other badged posts in that thread, to you if they check your address.",
-		"While yours is the only badge from your institution the server keeps, any post you have badged can be tied to you the same way.",
-		"While yours is the only badge from your university or college the site keeps, any post you have badged can be tied to you the same way.",
+	// What is kept, and every limit, once on each page. The words differ only
+	// where the two pages name the server, its operator or the institution
+	// differently.
+	for _, page := range []struct {
+		name  string
+		wants []string
+	}{
+		{"the Verify page", []string{
+			"what is kept is a keyed hash of it, with your institution's name, an expiry and a hash of the badge's random " +
+				"number, in a table with no column that points to any post or thread.",
+			"Whoever runs this server can take any address they think of, or a whole list of them, and find out which have a " +
+				"badge or have asked for a code. That works even after you forget the badge: its record is deleted only after " +
+				"it expires, the next time anyone verifies an address, and backups can hold a copy for a while after that.",
+			"If they check your address, they may also be able to tie your badged posts to you. The fewer people from your " +
+				"institution had a badge when you posted, the easier that is: if you were the only one, the post can only be " +
+				"yours. It also gets easier later, as other people's badges run out or they verify again. A post you badge " +
+				"soon after verifying can be picked out by its timing. And your badged posts in a thread share an ID, so " +
+				"whatever gives one of them away gives them all away.",
+			"All of this is about what the server keeps: someone who changes it, or records what is sent to it, could tie " +
+				"your posts, badged or not, to the address you give here.",
+		}},
+		{"the FAQ", []string{
+			"The server keeps a scrambled fingerprint of it, so that one address holds one badge at a time, with the " +
+				"institution's name, an expiry date and a fingerprint of the badge's random number, in a table with no column " +
+				"that points to any post or thread.",
+			"The people who run this site can take any address they think of, or a whole list of them, and find out which " +
+				"have a badge or have asked for a code. That works even after you forget the badge: its record is deleted only " +
+				"after it expires, the next time anyone verifies an address, and backups can hold a copy for a while after that.",
+			"If they check your address, they may also be able to tie your badged posts to you. The fewer people from your " +
+				"university or college had a badge when you posted, the easier that is: if you were the only one, the post can " +
+				"only be yours. It also gets easier later, as other people's badges run out or they verify again. A post you " +
+				"badge soon after verifying can be picked out by its timing. And your badged posts in a thread share an ID, so " +
+				"whatever gives one of them away gives them all away.",
+			"All of this is about what the site keeps: someone who changes the server, or records what is sent to it, could " +
+				"tie your posts, badged or not, to the address you gave.",
+		}},
 	} {
-		if !strings.Contains(said, want) {
-			t.Errorf("app.js does not say %q", want)
+		for _, want := range page.wants {
+			if n := strings.Count(said, want); n != 1 {
+				t.Errorf("app.js says %q %d times, want once, on %s", want, n, page.name)
+			}
 		}
-	}
-	// Both describe the hash table in the same words: a column that points to
-	// a post, not a label, is what neither may claim the table has.
-	table := "in a table with no column that points to any post or thread."
-	if n := strings.Count(said, table); n != 2 {
-		t.Errorf("app.js says %q %d times, want once on the Verify page and once in the FAQ", table, n)
 	}
 }

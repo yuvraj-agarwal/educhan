@@ -30,9 +30,10 @@ are not built yet.
 ## Verified Anonymity
 
 A poster can prove they hold an address at a real institution and carry a badge
-for it — `[Verified: IIT Bombay]` — while posting as anonymously as everybody
-else. It is entirely optional, off by default on every individual post, and
-switched off for the whole server unless `EDUCHAN_VERIFY_SECRET` is set.
+for it — `[Verified: IIT Bombay]` — without the address itself ever being
+written to the database. It is entirely optional, off by default on every
+individual post, and switched off for the whole server unless
+`EDUCHAN_VERIFY_SECRET` is set.
 
 ```
   you@iitb.ac.in   + "I confirm I am 18 or over"
@@ -152,14 +153,15 @@ property above, and it is worth paying here:
   `web/lib/` are pinned by hash instead), so the exception is never quietly
   added.
 - **A stolen credential is worth very little.** It lets its holder post under
-  that institution's label until it expires, and under the poster ID the owner's
-  badged posts have in each thread: in a thread the holder posts in with it, the
+  that institution's label, without the captcha, until it expires or its owner
+  verifies the same address again, and under the poster ID the owner's badged
+  posts have in each thread: in a thread the holder posts in with it, the
   holder's badged posts look like the owner's, and the holder can tell which
   badged posts there are the owner's. There is no account behind it, no list of
-  the owner's posts, no settings, no contact details, and no way to get from it
-  to the address that earned it — it contains a label, a timestamp, and a random
-  number. Compare it to a session cookie, which is what the alternative would
-  effectively have been.
+  the owner's posts, no settings, no contact details, and nothing in it that
+  gives the address that earned it — it contains a label, a timestamp, and a
+  random number. Compare it to a session cookie, which is what the alternative
+  would effectively have been.
 
 Sending the badge in a header rather than a cookie also removes the CSRF
 question from posting entirely: a cross-site form submission carries no header a
@@ -222,19 +224,19 @@ tab's own before the tab sees it, which goes with it: storage has no way to
 remove a value only if it is still there.
 
 A badge is a weak thing to inherit: it grants posting under an institution's
-label and under the poster ID the owner's badged posts have in each thread, so
-that in a thread the next user posts in with it, their badged posts look like
-the owner's and show them which badged posts there are the owner's. There is no
-account, no list of the owner's posts, and no route back to the address that
-earned it — and the remembered posting name already sat in `localStorage` beside
-it. But it is not nothing, and the honest framing is a trade: a persistent
-credential that makes the TTL real, against a browser that now holds something
-worth forgetting on the way out.
+label, without the captcha, and under the poster ID the owner's badged posts
+have in each thread, so that in a thread the next user posts in with it, their
+badged posts look like the owner's and show them which badged posts there are
+the owner's. There is no account, no list of the owner's posts, and nothing in
+it that gives the address that earned it — and the remembered posting name
+already sat in `localStorage` beside it. But it is not nothing, and the honest
+framing is a trade: a persistent credential that makes the TTL real, against a
+browser that now holds something worth forgetting on the way out.
 
 ### The privacy property, exactly
 
-The design goal is that **no one — the operator included — can link a badge to
-an email address or to a poster's other posts.** Concretely, this is what an
+The design goal is that **nothing educhan keeps links a badge to an email
+address or to a poster's other posts.** It is met only in part: this is what an
 operator with full database access, root on the machine, and the server secret
 can and cannot work out.
 
@@ -246,13 +248,17 @@ the credential, whose random id is the key (as its SHA-256) of the stored row
 that also holds the address's keyed hash. Whoever records that header and holds
 the database can tie each badged post they see to that row; with the server
 secret they can test a guessed address against it, and with the poster-ID salt
-find that credential's badged posts in every thread. Nor is what follows a
-promise about a database set to log statements with their parameters
-(`log_statement`, `log_min_duration_statement`, or an extension such as
-pgaudit): every badged post looks its row up by the SHA-256 of its credential's
-id, and every code request and confirmation writes the address's keyed hash, so
-such a log ties each of them to its row, with a time. PostgreSQL leaves all of
-these off by default; leave them off.
+find that credential's badged posts in every thread. A post made without the
+badge carries no credential, but it carries the browser's poster key, the same
+one in every thread, and whoever records the requests sees the network address
+and the browser it comes from. A code request from the same ones carries the
+email address, so one such match covers every post made with that key. Nor is
+what follows a promise about a database set to log statements with their
+parameters (`log_statement`, `log_min_duration_statement`, or an extension such
+as pgaudit): every badged post looks its row up by the SHA-256 of its
+credential's id, and every code request and confirmation writes the address's
+keyed hash, so such a log ties each of them to its row, with a time. PostgreSQL
+leaves all of these off by default; leave them off.
 
 **What they can see**
 
@@ -261,16 +267,16 @@ these off by default; leave them off.
 - When a credential was issued: to the interval between two posts, for as long
   as those posts exist, whatever the nightly sweep does. The verification tables
   themselves, once the sweep has run, say only the *day*: the stored expiry is
-  counted from the end of the day the credential was issued in, a day that
-  runs from 05:00 UTC to 05:00 UTC, so that it ends after the nightly sweep;
-  the sweep deletes the codes that expired unconfirmed, whose expiries are the
-  only other times in the tables; PostgreSQL keeps no sample of their values;
-  and the sweep rewrites the credentials so that the transaction id PostgreSQL
-  keeps on every row is the sweep's rather than the issuance's, which says of
-  a credential of the day it ran in only that it came before the sweep. The
-  spent [captcha](#captcha) a code request leaves behind is in a table of its
-  own, which the sweep prunes but neither rewrites nor vacuums: it dates itself
-  only to a UTC calendar day (its challenge's expiry rounded up to the next UTC
+  counted from the end of the day the credential was issued in, a day that runs
+  from 05:00 UTC to 05:00 UTC, so that it ends after the nightly sweep; the
+  sweep deletes the codes that expired unconfirmed, whose expiries are the only
+  other times in the tables; PostgreSQL keeps no sample of their values; and the
+  sweep rewrites the credentials so that the transaction id PostgreSQL keeps on
+  every row is the sweep's rather than the issuance's, which says of a
+  credential of the day it ran in only that it came before the sweep. The spent
+  [captcha](#captcha) a code request leaves behind is in a table of its own,
+  which the sweep prunes but neither rewrites nor vacuums: it dates itself only
+  to a UTC calendar day (its challenge's expiry rounded up to the next UTC
   midnight), not to the credential day, and holds nothing that points at the
   request or the credential, though the transaction id it was written with lies
   beside the request's own until the row is deleted, a day or so later, and in
@@ -295,12 +301,12 @@ these off by default; leave them off.
   row, which can be the one the sweep's own rewrite wrote to; [Transaction ids,
   and the nightly rewrite](#transaction-ids-and-the-nightly-rewrite) says
   exactly when. In the application's log, for as long as it is kept, to the
-  second, because the request line for `POST /api/verify/confirm` and a bare
-  `verification issued` line each carry a time. Neither the gaps nor those lines
-  say which institution or address the credential was for
+  millisecond or finer, because the request line for `POST /api/verify/confirm`
+  and a bare `verification issued` line each carry a time. Neither the gaps nor
+  those lines say which institution or address the credential was for
   (`TestIssuanceIsLoggedWithoutTheInstitution`), but a badged post made soon
   after an issuance does name the institution, and its time is kept to the
-  second too. So an issuance followed by a badged post ties that post to its
+  microsecond. So an issuance followed by a badged post ties that post to its
   stored record — the one row with that label and that expiry day — on any day
   no other credential its institution issued that day is still stored, however
   many were issued at other institutions; and, while the row still carries its
@@ -310,14 +316,19 @@ these off by default; leave them off.
   dates the row to just before the post. The post brings the poster's other
   badged posts in its thread with it, by their shared poster ID. The posts' gaps
   keep that possible for as long as the posts are kept; the request log adds the
-  second for as long as it is kept.
+  moment for as long as it is kept.
 - Which posts carry which badge, because a badge is displayed on the post.
 - How many stored credentials each institution has, because every row keeps its
   label, and that label is the badge a post displays. Where only one row carries
   an institution's label, every post showing that badge is that row's, on any
   day and in every thread, but for posts made under a credential that has since
   expired and been deleted; a guessed address that matches the row then names
-  their poster. Where a few rows carry it, each such post is one of theirs.
+  their poster. Where a few rows carry it, each such post is one of theirs, and,
+  unless it was made under a credential since replaced or deleted, only of those
+  issued by the day it was made and not expired by then, since a row's expiry
+  gives the day it was issued: a post made before all but one of them were
+  issued is then that one's, and so are its poster's other badged posts in that
+  thread, which share its ID.
 - Which badged posts in one thread came from the same credential, because they
   share a poster ID there, as any poster's posts in a thread do. In different
   threads the same credential's IDs differ.
@@ -327,15 +338,17 @@ these off by default; leave them off.
   in flight, so it also shows an address that asked for a code whose row has not
   yet been deleted; and a credential's row is left by Forget in the browser and
   outlasts its expiry, until a verification anyone completes after that deletes
-  it. Nothing limits how many addresses they try: with the secret and the
-  database, any list they can draw up — a class roster, a staff directory, a
-  pattern of roll numbers — can be hashed and matched offline. This is inherent
-  to a uniqueness key and is the sharpest edge of the design. It answers "is
+  it, and stays in a backup taken before then for as long as the backup is kept.
+  Nothing limits how many addresses they try: with the secret and the database,
+  any list they can draw up — a class roster, a staff directory, a pattern of
+  roll numbers — can be hashed and matched offline. This is inherent to a
+  uniqueness key and is the sharpest edge of the design. It answers "is
   you@iitb.ac.in verified?" and "who on this list is verified?" — it does not
   answer "who is verified?" for an address nobody thought to list, nor "which
   posts are theirs?" except for a post tied to its record by the issuance times
-  above, or the posts made under a credential that is its institution's only
-  stored one.
+  above, or by the label where that record is its institution's only stored
+  credential or the only one of them valid on the day of the post, and for the
+  same poster's other badged posts in that thread.
 
 **What they cannot do**
 
@@ -347,8 +360,8 @@ these off by default; leave them off.
   Cloud Run, that is a log. A test (`TestNoEmailAddressReachesTheDatabase`)
   verifies the whole flow and then searches every column of every table for it,
   with positive controls so it cannot pass by failing to look.
-- Link a credential to a post from anything stored, beyond the label of an
-  institution's one stored credential (above). The credential carries a label,
+- Link a credential to a post from anything stored, beyond what the issuance
+  times and the badge's label give away (above). The credential carries a label,
   an expiry, and a random identifier — nothing derived from the address but its
   institution. Posts store the badge as text and hold no reference to the record
   it came from.
@@ -361,33 +374,36 @@ these off by default; leave them off.
   one issued on the day the sweep ran in, which ends after it, that it came in
   the 22 hours of that day before the sweep. But the issuance times above are
   enough on some days: neither the gaps among the posts' transaction ids nor the
-  log's lines name an institution, but a badged post soon after an issuance
-  does, and that ties the post to a single record on a day no other credential
-  its institution issued that day is still stored, or, while the record still
-  carries its own transaction id, on any day no other stored credential of its
-  institution carries one between the record's and the post's.
+  log's lines for an issuance name an institution, but a badged post soon after
+  an issuance does, and that ties the post to a single record on a day no other
+  credential its institution issued that day is still stored, or, while the
+  record still carries its own transaction id, on any day no other stored
+  credential of its institution carries one between the record's and the post's.
 - Group a poster's requests by their badge. The credential is sent only on
   badged submissions, the posts that display it and the attempts the server
   refused, so an operator watching the request layer sees it there and on
   nothing else. On those requests it does identify the credential's stored row.
-- Join the two. There is no foreign key, and no column but the badge label,
-  between the verification tables and `posts` or `threads`; `TestVerificationTablesCannotBeJoinedToPosts`
-  asserts the exact column list of both tables so a future migration cannot
-  quietly add one. The one value the two sides share is the label a post's badge
-  copies, which joins a post only to all its institution's rows at once (above).
+- Join the two. There is no foreign key, and no shared column but the badge
+  label, between the verification tables and `posts` or `threads`;
+  `TestVerificationTablesCannotBeJoinedToPosts` asserts the exact column list of
+  both tables so a future migration cannot quietly add one. The one value the
+  two sides share is the label a post's badge copies, which joins a post only to
+  all its institution's rows at once (above).
 - Recompute a badged post's poster ID. It is derived from the random id inside
   the credential as the poster presents it; the database holds only that id's
   SHA-256, and no derivation from anything in the verification tables
   reproduces it (`TestBadgedPosterIDCannotBeRecomputedFromTheDatabase`).
-- Link two badged posts in different threads to each other, beyond the issuance
-  times above, or the one stored credential of their institution (above). Their
-  poster IDs differ, and two posts showing the same institution say only that.
-  **To a reader, a badge narrows you to your institution — that is the whole of
-  what it discloses, and it is not nothing at a small one. To an operator, it
-  narrows you to that institution's stored credentials.**
+- Link two badged posts in different threads to each other, beyond what the
+  issuance times and the badge's label give away (above). Their poster IDs
+  differ, and two posts showing the same institution say only that. **To a
+  reader, a badge narrows you to your institution — that is the whole of what it
+  discloses, and it is not nothing at a small one. To an operator, it narrows
+  you to that institution's stored credentials, and, unless you have verified
+  again since, to those of them valid on the day you posted.**
 
 Rotating `EDUCHAN_VERIFY_SECRET` invalidates every credential and orphans every
-uniqueness key, so everyone re-verifies and their old rows match nothing.
+uniqueness key, so everyone re-verifies and their old rows match nothing under
+the new secret.
 
 ### Transaction ids, and the nightly rewrite
 
@@ -796,8 +812,7 @@ suffix in the file is marked reviewed or not checked yet: 4 of its 34 suffixes
 are reviewed (`edu`, `ac.uk`, `ac.in` and `edu.au`), and the other 30 are not
 checked yet, which in the file's words means they were not checked and may still
 admit schools. No EU member-state suffixes are listed while the site does not
-target the EU.
-`EDUCHAN_VERIFY_DOMAINS` points at a file that **replaces** the
+target the EU. `EDUCHAN_VERIFY_DOMAINS` points at a file that **replaces** the
 built-in list rather than extending it, so a deployment sees exactly what it
 configured.
 
@@ -1122,7 +1137,7 @@ The JSON API (`-d '{"body":"…"}'`) still works for text-only posts.
 | Index | Paginated, newest bump first, showing each thread's opening post and last three replies |
 | Catalog | Every live thread on one page as excerpt tiles with thumbnails; an excerpt shows a spoiler as `[spoiler]`, never what it hides |
 | Attachments | One image per post and a per-board cap per thread, validated by magic bytes, thumbnailed at upload, served from `/media/…`; off unless switched on, and `GET /api/site` says which |
-| Verification | Optional institutional badge from a six-digit code handed to a mail sender. No mail is sent yet: the only sender in the repository is the development one, which prints the code and the address to the server's stdout and needs `EDUCHAN_MAIL_DEV=1`, and the deploy script leaves verification switched off. The address is never written to the database, only a keyed hash of it, and nothing stored with a post points to its verification record, though timing can tie the two: until the nightly sweep, in backups taken before it or in the write-ahead log, and afterwards on a day no other credential its institution issued that day is still stored; and where an institution has only one stored credential, its label alone ties that credential's posts to it ([The privacy property, exactly](#the-privacy-property-exactly)) |
+| Verification | Optional institutional badge from a six-digit code handed to a mail sender. No mail is sent yet: the only sender in the repository is the development one, which prints the code and the address to the server's stdout and needs `EDUCHAN_MAIL_DEV=1`, and the deploy script leaves verification switched off. The address is never written to the database, only a keyed hash of it, and nothing stored with a post points to its verification record, though timing can tie the two: until the nightly sweep, in backups taken before it or in the write-ahead log, and afterwards on a day no other credential its institution issued that day is still stored; and where an institution has only one stored credential, its label alone ties that credential's posts to it; where it has more, a post made on a day only one of them was valid is still tied to that one, unless it was made under a credential since replaced or deleted ([The privacy property, exactly](#the-privacy-property-exactly)) |
 | Captcha | A self-hosted proof-of-work puzzle in ALTCHA's protocol on every unbadged post and code request, solved by the browser while the post is written; off unless `EDUCHAN_CAPTCHA_SECRET` is set, and `GET /api/site` says which |
 | Content rules | Posts with contact details or ID numbers are sent back with what to take out; possible threats, self-harm encouragement and grooming cues are held for a moderator; crisis language is answered once with a support message. Keyword patterns, with the gaps that implies |
 | Moderation | Sticky, lock, and delete a post or a whole thread, approve held posts, plus creating and reconfiguring boards, behind a shared moderation key |
@@ -1291,8 +1306,8 @@ Accept-Encoding`; the fonts are compressed already. JSON from the API is not com
 - **Backend**: Go 1.22 standard library HTTP server, `pgx` for PostgreSQL
 - **Database**: PostgreSQL 16, versioned SQL migrations applied on startup
 - **Front end**: HTML/CSS/JS with no framework and no build step, served from the Go binary; highlight.js and KaTeX are vendored for code and maths, and ALTCHA's PBKDF2 worker for the captcha
-- **Deployment**: multi-stage Docker build onto a distroless base, built by Cloud Build into Artifact Registry; Cloud Run with Cloud SQL and Cloud Storage (see [Deployment](#deployment))
-- **Planned**: Gemini API + Cloud Vision for moderation, Cloud CDN + Cloud Armor
+- **Deployment**: multi-stage Docker build onto a distroless base, built by Cloud Build into Artifact Registry; Cloud Run with Cloud SQL and Cloud Storage, behind an Application Load Balancer with Cloud Armor once the site has a domain of its own (see [Deployment](#deployment))
+- **Planned**: Gemini API + Cloud Vision for moderation, Cloud CDN
 
 ## Running locally
 
@@ -1785,7 +1800,7 @@ that overwrites the header with just the peer address are each a single hop.
 | `POST` | `/api/threads/{id}/posts` | Reply by thread primary key |
 | `GET` | `/api/verify` | Whether verification is configured — `{"enabled"}`. It does not read your credential |
 | `POST` | `/api/verify/request` | Ask for a code — `{"email","adult","captcha"}`; `"adult"` must be `true` |
-| `POST` | `/api/verify/confirm` | Exchange a code for a credential — `{"code"}`; returns `{"credential","label","expires_at"}` |
+| `POST` | `/api/verify/confirm` | Exchange a code for a credential — `{"code"}`; returns `{"enabled","verified","credential","label","expires_at"}` |
 | `GET` | `/media/original/{path}` | Full-size attachment |
 | `GET` | `/media/thumb/{path}` | Thumbnail |
 
@@ -2046,18 +2061,11 @@ gcloud run jobs update educhan-sweep --image "$IMAGE" --region "$REGION"   # onl
 ```
 
 The first deploy is longer, because it is what establishes the configuration that
-later deploys inherit — the runtime service account, the Cloud SQL instance, and
-the secrets. `bash deploy/first-deploy.sh PROJECT_ID`, run in Cloud Shell, does
-all of it, the archive sweeper Job included; by hand it is:
-
-```bash
-gcloud run deploy educhan --image "$IMAGE" --region "$REGION" \
-  --service-account "$RUN_SA" \
-  --add-cloudsql-instances "$CLOUDSQL_INSTANCE" \
-  --set-secrets "DATABASE_URL=educhan-database-url:latest,EDUCHAN_POSTER_ID_SALT=educhan-poster-id-salt:latest,EDUCHAN_MOD_KEY=educhan-mod-key:latest" \
-  --set-env-vars "EDUCHAN_TRUST_PROXY=1,EDUCHAN_MEDIA_BACKEND=gcs,EDUCHAN_GCS_BUCKET=$MEDIA_BUCKET,EDUCHAN_GCS_PREFIX=media,EDUCHAN_LOG_FORMAT=json,EDUCHAN_UPLOADS_ENABLED=false" \
-  --allow-unauthenticated
-```
+later deploys inherit — the runtime service account, the Cloud SQL instance, the
+secrets, and the settings the service runs with. `bash deploy/first-deploy.sh
+PROJECT_ID`, run in Cloud Shell, does all of it, the archive sweeper Job
+included. The same `gcloud run deploy` by hand is in
+[`deploy/README.md` section 2.6](deploy/README.md#26-deploy).
 
 One-time project setup — enabling the APIs, creating the repository and the
 account the service runs as, and granting the first roles — is in
@@ -2078,13 +2086,19 @@ and `DATABASE_URL` becomes an ordinary TCP connection string.
 
 Four things need setting for a real deployment, and the deploy guide covers
 each: `EDUCHAN_POSTER_ID_SALT` has to be a stable secret or poster IDs differ
-between instances; `EDUCHAN_TRUST_PROXY` is `1` behind Cloud Run's front end;
-media belongs in Cloud Storage — `EDUCHAN_MEDIA_BACKEND=gcs` with an
-`EDUCHAN_GCS_BUCKET` and `EDUCHAN_GCS_PREFIX`, which the sweeper Job must match
-exactly, because the container filesystem does not outlive the container; and
-Cloud Run's request logs, which carry every visitor's IP, must be excluded from
-Cloud Logging before the service takes traffic (deploy guide section 2.8), or
-the promise that IPs are not logged does not hold.
+between instances; `EDUCHAN_TRUST_PROXY` is `1` behind Cloud Run's front end
+and `2` behind the load balancer that puts the site on its own domain, where
+the deploy script sets it only while `run.app` is closed to the public (deploy
+guide section 2.10); media belongs in Cloud Storage —
+`EDUCHAN_MEDIA_BACKEND=gcs` with an `EDUCHAN_GCS_BUCKET` and
+`EDUCHAN_GCS_PREFIX`, which the sweeper Job must match exactly, because the
+container filesystem does not outlive the container; and Cloud Run's request
+logs, and the load balancer's once there is one, which carry every visitor's
+IP, must be excluded from Cloud Logging before the service takes traffic
+(deploy guide section 2.8), or the promise that IPs are not logged does not
+hold. The posting [captcha](#captcha) is on where `EDUCHAN_CAPTCHA_SECRET` is
+set, which the deploy script does; `make cloud-deploy` carries over only what
+the service already has (deploy guide section 2.4).
 
 ### The archive sweeper
 

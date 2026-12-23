@@ -176,8 +176,9 @@ func posterSourceFor(granted badgeGrant, key, ip string) posterSource {
 }
 
 // posterID derives the short per-thread identifier shown next to a post. It is
-// stable for one source within one thread and unlinkable across threads, which
-// is what keeps a discussion followable without deanonymising anyone.
+// stable for one source within one thread and, to a reader, unlinkable across
+// threads, which is what keeps a discussion followable without deanonymising
+// anyone.
 //
 // It is a courtesy, not proof of anything: the poster key is chosen by the
 // client, so a poster can take a fresh ID whenever they like, as they always

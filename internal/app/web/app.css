@@ -683,6 +683,7 @@ button.link:hover { text-decoration: underline; }
 }
 
 .verify-note.muted { color: var(--muted); }
+.empty + .verify-note { margin-top: 16px; }
 
 .verify-panel {
   max-width: 68ch;

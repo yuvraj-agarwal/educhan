@@ -1348,12 +1348,12 @@ function revealImageSpoiler(button) {
 }
 
 // verifiedBadgeHTML renders the institution a post was signed with. It says
-// where the poster is, and deliberately nothing else: to a reader, two posts
-// carrying the same badge share that institution and nothing more. What the
-// server's records can tie together is set out in README.md, under "The privacy
-// property, exactly".
+// where the poster is, and deliberately nothing else: to a reader, two posts in
+// different threads carrying the same badge share that institution and nothing
+// more. What the server's records can tie together is set out in README.md,
+// under "The privacy property, exactly".
 function verifiedBadgeHTML(label) {
-  return `<span class="badge verified" title="Institutional email verified; the address is not kept with the post">Verified: ${esc(label)}</span>`;
+  return `<span class="badge verified" title="Institutional email verified; the address itself is never stored">Verified: ${esc(label)}</span>`;
 }
 
 // The image limit badge marks a thread that has filled up. On a board whose
@@ -1544,9 +1544,9 @@ function formHTML({ kind, slug, thread = null, open = false }) {
 function badgeOptionHTML(held) {
   if (!held) return "";
   return `<label class="sage"><input type="checkbox" name="badge" aria-describedby="f-badge-hint" /> post with ${verifiedBadgeHTML(held.label)}</label>
-       <span class="hint" id="f-badge-hint">A badged post gets its own ID in each thread. A name or
-         tripcode you also use without the badge would tie those posts to it, so the badge starts
-         with the name empty.</span>`;
+       <span class="hint" id="f-badge-hint">Your badged posts share an ID of their own in each
+         thread. A name or tripcode you also use without the badge would tie your other posts to
+         them, so ticking the box empties the Name field.</span>`;
 }
 
 // badgeOffered is the number (from readBadge) of the badge a posting form's
@@ -3034,18 +3034,33 @@ const VERIFY_INTRO = `
   <p class="verify-note">
     Verifying proves you hold an address at a recognised institution and earns
     you an optional badge. The address itself is never stored: what is kept is
-    a keyed hash of it, in a table with no column that points to any post or
-    thread. The badge you get carries only the institution, an expiry and a
-    random number, so nothing kept with a post points to your address. The
+    a keyed hash of it, with your institution's name, an expiry and a hash of
+    the badge's random number, in a table with no column that points to any post
+    or thread. The badge you get carries only the institution, an expiry and
+    that random number, so nothing kept with a post points to your address. The
     random number is what keeps your ID the same within a thread on the posts
-    you badge. It is not made from your address. There are limits. Whoever
-    runs this server can check any address they think of for a badge or a code
-    request, even one since forgotten or expired. Timing can also tie a post
-    you badge soon after verifying, and your other badged posts in that thread,
-    to you if they check your address. While yours is the only badge from your
-    institution the server keeps, any post you have badged can be tied to you
-    the same way. All of this is a promise about what is kept, not about
-    someone who changes the server or records what is sent to it.
+    you badge. It is not made from your address.
+  </p>
+  <p class="verify-note">
+    There are limits. Whoever runs this server can take any address they think
+    of, or a whole list of them, and find out which have a badge or have asked
+    for a code. That works even after you forget the badge: its record is
+    deleted only after it expires, the next time anyone verifies an address, and
+    backups can hold a copy for a while after that.
+  </p>
+  <p class="verify-note">
+    If they check your address, they may also be able to tie your badged posts
+    to you. The fewer people from your institution had a badge when you posted,
+    the easier that is: if you were the only one, the post can only be yours. It
+    also gets easier later, as other people's badges run out or they verify
+    again. A post you badge soon after verifying can be picked out by its
+    timing. And your badged posts in a thread share an ID, so whatever gives one
+    of them away gives them all away.
+  </p>
+  <p class="verify-note">
+    All of this is about what the server keeps: someone who changes it, or
+    records what is sent to it, could tie your posts, badged or not, to the
+    address you give here.
   </p>
   <p class="verify-note muted">
     The badge is off by default on every post, and is sent to the server only
@@ -3071,8 +3086,8 @@ function verifyViewHTML() {
   if (!v.enabled) {
     return `
       <div class="board-head"><h1>Institutional verification</h1></div>
-      ${VERIFY_INTRO}
       <p class="empty">${v.answered ? "Verification is not configured on this server." : esc(UNREACHABLE)}</p>
+      ${VERIFY_INTRO}
       ${forgetBrowserHTML()}`;
   }
 
@@ -3139,7 +3154,7 @@ function verifyViewHTML() {
           in this browser and stays until it expires or you forget it &mdash;
           closing the tab does not discard it. Verifying the same address again
           cancels this badge on the server. Verifying a different address only
-          replaces it in this browser, and this one stays valid until it
+          replaces it in this browser, and the old badge stays valid until it
           expires.
         </p>
         <div class="verify-forget">
@@ -3545,8 +3560,8 @@ const FAQ_SECTIONS = [
           campus network. Once it no longer needs it for that, it clears it out the next time
           it tidies up.</li>
         <li>educhan never asks for your email address unless you want a badge, and even then
-          it keeps only a scrambled fingerprint of it, never the address itself
-          (<a href="#faq-badge">more about the badge</a>).</li>
+          it keeps a scrambled fingerprint of it and the name of your university or college,
+          never the address itself (<a href="#faq-badge">more about the badge</a>).</li>
         <li>Each post has an ID that's the same for all your posts in one thread and different
           in every other, so people can follow a conversation without following you around
           the site (<a href="#faq-ids">more about IDs</a>).</li>
@@ -3588,20 +3603,27 @@ const FAQ_SECTIONS = [
         <li>To use it, tick <strong>post with</strong> the badge on the posting form. It's off
           by default, and it's sent only with the posts you tick it on.</li>
       </ol>
-      <p>The address itself is never stored. The server keeps only a scrambled fingerprint of
-        it, so that one address holds one badge at a time, in a table with no column that
-        points to any post or thread. The badge holds the institution's name, an expiry date
-        and a random number, and nothing about you. So nothing stored with a badged post
-        points to your email address, or to the posts you make without the badge &mdash;
-        unless you give both the same name or tripcode, which would show they're yours. That's
-        why the Name field empties when you tick the badge.</p>
-      <p>This has limits. The people who run this site can check any address they think of
-        for a badge or a code request, even one since forgotten or expired. Timing can also
-        tie a badged post you make soon after verifying, and your other badged posts in that
-        thread, to you if they check your address. While yours is the only badge from your
-        university or college the site keeps, any post you have badged can be tied to you the
-        same way. All of this is a promise about what is kept, not about someone who changes
-        the server or records what is sent to it.</p>
+      <p>The address itself is never stored. The server keeps a scrambled fingerprint of it, so
+        that one address holds one badge at a time, with the institution's name, an expiry date
+        and a fingerprint of the badge's random number, in a table with no column that points
+        to any post or thread. The badge holds the institution's name, an expiry date and that
+        random number, and nothing else about you. So nothing stored with a badged post points
+        to your email address, or to the posts you make without the badge &mdash; unless you
+        give both the same name or tripcode, which would show they're yours. That's why the
+        Name field empties when you tick the badge.</p>
+      <p>This has limits. The people who run this site can take any address they think of, or
+        a whole list of them, and find out which have a badge or have asked for a code. That
+        works even after you forget the badge: its record is deleted only after it expires, the
+        next time anyone verifies an address, and backups can hold a copy for a while after
+        that.</p>
+      <p>If they check your address, they may also be able to tie your badged posts to you. The
+        fewer people from your university or college had a badge when you posted, the easier
+        that is: if you were the only one, the post can only be yours. It also gets easier
+        later, as other people's badges run out or they verify again. A post you badge soon
+        after verifying can be picked out by its timing. And your badged posts in a thread
+        share an ID, so whatever gives one of them away gives them all away.</p>
+      <p>All of this is about what the site keeps: someone who changes the server, or records
+        what is sent to it, could tie your posts, badged or not, to the address you gave.</p>
       <p>On a shared computer, use <strong>Forget this browser</strong> on the
         <a href="/verify#forget-browser">Verify</a> page before you leave. The badge stays in
         that browser for whoever uses it next, and so do the key your IDs are made from and
