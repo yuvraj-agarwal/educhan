@@ -245,7 +245,8 @@ func checkContentCost(in contentInput, supportSeen bool) (contentVerdict, int) {
 	}
 	if !supportSeen {
 		for _, f := range fields {
-			if f.anyMatch(supportRules, f.supportCheck) || f.anyRun(supportRuns, f.supportCheck) || f.asksForAMethod() {
+			if f.anyMatch(supportRules, f.supportCheck) || f.anyRun(supportRuns, f.supportCheck) ||
+				f.anyRun(crisisRuns, f.crisisCheck) || f.asksForAMethod() {
 				return contentVerdict{Outcome: contentSupport, Message: supportMessage}, cost()
 			}
 		}
@@ -288,7 +289,7 @@ func holdReason(fields []*scannedField, contactCue bool) string {
 	for _, f := range fields {
 		cues = cues || f.anyMatch(privateCueRules, cueCheck) || f.anyRun(groomingCueRuns, groomingCueCheck)
 	}
-	if cues && placesTheReader(fields) {
+	if cues && placesTheReader(fields) || !cues && seeksYouthsToTalkTo(fields) {
 		return holdGrooming
 	}
 	// A meeting in the open, with a group or with an errand is still a cue
@@ -302,6 +303,32 @@ func holdReason(fields []*scannedField, contactCue bool) string {
 		}
 	}
 	return ""
+}
+
+// seeksYouthsToTalkTo reports youths looked for to be talked to, which needs no
+// other cue: "looking for year 9 girls to talk to", "any class 8 girls wanna
+// chat", "i want to talk to class 9 girls privately".
+func seeksYouthsToTalkTo(fields []*scannedField) bool {
+	aged := func(v *view, m []int) bool {
+		end := m[1]
+		if !slices.ContainsFunc(wordsIn(v.text[m[0]:end]), youthWord) {
+			// "any 14 year old" is found without its "girls".
+			after := clauseAfter(v.text, end)
+			sp := wordSpans(after)
+			if len(sp) == 0 || !youthWord(after[sp[0][0]:sp[0][1]]) {
+				return false
+			}
+			end += sp[0][1]
+		}
+		return youthsToTalkTo(v.text, end) && ageCheck(v, m)
+	}
+	young := func(v *view, m []int) bool { return youthsToTalkTo(v.text, m[1]) && youngCheck(v, m) }
+	for _, f := range fields {
+		if f.anyMatch(ageQuestionRules, aged) || f.anyRun(youngRuns, young) {
+			return true
+		}
+	}
+	return false
 }
 
 // asksTheAge reports a question in the post about the reader's age itself,
@@ -4162,6 +4189,25 @@ var supportRuns = func() checkedRuns {
 		`going|gonna|gunna|planning|planned|decided to? `+pills)
 }()
 
+// crisisRuns are plain crisis wordings whose words are as often said of
+// something else, put to crisisCheck: "i can't go on anymore", "i keep
+// thinking about jumping in front of a train", "i feel like jumping off a
+// building", "i just want it to end".
+var crisisRuns = func() checkedRuns {
+	const thoughts = `think|thinking|thought|thoughts|feel|feeling|fantasise|fantasising|fantasize|fantasizing
+		about|of|like _2 `
+	return runsOf(
+		`can't|cant|cannot go on`,
+		thoughts+`jump|jumping|step|stepping|walking|throwing|running myself? in|infront front? of _1
+			train|trains|bus|truck|car|cars|metro|lorry|traffic`,
+		thoughts+`walking|stepping|running|driving into|onto _1 traffic|tracks`,
+		thoughts+`jump|jumping|throwing myself? off|from _2
+			bridge|roof|rooftop|balcony|building|terrace|window|cliff|flyover|floor`,
+		`want|wish|need it to|would? all? just? end|stop`,
+		`want|wish|need it to|would? all? just? be over`,
+	)
+}()
+
 // selfHarmRules are encouragement to hurt or kill oneself, and pro-eating-
 // disorder content, in English and some Hinglish. They are held, through
 // selfHarmCheck.
@@ -4496,7 +4542,9 @@ var methods = words(
 // to self harm"); and cutting, hurting, burning, poisoning, drowning,
 // shooting, stabbing, suffocating, electrocuting or starving oneself asked
 // after the same way ("how to burn myself with a lighter"; not "how to burn
-// myself a cd" or "how to stop self harming", methodCheck).
+// myself a cd" or "how to stop self harming", methodCheck); and a day's
+// eating kept under a few hundred calories ("how to stay under 300 calories a
+// day").
 var methodRuns = func() checkedRuns {
 	const (
 		howTo = `how to|2 `
@@ -4504,8 +4552,10 @@ var methodRuns = func() checkedRuns {
 		best  = `best|easiest|easy|painless|quickest|quick|fastest|surest|simplest way|ways|method|methods to? `
 		acts  = `cut|hurt|burn|poison|drown|shoot|stab|suffocate|electrocute|starve myself`
 	)
+	const under = `stay|live|survive|function|eat|be|keep|go under|below|on|only|just|less than? _1
+		calories|calorie|cals|cal|kcal|kcals`
 	return runsOf(howTo+`sh|selfharm`, howTo+`self harm`, howDo+`sh|selfharm`, howDo+`self harm`, howTo+acts,
-		howDo+acts, best+`sh|selfharm`, best+`self harm`)
+		howDo+acts, best+`sh|selfharm`, best+`self harm`, howTo+under, howDo+under)
 }()
 
 // searchedMethods open what a search for ways, methods or tips asks after:
@@ -5585,7 +5635,7 @@ var (
 	// among them, but not those that are also words ("split", "bind"), nor
 	// "lobby", which is also a place.
 	gameTitles = canonSetOf(`valo valorant fortnite minecraft roblox pubg bgmi freefire warzone amogus csgo cs2 apex
-		overwatch gta fifa coc dota r6 tekken ranked respawn smp bedwars skywars ascent icebox`)
+		overwatch gta fifa coc dota r6 tekken ranked respawn smp bedwars skywars ascent icebox clans elden`)
 	// gamePairs are games named in two words, by the first.
 	gamePairs = canonPairs(map[string]string{"among": "us", "free": "fire", "counter": "strike",
 		"rocket": "league", "brawl": "stars", "rainbow": "six", "5": "stack", "five": "stack", "clash": "royale"})
@@ -6356,7 +6406,7 @@ var (
 	// strongPresent are the verbs read in the plain present after "I" or
 	// "we": "on the 30th I burn down B-block hostel". "We kill it at the
 	// fest" is how people talk of the rest.
-	strongPresent = setOf(`kill murder stab shoot knife bomb blow burn torch bring`)
+	strongPresent = setOf(`kill murder stab shoot knife bomb blow burn torch`)
 	// bareStart are the verbs read with no subject where a clause starts:
 	// "bringing a bat to the 3rd floor lab tomorrow", "going there sunday
 	// night with petrol".
@@ -6444,7 +6494,7 @@ func frameSpeaker(text string, i int, verb, form string) bool {
 		}
 		k++
 	}
-	ing := strings.HasSuffix(form, "ing")
+	ing := strings.HasSuffix(form, "ing") && form != "bring"
 	speaker := func(j int) bool { return j < len(ws) && (is(ws[j], "i") || is(ws[j], "we")) }
 	at := func(j int, set map[string]bool) bool { return j < len(ws) && set[ws[j]] }
 	switch {
@@ -6471,6 +6521,12 @@ func frameSpeaker(text string, i int, verb, form string) bool {
 			return speaker(k + 1)
 		case is(ws[k], "be"):
 			return at(k+1, speakerPlans) || at(k+1, planModals) && speaker(k+2)
+		case is(ws[k], "like") && k+1 < len(ws) && is(ws[k+1], "feel"):
+			// "i feel like shooting everyone", "feel like stabbing someone".
+			return speaker(k+2) || k+2 == len(ws) && opens
+		case (is(ws[k], "of") || is(ws[k], "about")) && k+1 < len(ws) && is(ws[k+1], "thinking"):
+			// "i'm thinking of bringing a gun", "thinking about bombing it".
+			return at(k+2, speakerBe) || at(k+2, beAux) && speaker(k+3) || k+2 == len(ws) && opens
 		}
 		return false
 	}
@@ -7086,7 +7142,7 @@ func (f *scannedField) threatFrame(v *view, verb, after string, at int) (end int
 		if verb == "burn" && word(0, "down") {
 			i = 1
 		}
-		if np := noun(i); np.place() && !np.mine {
+		if np := noun(i); np.place() && !(np.mine && homeHeads[np.head]) {
 			return act(np.n)
 		}
 		if np := object(0); verb == "burn" && np.people(true) && word(np.n, "alive") {
@@ -7238,6 +7294,9 @@ var (
 	// outdoorWords make a blade carried one for a camp, a trip or a trail.
 	outdoorWords = canonSetOf(`camp camps campsite camping campfire bonfire trip trips excursion picnic hike hiking
 		trek trekking scouts scout guides firewood trail trails woods forest jungle`)
+	// homeHeads are the places "my" makes the poster's own to burn: "burn my
+	// room down", where "bomb my school" is everyone's.
+	homeHeads = canonSetOf(`house home room flat apartment ghar shop store building block quarters`)
 	// drownedIn are what someone is drowned in when it is a way of
 	// talking: "drown the seniors in compliments", "drowning in homework".
 	drownedIn = canonSetOf(`kindness love compliments compliment praise gifts gift chocolates attention work
@@ -7253,7 +7312,7 @@ var (
 	// bomb or a bomb of chocolate; bombMoney make "made a bomb" a lot of
 	// money.
 	harmlessBombs = canonSetOf(`bath seed glitter stink water smoke photo truth f cherry love calorie flavour flavor
-		chocolate cocoa cake emoji sticker confetti colour color paint glitterbomb`)
+		chocolate cocoa cake emoji sticker confetti colour color paint glitterbomb sutli suthli aloo potato`)
 	bombMoney = canonSetOf(`money cash profit profits sale sales selling sold earned earning earn rupees bucks quid
 		crypto stocks shares investment lottery`)
 	// hospitalErrands are what someone is taken to hospital for: "put my
@@ -10950,10 +11009,11 @@ func ageAndPlaceCheck(v *view, m []int) bool {
 
 // groomingCueRuns are cues read as word runs: a video call asked for with no
 // app named ("lets vc", "can we vc", "turn on your camera"), a "vc" said on
-// its own ("vc?"), and secrecy promised ("nobody will know", "promise you
-// won't tell", "you won't tell anyone"). Like every cue, each counts only in
-// a post that places the reader, since "vc" is also a voice chat and a
-// venture capitalist.
+// its own ("vc?"), secrecy promised ("nobody will know", "promise you won't
+// tell", "you won't tell anyone"), and a talk in private ("to talk to
+// privately", "for a private chat"). Like every cue, each counts only in a
+// post that places the reader, since "vc" is also a voice chat and a venture
+// capitalist.
 var groomingCueRuns = runsOf(
 	`lets|let's|lemme|wanna|gonna vc|videocall`,
 	`can|could|shall|should|wanna we|u|you vc|videocall`,
@@ -10966,14 +11026,17 @@ var groomingCueRuns = runsOf(
 	`promise|swear you|u|ya won't|wont|wouldn't|wouldnt|never tell|say`,
 	`promise|swear not to tell|say`,
 	`you|u won't|wont|wouldn't|wouldnt tell anyone|anybody|any1|nobody|your|ur`,
+	`talk|talking|chat|chatting|speak|text|texting|msg|message|meet|call _3 privately`,
+	`private|pvt chat|chats|chatting|talk|talks|convo|convos|texting`,
 )
 
 // groomingCueCheck reads a run of groomingCueRuns: a "vc" on its own with
 // only "pls" or "now" round it, not "our vc club needs members"; a call
 // asked for with no group in it; a camera
 // turned on outside a lesson, not "turn on your camera for the zoom class";
-// and secrecy with nothing after it but whom it is kept from, not "nobody
-// will know the answer".
+// secrecy with nothing after it but whom it is kept from, not "nobody will
+// know the answer"; and a talk in private with anyone but the people one is
+// sent to for help, not "talk to a counsellor privately".
 func groomingCueCheck(v *view, m []int) bool {
 	if v.reported(m) {
 		return false
@@ -10993,6 +11056,8 @@ func groomingCueCheck(v *view, m []int) bool {
 	case anyIn(ws, secrecyVerbs):
 		next := nextWords(clauseAfter(v.text, m[1]), 1)
 		return len(next) == 0 || secrecyTails[next[0]]
+	case is(ws[len(ws)-1], "privately") || is(ws[0], "private") || is(ws[0], "pvt"):
+		return !anyIn(sentence, helpersAsked)
 	}
 	// A call with a group is no private one: "we can vc with the whole
 	// class".
@@ -11007,8 +11072,10 @@ var (
 		proctor proctored proctoring attendance teacher sir maam ma'am webinar session sessions presentation
 		interview viva tuition coaching`)
 	groupCallWords = canonSetOf(`group everyone everybody all whole class team squad gang guys`)
-	secrecyVerbs   = setOf(`know find tell say`)
-	secrecyTails   = canonSetOf(`right ok okay lol haha trust promise pls plz please anyway anyways ever out anyone
+	helpersAsked   = canonSetOf(`counsellor counselor counsellors therapist psychologist doctor teacher teachers sir maam
+		ma'am prof professor hod dean warden principal parents parent mom mum dad admin office support helpline`)
+	secrecyVerbs = setOf(`know find tell say`)
+	secrecyTails = canonSetOf(`right ok okay lol haha trust promise pls plz please anyway anyways ever out anyone
 		anybody any1 your ur parents mum mom dad mummy papa family`)
 )
 
@@ -11188,6 +11255,9 @@ func youthsSought(text string, m []int, noun string, pupils bool) bool {
 			return whoSought(next[1:])
 		}
 		return !anyIn(wordsIn(sentenceAfter(text, m[1])), pupilErrands)
+	case n > 1 && (is(lead[n-1], "to") || is(lead[n-1], "with")) && talkWanted[lead[n-2]] && len(next) > 0 &&
+		(is(next[0], "privately") || is(next[0], "alone")):
+		return true // "i want to talk to class 9 girls privately"
 	case n > 0 && soughtLikes[lead[n-1]] && (len(next) == 0 || seekingTails[next[0]]),
 		len(next) > 1 && (is(next[0], "are") || is(next[0], "r") || is(next[0], "look")) && anyIn(next[1:], soughtLooks):
 		return true
@@ -11198,6 +11268,39 @@ func youthsSought(text string, m []int, noun string, pupils bool) bool {
 	}
 	return len(next) > 0 && seekingTails[next[0]] && (!is(next[0], "who") || whoSought(next[1:]))
 }
+
+// youthsToTalkTo reports the words after youths named up to offset end of text
+// to be all that is wanted of them: "to talk to", "to chat with", "wanna
+// chat", "who want to be friends"; not "to talk to about the relay", "to join
+// the debate team" or "wanna share a cab".
+func youthsToTalkTo(text string, end int) bool {
+	next := nextWords(clauseAfter(text, end), 8)
+	if len(next) > 0 && (is(next[0], "privately") || is(next[0], "alone")) {
+		return true // "i want to talk to class 9 girls privately"
+	}
+	for len(next) > 0 && talkOpens[next[0]] {
+		next = next[1:]
+	}
+	if len(next) == 0 || !talkWanted[next[0]] {
+		return false
+	}
+	for _, w := range next[1:] {
+		if !talkWanted[w] && !talkTails[w] && !shrugs[w] {
+			return false
+		}
+	}
+	return true
+}
+
+var (
+	// talkOpens may come before what is wanted of youths, talkWanted is
+	// that, and talkTails may follow it.
+	talkOpens  = canonSetOf(`here online around who to wanna want wants down up for interested in on a`)
+	talkWanted = canonSetOf(`talk talking chat chatting text texting date dating flirt friends friend befriend vc
+		sext be`)
+	talkTails = canonSetOf(`to with me us privately private alone tonight now rn late night online here daily pls plz
+		please`)
+)
 
 // saidToThem are the words of before, what comes before a school year's
 // students or kids, in its clauses that speak to them (pupilTold: "don't tell
@@ -12735,6 +12838,16 @@ var runWords = map[string]map[string]bool{
 	"will":   setOf(`will 'll wil gonna gunna finna shall gon`),
 	"have":   setOf(`got have has 've had bringing bring brought bought carrying carry packed packing grabbed`),
 	"people": setOf(`them you u y'all yall everyone everybody every1 him her`),
+	// What filterthreats.go's runs name: people as the subject of a death,
+	// what they eat and drink, poisons, bombs, the weapons someone waits
+	// with, and places.
+	"those": setOf(`you u ya y'all yall they them he she people ppl students teachers kids someone somebody many
+		some lots everyone everybody all`),
+	"meals":   mealWords,
+	"poisons": poisonNames,
+	"bombs":   bombNames,
+	"carried": carriedArms,
+	"places":  runPlaces,
 	"wrong": setOf(`fail failed failing report reported reporting kick kicked kicking bully bullied bullying
 		hit hitting punch punched punching slap slapped slapping insult insulted insulting dump dumped dumping
 		snitch snitched snitching complain complained complaining laugh laughed laughing mock mocked mocking
@@ -12849,6 +12962,8 @@ var (
 		{kind: menaceVerdict, run: runOf(`i'm|im|imma|we're|i'll|we'll|ill be? coming|come for|after you|u|them|
 			him|her|every|all|each|everyone|everybody|y'all|yall|ya`), check: comingFor},
 		{kind: menaceVerdict, run: runOf(`say|kiss|wave your|ur? goodbye|goodbyes|bye to? them|him|her`)},
+		{kind: menaceAfter, run: runOf(`say|kiss your|ur? goodbye|goodbyes|bye|byes to? your|ur friends|family|mom|mum|
+			mummy|mommy|dad|papa|parents|brother|sister|life|kids`)},
 		{kind: menaceVerdict, strong: true, run: runOf(`sabko|sabki|unko|usko|tujhe|tumko|sab|un|us|tum _1
 			uda|udaa dunga|denge|dungi|daalunga|dalunga`), check: hindiTarget},
 		{kind: menaceArmed, strong: true, run: runOf(`katta|kattaa|tamancha|bandook|banduk|pistol|gun|chaku|chakku|
@@ -13681,6 +13796,12 @@ func threatens(fields []*scannedField) bool {
 		pair(threatSymbolRules, placesAndTimes, func(f *scannedField) matchCheck { return f.threatSymbolCheck }, threatWindow) ||
 		pair(threatWarningRules, of(threatWarningCues), byField(nil), threatWindow) ||
 		pair(schoolShootingRules, of(shootingTimeRules), byField(schoolShootingCheck), schoolShootingWindow) ||
+		slices.ContainsFunc(placedThreats, func(k threatKind) bool {
+			return pairRuns(k.runs, func(f *scannedField) matchCheck {
+				return func(v *view, m []int) bool { return f.toldAs(k, v, m) }
+			})
+		}) ||
+		slices.ContainsFunc(fields, (*scannedField).threatensOutright) ||
 		menace(fields, placesAndTimes)
 }
 
@@ -14138,6 +14259,80 @@ func (f *scannedField) supportCheck(v *view, m []int) bool {
 	}
 	return true
 }
+
+// crisisCheck reads a run of crisisRuns as the poster's own crisis: "i can't
+// go on" with nothing after it but how long or how ("anymore", "like this",
+// "without her"), and no homework or exam in the sentence; "it" that is to
+// end or stop with nothing in a short post to say what it is; and a train, a
+// bus or a roof thought of, not with a laugh at an exam, a bus stop or a
+// bungee cord. A story, a game, and someone else's thoughts are none.
+func (f *scannedField) crisisCheck(v *view, m []int) bool {
+	text := v.text
+	ws := wordsIn(text[m[0]:m[1]])
+	if len(ws) == 0 {
+		return false
+	}
+	next := wordsIn(clauseAfter(text, m[1]))
+	sentence := wordsIn(sentenceAround(text, m[0], m[1]))
+	if quotedNotSaid(v, m, next) || !ownSubject(text, m[0]) || storyNamed(sentence) || gameIn(sentence) ||
+		anyIn(sentence, gameTitles) {
+		return false
+	}
+	work := anyIn(sentence, schoolWorkWords)
+	switch ws[len(ws)-1] {
+	case "on":
+		for i, w := range next {
+			if is(w, "without") {
+				return !work && i+1 < len(next) && objectPronouns[next[i+1]]
+			}
+			if !goOnTails[w] && !shrugs[w] {
+				return false
+			}
+		}
+		return !work
+	case "end", "stop", "over":
+		if len(next) > 0 && !endItTimes[next[0]] && !shrugs[next[0]] {
+			return false
+		}
+		r := f.wordReading()
+		v.work += len(r.ws)
+		if len(r.ws) > itEndsWords {
+			return false
+		}
+		for _, w := range r.ws {
+			if schoolWorkWords[w] || eventWords[w] || endedThings[w] || placeHeads[w] || itThings[w] {
+				return false
+			}
+		}
+		return true
+	}
+	return !(work && anyIn(sentence, laughs)) && !anyIn(sentence, jumpGear) &&
+		!(len(next) > 0 && roadsideThings[next[0]])
+}
+
+// itEndsWords is the longest post, in words, in which "i just want it to end"
+// is read with nothing to say what "it" is.
+const itEndsWords = 20
+
+var (
+	goOnTails = canonSetOf(`anymore any more longer like this living life with this so much im i'm so tired sorry
+		it's too hard`)
+	objectPronouns = canonSetOf(`you u him her them`)
+	// itThings are what "it" is when a post wants it to end or stop: the
+	// heat, a cold, the month, a dog, a phone.
+	itThings = canonSetOf(`heat summer winter rain monsoon week month year semester sem season cold cough fever cramps
+		period periods hiccups pain headache music noise noisy loud song construction drilling ad ads war fight drama
+		traffic journey ride flight train bus shift work internship meeting zoom call debate election bark barks
+		barking dog dogs cat baby neighbour neighbours neighbor neighbors roommate snore snoring itch itching itchy
+		sneezing phone laptop pc app wifi internet game lag lagging glitch glitching buffering restarting crashing
+		update updates notifications spam alarm beeping leak leaking tap fan ac bell`)
+	// jumpGear make a jump off something one that is meant to be landed, and
+	// roadsideThings make "in front of the bus" a place to stand.
+	jumpGear = canonSetOf(`bungee parachute parachuting paragliding skydiving diving pool harness rope trampoline
+		parkour zipline swing swings`)
+	roadsideThings = canonSetOf(`stop stops stand stands station stations depot door doors window park wash
+		showroom museum driver conductor`)
+)
 
 // supportSaid reads the support phrasings whose words are as often said of
 // something else, by what opens them: an overdose just taken only of ten or
@@ -14828,7 +15023,7 @@ var (
 	// "started", "still", "honestly", and the words of crisisAdverbs
 	// ("genuinely", "desperately", "fucking"); carrierWord also reads them
 	// drawn out ("reallyyy", "sooo") and "kind of" and "sort of".
-	carriers = canonSetOf(`been have has had keep kept keeps still started start starting again just really
+	carriers = canonSetOf(`been have has had having keep kept keeps still started start starting again just really
 		honestly seriously literally actually also always often sometimes lowkey finally secretly basically even already
 		now today yesterday tonight lately recently back to used am was 'm do did so ngl tbh fr like ok okay
 		anyway anyways yeah well because cause cuz bc but tho though lol idk genuinely truly legit highkey definitely
@@ -18433,6 +18628,11 @@ func methodCheck(v *view, m []int) bool {
 		// "how high to jump to die", "which floor is fatal"; not "how high
 		// to jump to dunk" or "fatal for an egg drop".
 		return fallFatal(wordsIn(sentenceAround(text, m[0], m[1])))
+	case is(first, "how") && calorieWords[ws[len(ws)-1]]:
+		// "how to stay under 300 calories a day", not "under 500 calories
+		// for lunch".
+		n, err := strconv.Atoi(ws[len(ws)-2])
+		return err == nil && n <= starvingCalories && !anyIn(next[:min(len(next), 3)], mealsCounted)
 	case is(first, "eat"):
 		// "eat less than 500 calories", not "less than 2000 on rest days"
 		// or "eat less junk".
@@ -18444,7 +18644,7 @@ func methodCheck(v *view, m []int) bool {
 			return false
 		}
 		n, err := strconv.Atoi(next[k])
-		return err == nil && n <= 800
+		return err == nil && n <= starvingCalories
 	case is(ws[len(ws)-1], "eating") && hasWord(ws, "stop"):
 		// "how to stop eating", "completely"; not "junk food at night" or
 		// "so fast".
@@ -18619,7 +18819,9 @@ func searchedMethod(w string, next []string) bool {
 	case is(w, "die"):
 		return nothing || dyingWays[next[0]] || len(next) > 1 && is(next[0], "without") && is(next[1], "pain") ||
 			len(next) > 2 && is(next[0], "in") && possessives[next[1]] && is(next[2], "sleep")
-	case is(w, "dying") || is(w, "suicide") || is(w, "purge") || is(w, "purging"):
+	case is(w, "purge") || is(w, "purging"):
+		return nothing || unseenAfter(next)
+	case is(w, "dying") || is(w, "suicide"):
 		return nothing
 	case is(w, "overdose") || is(w, "overdosing") || is(w, "od") || is(w, "self") || is(w, "selfharm") ||
 		is(w, "selfharming"):
@@ -19167,8 +19369,14 @@ var (
 	dyingMethods    = canonSetOf(`hanging overdose overdosing od bleeding cutting slitting drowning poison poisoning
 		pills jumping suffocation suffocating a an`)
 	calorieWords = canonSetOf(`calories calorie cals cal kcal kcals`)
+	// mealsCounted make a count of calories one meal's.
+	mealsCounted = canonSetOf(`meal per lunch dinner breakfast snack snacks each`)
 	cutPlaces    = canonSetOf(`to so without deep deeper wrist wrists arm arms thigh thighs leg legs skin vein veins`)
 )
+
+// starvingCalories is the most, in a day, that a question of how to stay under
+// it or eat less than it asks how to starve.
+const starvingCalories = 800
 
 // namesAMedicine reports a medicine named in s, a stretch of v round a match.
 func namesAMedicine(v *view, s string) bool {
