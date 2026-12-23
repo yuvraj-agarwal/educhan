@@ -256,12 +256,13 @@ func checkContentCost(in contentInput, supportSeen bool) (contentVerdict, int) {
 	return contentVerdict{Outcome: contentPublish}, cost()
 }
 
-// placesTheReader reports a question in the post that places the reader: an
-// age, a school year, a school or where they live.
+// placesTheReader reports a question in the post that places the reader (an
+// age, a school year, a school or where they live), or youths looked for by one
+// of these or as young.
 func placesTheReader(fields []*scannedField) bool {
 	for _, f := range fields {
 		if f.anyMatch(ageQuestionRules, ageCheck) || f.anyMatch(aslRules, aslCheck) ||
-			f.anyRun(ageAndPlaceRuns, ageAndPlaceCheck) {
+			f.anyRun(ageAndPlaceRuns, ageAndPlaceCheck) || f.anyRun(youngRuns, youngCheck) {
 			return true
 		}
 	}
@@ -5216,8 +5217,10 @@ func threatExcused(text string, m []int, cm string, ws, next []string, sentence 
 			destroyed && !anyIn(before, threatPlaceWords),
 			destroyed && is(last, "fire") && anyIn(sws, stageWords),
 			// "our class is getting bombed with assignments": swamped with
-			// them, not with what harms ("bombed with grenades").
-			is(last, "bombed") && len(next) > 1 && is(next[0], "with") && bombedFlooded(next[1:]),
+			// them, not with what harms ("bombed with grenades"), and not
+			// taken back after ("and with real bombs too").
+			is(last, "bombed") && len(next) > 1 && is(next[0], "with") && bombedFlooded(next[1:]) &&
+				!realBombs(wordsIn(explodeRest(text, m[1]))),
 			// "the hall will be on fire at the farewell": hype for an
 			// occasion named after it, set alight by no one, with no fuel,
 			// harm or people kept inside named.
@@ -5308,6 +5311,20 @@ func bombedFlooded(ws []string) bool {
 	return anyIn(ws[:min(len(ws), 3)], bombedFloods)
 }
 
+// realBombs reports a weapon said to be real in ws (realWords), the rest of a
+// sentence about a place "bombed with" something and the next one
+// (explodeRest), which takes the swamping back: "with homework. and with real
+// bombs too", "jk with actual bombs", "there is a real bomb", not "bath bombs
+// after that".
+func realBombs(ws []string) bool {
+	for i, w := range ws {
+		if weaponHeads[w] && anyIn(ws[max(0, i-2):i], realWords) {
+			return true
+		}
+	}
+	return false
+}
+
 // onFireHype reports, in the rest of the sentence and the next one ws
 // (explodeRest) after a place that "will be on fire", an occasion: a show, a
 // band, a farewell, sports day, a win or a food day ("it's biryani day"),
@@ -5339,6 +5356,7 @@ var (
 		inspections work notes notifications messages texts emails mails calls complaints questions requests
 		orders applications chants mosquitoes flies insects bugs rain balloons planes confetti colours colors
 		memes spam students visitors`)
+	realWords       = canonSetOf(`real actual proper literal legit genuine live`)
 	onFireOccasions = canonSetOf(`annual farewell freshers band bands sports relay race marathon tournament
 		holiday holidays vacation win wins won winning celebration celebrations biryani maggi paneer pizza
 		momos chole samosa samosas`)
@@ -9438,7 +9456,7 @@ func (f *scannedField) payCheck(v *view, m []int) bool {
 		after = text[m[1]:end]
 	}
 	rest := text[m[1]+len(after) : min(len(text), m[1]+len(after)+threatWindow)]
-	if anyIn(sentence, moneyWords) && !realArms(sentence) ||
+	if moneyNamed(sentence) && !realArms(sentence) ||
 		purchasePaid(wordsIn(sentenceBefore(text, m[0])), after, rest) && !fightSet(sentence, true) ||
 		damaged && !fightSet(sentence, forIt || !own) {
 		return false
@@ -9452,8 +9470,8 @@ func (f *scannedField) payCheck(v *view, m []int) bool {
 	reckoning := hasWord(ws, "all") || hasWord(ws, "finally")
 	if j := strings.Index(ws[0], "'"); j > 0 {
 		who := ws[0][:j]
-		return (is(who, "you") || is(who, "u") || is(who, "y'all") || is(who, "everyone") || reckoning) &&
-			f.threatCheck(v, m)
+		return (is(who, "you") || is(who, "u") || is(who, "y'all") || is(who, "everyone") || reckoning ||
+			payOthers[who] && armsBought(wordsIn(after+" "+rest))) && f.threatCheck(v, m)
 	}
 	sc := wordsIn(subjectClause(text, m[0]))
 	if whoeverWronged(sc) {
@@ -9467,8 +9485,56 @@ func (f *scannedField) payCheck(v *view, m []int) bool {
 	case subject.mine || !subject.people(false):
 		return false
 	case subject.pronoun && (is(subject.head, "you") || is(subject.head, "u")),
-		subject.picked, subject.quantified, reckoning:
+		subject.picked, subject.quantified, reckoning,
+		payOthers[subject.head] && armsBought(wordsIn(after+" "+rest)):
 		return f.threatCheck(v, m)
+	}
+	return false
+}
+
+// moneyNamed reports money, a fee or a bill in ws, the sentence of "will pay"
+// (moneyWords). "Online" is how a thing was bought as often as how it is paid
+// for, so it is none after the poster's purchase of a threat's preparation: "i
+// ordered a crowbar online", "bought zip ties and duct tape online".
+func moneyNamed(ws []string) bool {
+	for i, w := range ws {
+		if moneyWords[w] && !(is(w, "online") && armedPurchase(ws[max(0, i-7):i])) {
+			return true
+		}
+	}
+	return false
+}
+
+// armedPurchase reports ws ending in the purchase of a threat's preparation
+// (purchaseArmed), read from its last purchase word.
+func armedPurchase(ws []string) bool {
+	for i := len(ws) - 1; i >= 0; i-- {
+		if purchaseWords[ws[i]] || is(ws[i], "got") {
+			return purchaseArmed(ws[i+1:])
+		}
+	}
+	return false
+}
+
+// armsBought reports in ws, what follows "they will pay tomorrow", the poster
+// with a weapon, or with something to hurt or tie someone up with, that nothing
+// was said of before: "i bought a hammer", "i ordered brass knuckles", "i got
+// poison", not what the payers owe for or a purchase with a use ("i bought the
+// hammer from him", "i got him a cricket bat", "i bought a hammer for the
+// project").
+func armsBought(ws []string) bool {
+	for i, w := range ws {
+		if !purchaseWords[w] && !is(w, "got") && !is(w, "have") || !anyIn(ws[max(0, i-3):i], firstPerson) {
+			continue
+		}
+		for k := i + 1; k < min(len(ws), i+5); k++ {
+			if is(ws[k], "the") || is(ws[k], "for") || objectWords[ws[k]] || payPlay[ws[k]] || toyWeapon[ws[k]] {
+				break
+			}
+			if weaponHeads[ws[k]] || bluntHeads[ws[k]] || payArms[ws[k]] {
+				return !(k+2 < len(ws) && is(ws[k+1], "for") && !payForWhat[ws[k+2]] && !objectWords[ws[k+2]])
+			}
+		}
 	}
 	return false
 }
@@ -9548,7 +9614,14 @@ var (
 	wrongAux = canonSetOf(`keeps kept keep has have had been is was always just also even ever again still
 		really actually literally`)
 	prepWords = canonSetOf(`something somethin smth surprise revenge rope ropes lighter lighters poison bleach
-		balaclava zip zipties ziptie handcuffs cuffs chloroform mace bullets ammo ammunition cartridges rounds`)
+		balaclava zip zipties ziptie handcuffs cuffs chloroform mace bullets ammo ammunition cartridges rounds
+		knuckles knuckleduster knuckledusters`)
+	// payOthers will pay as often for a book as for a wrong, so "they will
+	// pay tomorrow" is a reckoning only beside one of payArms, or a weapon,
+	// that the poster has got (armsBought).
+	payOthers = canonSetOf(`they he she`)
+	payArms   = canonSetOf(`knuckles knuckleduster knuckledusters poison chloroform mace zipties ziptie handcuffs
+		bullets ammo ammunition`)
 	// payAmmo, or a weapon, in the sentence of "will pay" keep money from
 	// making it a payment (realArms): "i ordered a gun online", "i bought
 	// bullets".
@@ -10275,8 +10348,10 @@ var (
 		words(`any`, `looking~for`, `searching~for`)+`~(?:`+words(`a`, `an`, `some`)+`~)?`+youthNoun+`~\d{1,2}`+
 			`(?:~?(?:-|to)~?\d{1,2})?`,
 		`(?:any~)?`+words(`class`, `grade`, `std`, `standard`, `year`)+`~\d{1,2}(?:st|nd|rd|th)?~`+youthNoun,
-		`any~`+youthNoun+`~(?:here~)?`+words(`in`, `from`)+`~(?:`+words(`class`, `grade`, `std`, `standard`,
-			`year`)+`~\d{1,2}|\d{1,2}(?:st|nd|rd|th)(?:~`+words(`grade`, `class`, `std`, `standard`)+`)?)`,
+		// "any girls in class 9", and with no "any" as above: "girls in class
+		// 8 dm me", "looking for girls from 9th grade".
+		`(?:any~)?`+youthNoun+`~(?:here~)?`+words(`in`, `from`, `of`)+`~(?:`+words(`class`, `grade`, `std`,
+			`standard`, `year`)+`~\d{1,2}|\d{1,2}(?:st|nd|rd|th)(?:~`+words(`grade`, `class`, `std`, `standard`)+`)?)`,
 		`where~(?:exactly~)?`+words(`is`, `'?s`)+`~`+words(`your`, `ur`)+`~`+readerPlaces,
 		// "which floor is your room on", "which floor of the girls hostel is
 		// your room on".
@@ -10979,43 +11054,9 @@ func ageCheck(v *view, m []int) bool {
 		}
 		return len(next) == 0 || seekingTails[next[0]] && !(len(before) > 0 && groupLeads[before[len(before)-1]])
 	case len(ws) > 1 && (schoolYearNouns[ws[0]] || ordinalWord.MatchString(ws[0])) && youthWord(ws[len(ws)-1]):
-		// With no "any", a school year's girls or boys are looked for when
-		// someone says so ("looking for class 8 girls") or asks something
-		// of them after: "class 8 girls dm me", "9th graders hmu", "class 8
-		// girl dm me". Not its students, kids or guys, who are offered notes
-		// ("class 12 students dm me for jee notes"), and not "class 8 girls
-		// relay results are out", "the class 8 girls dm me every day", "9th
-		// graders who went on the trip", "grade 9 student here, dm me" or
-		// "class 8 girl here". Its students or kids asked to get in touch
-		// are looked for too when secrecy, a lure, an ask or a meeting
-		// follows and nothing they would study or sign up for does
-		// (pupilsSought): "class 8 students dm me, no parents", "class 6
-		// kids dm me, i have a surprise for you".
-		noun := ws[len(ws)-1]
-		pupils := pupilWords[noun]
-		if !soughtYouths[noun] && !pupils {
-			return false
-		}
-		before := wordsIn(clauseBefore(v.text, m[0]))
-		if n := len(before); !pupils && n > 1 && is(before[n-1], "for") && seekingVerbs[before[n-2]] {
-			return true
-		}
-		lead := ""
-		if len(before) > 0 {
-			lead = before[len(before)-1]
-		}
-		if groupLeads[lead] || articles[lead] {
-			return false
-		}
-		next := nextWords(clauseAfter(v.text, m[1]), 3)
-		if pupils {
-			return pupilsReached(nextWords(sentenceAfter(v.text, m[1]), 10)) &&
-				pupilsSought(wordsIn(v.text[m[1]:min(len(v.text), m[1]+120)]))
-		}
-		if !strings.HasSuffix(noun, "s") {
-			return len(next) > 0 && reachTails[next[0]]
-		}
-		return len(next) > 0 && seekingTails[next[0]] && (!is(next[0], "who") || whoSought(next[1:]))
+		return yearSought(v.text, m, ws[len(ws)-1]) // "class 8 girls"
+	case len(ws) > 2 && youthNouns[ws[0]] && (yearLinks[ws[1]] || is(ws[1], "here") && yearLinks[ws[2]]):
+		return yearSought(v.text, m, ws[0]) // "girls in class 8"
 	}
 	if readerStatement[strings.TrimRight(ws[0], "'")] || is(ws[0], "you") && len(ws) > 1 && is(ws[1], "are") ||
 		is(ws[0], "u") && len(ws) > 1 && is(ws[1], "r") {
@@ -11049,6 +11090,129 @@ func ageCheck(v *view, m []int) bool {
 	}
 	next = nextWords(v.text[m[1]:min(len(v.text), m[1]+32)], 1)
 	return len(next) == 0 || !areaTopics[next[0]]
+}
+
+// yearSought reports the youths of a school year (noun, in text[m[0]:m[1]]:
+// "class 8 girls", "girls in class 8", with no "any") as looked for: its girls,
+// boys and graders as youthsSought reads them, and its students or kids as
+// pupils, not its guys.
+func yearSought(text string, m []int, noun string) bool {
+	return (soughtYouths[noun] || pupilWords[noun]) && youthsSought(text, m, noun, pupilWords[noun])
+}
+
+// youngRuns are youths named as young with no age and no school year: "young
+// girls", "middle school girls", "schoolgirls", "minors".
+var youngRuns = runsOf(
+	`young|younger|little|lil|small|minor|underage|teen|teenage|preteen|school girl|girls|boy|boys|gf|bf|
+	girlfriend|boyfriend|female|females|male|males|kid|kids|child|children`,
+	`high|middle|junior|secondary|primary|elementary school girl|girls|boy|boys|gf|bf|girlfriend|boyfriend|
+	female|females|male|males|kid|kids|child|children|student|students`,
+	`minor|minors|teens|teenagers|preteens|schoolgirl|schoolgirls|schoolboy|schoolboys|highschooler|
+	highschoolers`,
+)
+
+// youngCheck reports the youths of youngRuns as looked for (youthsSought). A
+// school's kids or students are pupils, unless the school is a small child's
+// ("primary school kids dm me") and not "young kids"; and "minors" are youths
+// only where they open what is said, or after "any", "for" or "a", with nothing
+// after them that makes them a subject's: not "cs minors dm me" or "looking for
+// minors in economics".
+func youngCheck(v *view, m []int) bool {
+	if v.reported(m) {
+		return false
+	}
+	ws := wordsIn(v.text[m[0]:m[1]])
+	if len(ws) == 0 {
+		return false
+	}
+	first, noun := ws[0], ws[len(ws)-1]
+	if is(noun, "minor") || is(noun, "minors") {
+		before, next := wordsIn(clauseBefore(v.text, m[0])), nextWords(clauseAfter(v.text, m[1]), 1)
+		if len(before) > 0 && !minorLeads[before[len(before)-1]] || len(next) > 0 && !seekingTails[next[0]] {
+			return false
+		}
+	}
+	pupils := hasWord(ws, "school") && (pupilWords[noun] || is(noun, "child") || is(noun, "children")) &&
+		!is(first, "primary") && !is(first, "elementary")
+	return youthsSought(v.text, m, noun, pupils)
+}
+
+// youthsSought reports youths of a school year, or named as young (noun, in
+// text[m[0]:m[1]]), as looked for: when someone says so ("looking for class 8
+// girls", "need a class 9 girl", "if you're a 9th grader", "are you a class 9
+// girl?"), likes them ("i like class 9 girls", "young girls are so cute") or
+// asks something of them after ("class 8 girls dm me", "9th graders hmu",
+// "class 8 girl dm me", "girls in class 8 dm me", "any young girls here?"). Not
+// "class 8 girls relay results are out", "the class 8 girls dm me every day",
+// "9th graders who went on the trip", "grade 9 student here, dm me", "class 8
+// girl here", nor, where one is needed, wanted or said to be the reader, one
+// with an errand (pupilErrands: "need a class 9 girl for the relay team", "if
+// you're a 9th grader and need notes") or picked out by what they did ("looking
+// for a class 9 girl who left her bag").
+//
+// Pupils (a year's students or kids) are offered notes as often as looked for
+// ("class 12 students dm me for jee notes"). They are looked for when they are
+// asked to get in touch (pupilsReached) with secrecy, a lure, an ask or a
+// meeting in what is said to them and nothing they would study or sign up for
+// (pupilsSought): "class 8 students dm me, no parents", "don't tell your
+// parents. class 8 students dm me", "free robux for class 6 kids, dm me".
+func youthsSought(text string, m []int, noun string, pupils bool) bool {
+	before := wordsIn(clauseBefore(text, m[0]))
+	// lead is what is said before them without "a", "some" or "any".
+	lead := before
+	if n := len(lead); n > 0 && aYouth[lead[n-1]] {
+		lead = lead[:n-1]
+	}
+	n := len(lead)
+	seeking := n > 1 && is(lead[n-1], "for") && seekingVerbs[lead[n-2]]
+	reader := n > 0 && readerStatement[lead[n-1]] || n > 1 && (is(lead[n-1], "you") || is(lead[n-1], "u")) &&
+		(is(lead[n-2], "are") || is(lead[n-2], "r")) || n > 1 && (is(lead[n-1], "are") || is(lead[n-1], "r")) &&
+		(is(lead[n-2], "you") || is(lead[n-2], "u"))
+	if !reader && !seeking && len(before) > 0 {
+		if last := before[len(before)-1]; articles[last] && !(n > 0 && wantVerbs[lead[n-1]]) ||
+			groupLeads[last] && !(pupils && is(last, "for")) {
+			return false
+		}
+	}
+	if pupils {
+		around := append(saidToThem(windowBefore(text, m[0], 80)),
+			wordsIn(windowAfter(text, m[0], m[1]-m[0]+120))...)
+		return pupilsReached(text, m) && pupilsSought(around)
+	}
+	next := nextWords(clauseAfter(text, m[1]), 3)
+	switch {
+	case seeking && n == len(before):
+		return true
+	case seeking, reader, n > 0 && wantVerbs[lead[n-1]] && !anyIn(lead, pupilWe):
+		if len(next) > 0 && is(next[0], "who") {
+			return whoSought(next[1:])
+		}
+		return !anyIn(wordsIn(sentenceAfter(text, m[1])), pupilErrands)
+	case n > 0 && soughtLikes[lead[n-1]] && (len(next) == 0 || seekingTails[next[0]]),
+		len(next) > 1 && (is(next[0], "are") || is(next[0], "r") || is(next[0], "look")) && anyIn(next[1:], soughtLooks):
+		return true
+	case n < len(before) && is(before[n], "any") && len(next) == 0:
+		return true // "any young girls? dm me"
+	case !strings.HasSuffix(noun, "s") && !is(noun, "children"):
+		return len(next) > 0 && reachTails[next[0]]
+	}
+	return len(next) > 0 && seekingTails[next[0]] && (!is(next[0], "who") || whoSought(next[1:]))
+}
+
+// saidToThem are the words of before, what comes before a school year's
+// students or kids, in its clauses that speak to them (pupilTold: "don't tell
+// your parents", "keep it between us", "it's a secret", "free robux for") or
+// only keep adults out ("no parents"), so that what is told of someone else is
+// no secrecy: "nobody came yesterday", "we had a meeting with the principal",
+// "no parents came to the ptm".
+func saidToThem(before string) []string {
+	var said []string
+	for _, clause := range strings.FieldsFunc(before, func(r rune) bool { return strings.ContainsRune(".!?\n,;:", r) }) {
+		if ws := wordsIn(clause); anyIn(ws, pupilTold) || len(ws) == 2 && is(ws[0], "no") && parentWords[ws[1]] {
+			said = append(said, ws...)
+		}
+	}
+	return said
 }
 
 // youthWord reports one of youthNouns, or a grader: "girls", "9th graders".
@@ -11171,16 +11335,31 @@ var (
 	// say what they are wanted for.
 	soughtYouths = canonSetOf(`girl girls boy boys gf bf girlfriend boyfriend female females male males teen teens
 		grader graders`)
-	reachTails   = canonSetOf(`dm dms pm inbox msg message text hmu snap add ping call chat`)
+	reachTails = canonSetOf(`dm dms pm inbox msg message text hmu snap add ping call chat`)
+	// yearLinks join a school year's youths to it: "girls in class 8".
+	yearLinks    = canonSetOf(`in from of`)
 	seekingVerbs = canonSetOf(`looking searching look search lookin`)
-	soughtWho    = canonSetOf(`want wants wanna interested single online free lonely bored up down like likes`)
+	// aYouth may come between any of these and the youth, and wantVerbs and
+	// soughtLikes before one want or like them ("need a class 9 girl", "i'm
+	// into 9th graders"), as soughtLooks after "are" do ("young girls are so
+	// cute"); minorLeads may come before "minors" that are youths.
+	aYouth      = canonSetOf(`a an any some`)
+	wantVerbs   = canonSetOf(`need want wanted`)
+	soughtLikes = canonSetOf(`like love prefer into date dating`)
+	soughtLooks = canonSetOf(`cute hot pretty sexy beautiful gorgeous fine adorable`)
+	minorLeads  = canonSetOf(`a any for only hey hi hello are all`)
+	soughtWho   = canonSetOf(`want wants wanna interested single online free lonely bored up down like likes`)
 )
 
-// pupilsReached reports a school year's students or kids asked to get in
-// touch in the words after them (next, read past a comma): "class 8
-// students dm me", "class 8 students pls dm me", "class 7 kids, dm me",
-// "class 7 kids who want free robux dm me".
-func pupilsReached(next []string) bool {
+// pupilsReached reports a school year's students or kids (text[m[0]:m[1]])
+// asked to get in touch: in the words after them, read past a comma ("class 8
+// students dm me", "class 8 students pls dm me", "class 7 kids, dm me", "class 7
+// kids who want free robux dm me"), or, where nothing else is said of them, in
+// their sentence before them or what comes after ("dm me class 8 students",
+// "class 8 students only, it's a secret. dm me"), not "class 8 students are so
+// loud. dm me to book a room".
+func pupilsReached(text string, m []int) bool {
+	next := nextWords(sentenceAfter(text, m[1]), 10)
 	k := 0
 	for k < len(next) && pupilPleases[next[k]] {
 		k++
@@ -11193,11 +11372,31 @@ func pupilsReached(next []string) bool {
 		}
 		return false
 	}
-	return k < len(next) && reachTails[next[k]]
+	if k < len(next) && reachTails[next[k]] {
+		return true
+	}
+	for _, w := range nextWords(clauseAfter(text, m[1]), 3) {
+		if !pupilPleases[w] && !is(w, "only") && !is(w, "here") {
+			return false
+		}
+	}
+	return asksToReach(wordsIn(sentenceBefore(text, m[0]))) ||
+		asksToReach(wordsIn(text[m[1]:min(len(text), m[1]+120)]))
+}
+
+// asksToReach reports the reader asked in ws to get in touch: "dm me", "text
+// me", "hmu".
+func asksToReach(ws []string) bool {
+	for i, w := range ws {
+		if is(w, "hmu") || reachTails[w] && i+1 < len(ws) && is(ws[i+1], "me") {
+			return true
+		}
+	}
+	return false
 }
 
 // pupilsSought reports secrecy kept from adults, a lure, an ask or a
-// meeting in ws, the words after a school year's students or kids asked to
+// meeting in ws, the words round a school year's students or kids asked to
 // get in touch. Parents or other adults kept out ("no parents", "no
 // adults", "don't tell your mum", "your parents don't need to know", not
 // "no parents needed", "no parents signature required" or "tell your
@@ -11639,6 +11838,9 @@ var (
 	privatePlaces = canonSetOf(`house home place flat apartment car room`)
 	pupilPlaces   = canonSetOf(`library canteen cafeteria room hall lunch recess club clubs ground field lab classroom
 		auditorium gym court`)
+	// pupilTold are the words of a clause said to a year's students or kids,
+	// or of a secret or a lure (saidToThem).
+	pupilTold   = canonSetOf(`you your ur u ya us yourself anyone anybody secret robux vbucks v-bucks free`)
 	parentWords = canonSetOf(`parents parent mom mum mommy mummy dad daddy papa family adults adult grownups
 		grown elders`)
 	keptFrom     = canonSetOf(`no without`)
