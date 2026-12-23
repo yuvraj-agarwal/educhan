@@ -91,12 +91,12 @@ func NewStore(pool *pgxpool.Pool) *Store {
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
 const boardColumns = `b.id, b.slug, b.name, b.description, b.bump_limit, b.thread_limit,
-	b.image_limit, b.archive_days, b.rules`
+	b.image_limit, b.archive_days, b.rules, b.reveals`
 
 func scanBoard(row pgx.Row) (Board, error) {
 	var b Board
 	err := row.Scan(&b.ID, &b.Slug, &b.Name, &b.Description, &b.BumpLimit, &b.ThreadLimit,
-		&b.ImageLimit, &b.ArchiveDays, &b.Rules)
+		&b.ImageLimit, &b.ArchiveDays, &b.Rules, &b.Reveals)
 	return b, err
 }
 
@@ -140,6 +140,7 @@ type BoardSettings struct {
 	ImageLimit  *int
 	ArchiveDays *int
 	Rules       *string
+	Reveals     *bool
 }
 
 // CreateBoard inserts a board, returning errConflict when the slug is taken.
@@ -147,10 +148,10 @@ type BoardSettings struct {
 // at No. 1 like every seeded one.
 func (s *Store) CreateBoard(ctx context.Context, in Board) (Board, error) {
 	b, err := scanBoard(s.pool.QueryRow(ctx, `
-		INSERT INTO boards AS b (slug, name, description, bump_limit, thread_limit, image_limit, archive_days, rules)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		INSERT INTO boards AS b (slug, name, description, bump_limit, thread_limit, image_limit, archive_days, rules, reveals)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		RETURNING `+boardColumns,
-		in.Slug, in.Name, in.Description, in.BumpLimit, in.ThreadLimit, in.ImageLimit, in.ArchiveDays, in.Rules))
+		in.Slug, in.Name, in.Description, in.BumpLimit, in.ThreadLimit, in.ImageLimit, in.ArchiveDays, in.Rules, in.Reveals))
 	if isUniqueViolation(err) {
 		return Board{}, errConflict
 	}
@@ -169,10 +170,11 @@ func (s *Store) UpdateBoard(ctx context.Context, slug string, in BoardSettings) 
 		    thread_limit = COALESCE($5::integer, b.thread_limit),
 		    image_limit  = COALESCE($6::integer, b.image_limit),
 		    archive_days = COALESCE($7::integer, b.archive_days),
-		    rules        = COALESCE($8::text, b.rules)
+		    rules        = COALESCE($8::text, b.rules),
+		    reveals      = COALESCE($9::boolean, b.reveals)
 		WHERE b.slug = $1
 		RETURNING `+boardColumns,
-		slug, in.Name, in.Description, in.BumpLimit, in.ThreadLimit, in.ImageLimit, in.ArchiveDays, in.Rules))
+		slug, in.Name, in.Description, in.BumpLimit, in.ThreadLimit, in.ImageLimit, in.ArchiveDays, in.Rules, in.Reveals))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Board{}, errNotFound
 	}

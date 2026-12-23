@@ -26,14 +26,16 @@ func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleSite reports the server's posting settings: whether images are
-// accepted, how large one may be, and whether posting needs the captcha. It
-// answers every caller the same way and reads nothing from the request, so it
-// says nothing about who is asking, and asking tells the server nothing either.
+// accepted, how large one may be, whether posting needs the captcha, and
+// whether the mutual reveal is on. It answers every caller the same way and
+// reads nothing from the request, so it says nothing about who is asking, and
+// asking tells the server nothing either.
 func (a *App) handleSite(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, Site{
 		Uploads:        a.cfg.UploadsEnabled,
 		MaxUploadBytes: a.cfg.MaxUploadBytes,
 		Captcha:        a.captchaEnabled(),
+		Reveals:        a.revealsEnabled(),
 	})
 }
 
@@ -151,6 +153,17 @@ func (a *App) writeThread(w http.ResponseWriter, r *http.Request, board Board, n
 	if err != nil {
 		a.fail(w, r, err, "could not load thread")
 		return
+	}
+	if a.revealsOffered(board) {
+		// Part of the thread rather than a request of its own, which only
+		// browsers with a badge would have a reason to make: every reader asks
+		// for the same thing, so nothing in the request says who holds one.
+		open, err := a.openReveals(r.Context(), detail.Thread)
+		if err != nil {
+			a.fail(w, r, err, "could not load thread")
+			return
+		}
+		detail.Reveal = &ThreadReveal{Open: open}
 	}
 	writeJSON(w, http.StatusOK, detail)
 }

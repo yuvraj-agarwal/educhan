@@ -44,6 +44,9 @@ type Site struct {
 	// Captcha reports whether an unbadged post, and a verification code
 	// request, need an answer to the captcha (GET /api/captcha).
 	Captcha bool `json:"captcha"`
+	// Reveals reports whether the mutual reveal is switched on here at all.
+	// Which boards offer it is each board's own setting.
+	Reveals bool `json:"reveals"`
 }
 
 // Board is a top-level category threads are posted under.
@@ -66,6 +69,9 @@ type Board struct {
 	ArchiveDays int `json:"archive_days"`
 	// Rules is the board's own rules text, shown alongside the site-wide ones.
 	Rules string `json:"rules"`
+	// Reveals is whether threads here offer the mutual reveal, on a site that
+	// has it switched on (Site.Reveals).
+	Reveals bool `json:"reveals"`
 }
 
 // Post is a single message. Posts are numbered per board ("No. 42"), which is
@@ -149,6 +155,55 @@ type ThreadDetail struct {
 	Thread
 	Board Board  `json:"board"`
 	Posts []Post `json:"posts"`
+	// Reveal is who in the thread is open to a mutual reveal, and is left out
+	// where the reveal is not offered. It is the same for every reader.
+	Reveal *ThreadReveal `json:"reveal,omitempty"`
+}
+
+// ThreadReveal is the public half of a thread's mutual reveals.
+type ThreadReveal struct {
+	Open []OpenReveal `json:"open"`
+}
+
+// OpenReveal is somebody in a thread who has said badge holders may ask them
+// for a reveal, by the ID on their posts there, and what both would then show:
+// "name", "address" or "both".
+type OpenReveal struct {
+	PosterID string `json:"poster_id"`
+	Shows    string `json:"shows"`
+}
+
+// RevealState is what one person's own browser is told about their reveals in
+// a thread. Nobody else's browser can ask for it.
+type RevealState struct {
+	// PosterID is the ID on their badged posts in the thread.
+	PosterID string `json:"poster_id"`
+	// Shows is what they have said they would show, or "" while they are not
+	// open to being asked.
+	Shows    string          `json:"shows"`
+	Incoming []RevealRequest `json:"incoming"`
+	Outgoing []RevealRequest `json:"outgoing"`
+	Revealed []Revealed      `json:"revealed"`
+}
+
+// RevealRequest is a request between the browser's owner and PosterID.
+type RevealRequest struct {
+	PosterID string `json:"poster_id"`
+	Badge    string `json:"badge"`
+	Shows    string `json:"shows"`
+	// Status is set on a request the owner made: "waiting", "no_answer" or
+	// "withdrawn". A request that was turned down is "waiting" until its day
+	// and "no_answer" after it, exactly as one nobody looked at.
+	Status string    `json:"status,omitempty"`
+	Until  time.Time `json:"until"`
+}
+
+// Revealed is a reveal both people agreed to. Sealed is what the other person
+// showed, which only the owner's browser holds the key to; it is absent once
+// Until has passed.
+type Revealed struct {
+	RevealRequest
+	Sealed []byte `json:"sealed,omitempty"`
 }
 
 // BoardIndex is one page of a board's threads, newest bump first.

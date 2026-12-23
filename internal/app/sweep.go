@@ -42,6 +42,9 @@ import (
 // meanwhile holds both (the README's "Transaction ids, and the nightly
 // rewrite"). Last it deletes the spent captcha answers past their day, which
 // the rewrite leaves alone (sweep says why).
+//
+// Before all of that it drops the sealed details of every mutual reveal past
+// its day (Store.WipeExpiredReveals).
 
 // sweepBatchSize bounds one sweep transaction: how many threads it deletes and
 // how long it holds their row locks.
@@ -112,6 +115,9 @@ type SweepReport struct {
 	// sweep deleted: the ones no later post or code request came along to
 	// prune.
 	SpentCaptchas int
+	// Reveals is how many reveals past their day had their sealed details
+	// dropped.
+	Reveals int
 }
 
 // Sweep deletes every archived thread that has outlived its board's
@@ -154,6 +160,21 @@ func (a *App) sweep(ctx context.Context, asOf time.Time, batch int) (SweepReport
 	// When the sweep was stopped, for the prune's bound to count from then.
 	stopped := make(chan time.Time, 1)
 	defer context.AfterFunc(ctx, func() { stopped <- time.Now() })()
+	// The mutual reveal's sealed details go first, and whether or not the
+	// feature is still on: what two people showed each other for a week should
+	// not outlast it because a setting changed, and the statement is one short
+	// UPDATE by an index. It holds nothing else up. A sweep already stopped
+	// leaves it to the next, like everything but the spent answers; the details
+	// are not served past their day whether they have been dropped or not
+	// (Store.RevealState).
+	var revealErr error
+	if ctx.Err() == nil {
+		report.Reveals, revealErr = a.store.WipeExpiredReveals(ctx, asOf)
+		if ctx.Err() != nil {
+			// The stop has its own error, from the step after this one.
+			revealErr = nil
+		}
+	}
 	var archiveErr error
 	for {
 		swept, err := a.store.SweepArchived(ctx, asOf, batch)
@@ -237,7 +258,7 @@ func (a *App) sweep(ctx context.Context, asOf time.Time, batch int) (SweepReport
 	}
 	report.SpentCaptchas = spent
 	a.logSweep(report)
-	return report, errors.Join(archiveErr, mediaErr, rewriteErr, pruneErr)
+	return report, errors.Join(revealErr, archiveErr, mediaErr, rewriteErr, pruneErr)
 }
 
 // removeQueuedMedia works through media_deletions once, removing each file and
@@ -322,5 +343,6 @@ func (a *App) logSweep(report SweepReport) {
 		"blob_failures", report.BlobFailures,
 		"blobs_missing", report.BlobsMissing,
 		"credentials_rewritten", report.Credentials,
-		"spent_captchas", report.SpentCaptchas)
+		"spent_captchas", report.SpentCaptchas,
+		"reveals_wiped", report.Reveals)
 }

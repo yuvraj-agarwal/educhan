@@ -76,8 +76,9 @@ func calls(name string) func(ast.Node) bool {
 }
 
 // TestCredentialIsReadOnlyOnTheBadgePath pins the call graph that carries the
-// guarantee: the header is read in one function, that function has one caller,
-// and that caller runs only when a submission asked for a badge.
+// guarantee: the header is read in one function, that function has two callers,
+// and they run only when a submission asked for a badge or when somebody opens,
+// asks for or agrees to a mutual reveal, which is between badges.
 //
 // A new handler that reaches for the credential — to log it, to personalise a
 // response, to check a status — fails here, because the whole point is that
@@ -101,7 +102,7 @@ func TestCredentialIsReadOnlyOnTheBadgePath(t *testing.T) {
 		{
 			what:  "call a.credential",
 			match: calls("credential"),
-			want:  []string{"postBadge"},
+			want:  []string{"postBadge", "revealStep"},
 			why:   "a credential is examined when it is being used, and at no other time",
 		},
 		{
@@ -109,6 +110,13 @@ func TestCredentialIsReadOnlyOnTheBadgePath(t *testing.T) {
 			match: calls("postBadge"),
 			want:  []string{"createPost", "handleCreateThread"},
 			why:   "only the two handlers that create posts can want a badge",
+		},
+		{
+			what:  "call a.revealStep",
+			match: calls("revealStep"),
+			want:  []string{"handleRevealAgree", "handleRevealAsk", "handleRevealOpen"},
+			why: "the other person relies on the badge when somebody opens, asks or agrees; " +
+				"looking at a reveal, or taking one back, goes by the thread's own token",
 		},
 	}
 
@@ -149,6 +157,17 @@ func TestCredentialIDOnlyFeedsThePosterID(t *testing.T) {
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("functions that touch badgeGrant.CredentialID = %v, want exactly %v\n"+
 			"postBadge sets it and posterSourceFor consumes it; nothing else has a use for it", got, want)
+	}
+
+	// The mutual reveal reads the id from the credential itself, and works out
+	// the same poster ID from it.
+	got = slices.Compact(funcsReferencing(t, func(n ast.Node) bool {
+		ident, ok := n.(*ast.Ident)
+		return ok && ident.Name == "credentialSource"
+	}))
+	want = []string{"posterSourceFor", "revealPosterID"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("functions that derive a poster ID from a credential = %v, want exactly %v", got, want)
 	}
 }
 

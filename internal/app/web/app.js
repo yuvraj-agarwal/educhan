@@ -13,6 +13,8 @@
 // Institution boards are stored as "u-{name}" and live under /u/{name}/ instead
 // of /{slug}/, with the same routes beneath.
 
+import { connectReveals, drawReveals, forgetReveals } from "./reveal.js";
+
 const NAME_STORAGE_KEY = "educhan:name";
 // Top-level paths that are pages or reserved for them, never boards. The server
 // refuses these as board slugs too, so a board cannot take a path out from
@@ -87,8 +89,11 @@ const state = {
   // all, the largest it accepts, and whether a post needs the captcha. Until
   // that answers, or if it never does, the picker is offered as it always was,
   // the size limit is unknown (0) and no answer is sent; the server's refusal
-  // is the last word either way.
-  site: { uploads: true, maxUploadBytes: 0, captcha: false },
+  // is the last word either way. reveals says whether the mutual reveal is
+  // switched on, which only the words about it on the rules, FAQ and Verify
+  // pages go by, and is null until the server has said (revealsPossible): a
+  // thread that offers it says so itself.
+  site: { uploads: true, maxUploadBytes: 0, captcha: false, reveals: null },
 };
 
 const el = {
@@ -2058,6 +2063,7 @@ async function renderThread(route) {
   const { board } = detail;
   // Kept for what the page learns about the thread after drawing it: a reply
   // refused at the image limit updates its summary line from here.
+  const before = state.thread;
   state.thread = detail;
 
   const posts = detail.posts
@@ -2091,6 +2097,7 @@ async function renderThread(route) {
     ${archiveNote}
     <section class="thread detail">${posts}</section>
     ${formHTML({ kind: "reply", slug: board.slug, thread: detail, open: true })}`;
+  drawReveals(detail, before);
   announce(`${detail.subject || `Thread No. ${detail.no}`} — ${boardLabel(board.slug)}`);
 }
 
@@ -2402,6 +2409,7 @@ function forgetCredential() {
 // name, nor a note that a badge was lost.
 function forgetBrowser() {
   forgetOnThisPage();
+  forgetReveals({ stored: true });
   for (const key of [POSTER_KEY_STORAGE_KEY, NAME_STORAGE_KEY]) {
     try {
       localStorage.removeItem(key);
@@ -2461,6 +2469,7 @@ function forgetOnThisPage() {
   verifyStep = { step: "email", label: "" };
   pagePosterKey = "";
   storedHere.clear();
+  forgetReveals();
   for (const form of el.main.querySelectorAll("form[data-kind]")) {
     forgetForm(form);
   }
@@ -2700,9 +2709,9 @@ function forgetBrowserHTML() {
         key your post IDs are made from and the name you last posted with, tripcode secret
         included. Whoever uses it next would get your IDs in the threads you posted in, which
         shows them which posts there are yours, and could post under your tripcode.</p>
-      <p class="muted">Forgetting this browser removes the key, the name and any badge. Your
-        next post starts a new key, and with it new IDs. Posts you have made stay as they
-        are.</p>
+      <p class="muted">Forgetting this browser removes the key, the name and any badge, with
+        whatever was kept for that badge. Your next post starts a new key, and with it new IDs.
+        Posts you have made stay as they are.</p>
       <button class="btn danger" type="button" data-action="forget-browser">Forget this browser</button>
       <p class="verify-done" id="forget-browser-done" role="status" tabindex="-1" hidden></p>
     </div>`;
@@ -3341,7 +3350,15 @@ function renderRules() {
         <li><strong>Don't name or point out real people you know.</strong> Never name a
           classmate, teacher or anyone else from your own life, or describe them so they could
           be recognised. You can ask for advice about a friend or teacher, as long as nobody
-          could tell who they are.</li>
+          could tell who they are.</li>${
+          revealsPossible()
+            ? `
+        <li><strong>Don't push anyone to say who they are, and keep what you're shown to
+          yourself.</strong> Never pester or pressure anyone into a
+          <a href="/faq#faq-reveal">mutual reveal</a>, and never pass on a name or address that
+          someone showed you in one, here or anywhere else.</li>`
+            : ""
+        }
         <li><strong>Nothing illegal.</strong> Don't post or link to anything that breaks the
           law.</li>
         <li><strong>No spam.</strong> No ads, no posting the same thing again and again, and no
@@ -3356,7 +3373,16 @@ function renderRules() {
       <p>educhan has no private messages, no profiles and no friend lists. Everything here is
         said in public, where everyone can see it. That's deliberate: someone who wants to get
         you on your own usually starts by asking to talk somewhere private. If anyone asks you
-        to move to another app, you don't have to reply.</p>
+        to move to another app, you don't have to reply.</p>${
+          revealsPossible()
+            ? `
+      <p>The one thing two people can do out of everyone's sight is a
+        <a href="/faq#faq-reveal">mutual reveal</a>, where a site has it switched on: two people
+        aged 18 or over, each with the verified badge, agree to show each other who they are. It
+        carries no messages,
+        nobody can ask you for one unless you say they may, and you can always say no.</p>`
+            : ""
+        }
       <h2>When a post breaks the rules</h2>
       <p>Moderators can delete posts and whole threads that break these rules, and can lock a
         thread so it takes no more replies. There's no report button yet, but one is
@@ -3369,9 +3395,23 @@ function renderRules() {
   announce("Rules");
 }
 
+// revealsPossible says whether the pages about the site should speak of the
+// mutual reveal: where it is on, and where the page has yet to be told, since
+// the rules and the FAQ can be read before anything is fetched. What they say
+// of it is worded to be so in either case.
+function revealsPossible() {
+  return state.site.reveals !== false;
+}
+
+function revealWhereText() {
+  return state.site.reveals ? "On some boards" : "Where a site has it switched on, on some boards";
+}
+
 // FAQ_SECTIONS are the FAQ's questions in order, for the page and its contents
 // list alike. Every claim in an answer is one the code holds to; change the
-// two together.
+// two together. One that depends on what the server has switched on has an
+// answer worded as the page is drawn, and a question left out when it is off
+// says so with shown.
 const FAQ_SECTIONS = [
   {
     id: "faq-what",
@@ -3418,7 +3458,7 @@ const FAQ_SECTIONS = [
   {
     id: "faq-private",
     question: "Why are there no accounts or private messages?",
-    answer: `
+    answer: () => `
       <p>On purpose. With no accounts, there's no profile, no followers or friends, and no list
         of your posts for anyone to look through. There's nothing to sign up for and no
         password to lose.</p>
@@ -3427,12 +3467,19 @@ const FAQ_SECTIONS = [
         else, usually starts by asking to talk privately, often on another app. So educhan
         has no private messages, and its <a href="/rules">rules</a> don't allow contact
         details or asking people to move to other apps. If anyone asks you to, you don't have
-        to reply.</p>`,
+        to reply.</p>${
+          revealsPossible()
+            ? `
+      <p>${revealWhereText()}, two people aged 18 or over, each with the verified badge, can
+        agree to show each other who they are. That's a <a href="#faq-reveal">mutual reveal</a>. It carries no messages,
+        and nobody can ask you for one unless you say they may.</p>`
+            : ""
+        }`,
   },
   {
     id: "faq-anonymity",
     question: "How anonymous am I?",
-    answer: `
+    answer: () => `
       <p>Fairly anonymous, but not completely. Here's what educhan does:</p>
       <ul>
         <li>There are no accounts, and every post says &ldquo;Anonymous&rdquo; unless you type
@@ -3447,7 +3494,13 @@ const FAQ_SECTIONS = [
           it tidies up.</li>
         <li>educhan never asks for your email address unless you want a badge, and even then
           it keeps a scrambled fingerprint of it and the name of your university or college,
-          never the address itself (<a href="#faq-badge">more about the badge</a>).</li>
+          never the address itself (<a href="#faq-badge">more about the badge</a>).${
+            revealsPossible()
+              ? ` If you
+          choose to show it to somebody in a <a href="#faq-reveal">mutual reveal</a>, it keeps
+          a copy for them, encrypted so that only their browser can read it.`
+              : ""
+          }</li>
         <li>Each post has an ID that's the same for all your posts in one thread and different
           in every other, so people can follow a conversation without following you around
           the site (<a href="#faq-ids">more about IDs</a>).</li>
@@ -3472,7 +3525,7 @@ const FAQ_SECTIONS = [
   {
     id: "faq-badge",
     question: "What is the verified badge?",
-    answer: `
+    answer: () => `
       <p>An optional label on a post, such as ${verifiedBadgeHTML("IIT Bombay")}, which shows
         that the poster has an email address at that university or college. It's for people
         aged 18 and over at universities and colleges, not schools, so please don't use a
@@ -3487,7 +3540,12 @@ const FAQ_SECTIONS = [
         <li>Your browser is given a badge naming the university or college, and keeps it until
           it expires. The Verify page shows when that is.</li>
         <li>To use it, tick <strong>post with</strong> the badge on the posting form. It's off
-          by default, and it's sent only with the posts you tick it on.</li>
+          by default, and it's sent only with the posts you tick it on${
+            revealsPossible()
+              ? `, and when you take part in
+          a <a href="#faq-reveal">mutual reveal</a>`
+              : ""
+          }.</li>
       </ol>
       <p>The address itself is never stored. The server keeps a scrambled fingerprint of it, so
         that one address holds one badge at a time, with the institution's name, an expiry date
@@ -3514,6 +3572,47 @@ const FAQ_SECTIONS = [
         <a href="/verify#forget-browser">Verify</a> page before you leave. The badge stays in
         that browser for whoever uses it next, and so do the key your IDs are made from and
         your name.</p>`,
+  },
+  {
+    id: "faq-reveal",
+    question: "What is a mutual reveal?",
+    shown: revealsPossible,
+    answer: () => `
+      <p>A way for two people to stop being anonymous to each other, and to nobody else.
+        ${revealWhereText()}, two people who have both posted in a thread with the
+        <a href="#faq-badge">verified badge</a> can show each other a name, the college email
+        address their badge was issued to, or both. It needs both of you to agree, and both of
+        you to be 18 or over.</p>
+      <ol>
+        <li><strong>Someone opens the door.</strong> Under the thread, they say that people
+          with a badge may ask them, and what each would show. Their posts in that thread get a
+          mark that everyone can see. Nobody can ask you unless you've done this.</li>
+        <li><strong>Someone else asks.</strong> The request shows their ID and their badge. It
+          can't carry a message, and each ID can ask another only once.</li>
+        <li><strong>The first person decides.</strong> If they agree, each of you sees what the
+          other showed, at the same moment. If they decline or do nothing, the person who asked
+          isn't told which.</li>
+      </ol>
+      <p><strong>What it proves.</strong> An address shown this way is the one that person's
+        badge was issued to, because educhan checks. A name is whatever its owner typed, and
+        educhan can't check it. Neither proves that someone is a student, or that they are who
+        you think.</p>
+      <p><strong>What is kept.</strong> What you type is sent to the server, which checks it,
+        encrypts it for the other person's browser, and stores only the encrypted copy, beside
+        the IDs you both have in that thread. Only that browser holds the key. A request ends
+        after about three days without an answer, and what two people showed each other can be
+        opened for about a week after they agree. The encrypted copies are deleted the next
+        time the site tidies up after that, and backups can hold them for a while longer. As
+        with everything here, someone who changes the server, or records what is sent to it,
+        could read what you type.</p>
+      <p><strong>Before you agree.</strong> It can't be taken back. The other person can write
+        down or photograph what they see, and will know that your other posts under that ID are
+        yours. You never have to say yes, and asking someone again and again in the thread
+        breaks the <a href="/rules">rules</a>. If you decide to meet, choose somewhere public
+        and tell someone you trust where you'll be.</p>
+      <p>Your browser keeps the key that opens what you were shown. On a shared computer, use
+        <strong>Forget this browser</strong> on the <a href="/verify#forget-browser">Verify</a>
+        page before you leave, or the next person can read it.</p>`,
   },
   {
     id: "faq-check",
@@ -3615,12 +3714,13 @@ const FAQ_SECTIONS = [
 ];
 
 function renderFAQ() {
-  const contents = FAQ_SECTIONS.map((s) => `<li><a href="#${s.id}">${s.question}</a></li>`).join("");
-  const sections = FAQ_SECTIONS.map(
+  const shown = FAQ_SECTIONS.filter((s) => !s.shown || s.shown());
+  const contents = shown.map((s) => `<li><a href="#${s.id}">${s.question}</a></li>`).join("");
+  const sections = shown.map(
     (s) => `
       <section aria-labelledby="${s.id}">
         <h2 id="${s.id}" tabindex="-1">${s.question}</h2>
-        ${s.answer}
+        ${typeof s.answer === "function" ? s.answer() : s.answer}
       </section>`
   ).join("");
   el.main.innerHTML = `
@@ -4915,6 +5015,7 @@ document.addEventListener("click", (event) => {
   // reader has just left, it leaves the screen to the page they went to.
   if (event.target.closest('[data-action="forget-verification"]')) {
     event.preventDefault();
+    forgetReveals({ stored: true });
     forgetCredential();
     badgeLost = CREDENTIAL_FORGOTTEN;
     verifyStep = { step: "email", label: "" };
@@ -6620,6 +6721,55 @@ async function submitVerification(form) {
   }
 }
 
+/* Mutual reveal ------------------------------------------------------------ */
+
+// What the mutual reveal needs from this page (reveal.js). It is told which
+// badge the browser holds when it draws a form for one, and sends the
+// credential, by withBadge, only with the three steps the other person relies
+// on: opening to a reveal, asking for one, and agreeing to one.
+connectReveals({
+  main: el.main,
+  api,
+  esc,
+  plural,
+  timeHTML,
+  badgeHTML: verifiedBadgeHTML,
+  showClearOfHeader: revealClearOfHeader,
+  heldBadge: () => state.verification.badge,
+  withBadge: (badge, path, init) =>
+    api(path, { ...init, headers: { ...init.headers, [CREDENTIAL_HEADER]: badge.token } }),
+  badgeRefused: revealBadgeRefused,
+  storageGet,
+  storageRemove,
+  // Noted like the page's other writes, so a forget heard late from another
+  // tab takes it too (storedHere). Says whether it was kept.
+  storageKeep: (key, value) => {
+    storageSet(key, value);
+    if (storageGet(key) !== value) return false;
+    storedHere.set(key, value);
+    return true;
+  },
+});
+
+// revealBadgeRefused is a reveal's step refused for its badge, run out or
+// replaced: the badge goes from the browser as it does when a post is refused
+// for it, unless storage holds another by now, and the posting forms on screen
+// are brought into line, as is /verify if the reader has gone there to look at
+// that badge.
+function revealBadgeRefused(badge, reason) {
+  if (storedCredential() === badge.token) {
+    forgetCredential();
+    badgeLost = reason === "expired" ? "Your badge has expired." : "That badge was replaced by a newer verification.";
+  } else {
+    readStoredBadge();
+  }
+  offerHeldBadge();
+  const panel = el.main.querySelector('[data-action="forget-verification"]');
+  if (onVerifyPage() && ageStatus() === "ok" && panel) {
+    renderVerify();
+  }
+}
+
 /* Bootstrap ---------------------------------------------------------------- */
 
 // The board list, whether verification exists here, and what the site takes
@@ -6648,6 +6798,7 @@ async function loadSite() {
           uploads: site.uploads !== false,
           maxUploadBytes: max > 0 ? max : 0,
           captcha: site.captcha === true,
+          reveals: site.reveals === true,
         };
       })
       .catch(() => {}),
