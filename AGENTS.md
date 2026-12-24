@@ -1403,8 +1403,8 @@ between the two, and what has to stay true.
   `0009` is
   unsafe for the same reason as one across `0005`: older code ignores `held_at`, so every
   held post and thread is public and takes replies. `deploy/README.md`'s rollback warning
-  does not say so yet; the README's **Held posts** does. The same goes for `0011`: older
-  code shows the expired threads again.
+  says so too, as does the README's **Held posts**. The same goes for `0011`: older code
+  shows the expired threads again.
 - **The sweeper leaves a held reply to a moderator.** Deleting its archived thread would
   decide it before anyone had read it, and keeping that thread public past the others
   archived with it would tell a reader that a held post was there. So `SweepArchived`

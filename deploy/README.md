@@ -434,9 +434,20 @@ The pushed tags stay in the registry, which is what makes a rollback a deploy of
 an older commit rather than a rebuild. **Never roll back across migration
 `0005`**, to an image from before the archive existed: that code lists archived
 threads as live, and its pruning deletes them with their images left in the
-bucket. A binary that finds migrations it does not know logs an error saying so
-and still serves, so read the log after any rollback. `-sweep` refuses to run at
-all in that state.
+bucket. **Nor across `0009`**, to an image from before posts could be held
+(`0009` to `0011` arrive together): that code knows nothing of `held_at`, so
+every post and thread the content rules held back for a moderator (threats,
+self-harm encouragement, grooming cues) would show in its thread, the index and
+the catalog for anyone to read and reply to, and nothing of `expired_at`, so
+every archived thread a held reply kept past its time would be back in the
+archive. On any board where the old pruning reaches a held thread, every new
+thread would fail too: that code counts held threads against `thread_limit` and
+archives whatever falls past it, and the schema forbids archiving a held thread.
+A held thread nobody replies to sinks with every new thread until it gets there.
+
+A binary that finds migrations it does not know logs an error saying so and
+still serves, so read the log after any rollback. `-sweep` refuses to run at all
+in that state.
 
 ```bash
 export IMAGE_TAG="$(git rev-parse --short HEAD)"
@@ -593,15 +604,21 @@ excludes them too.
 
 A thread that falls off the end of its board is archived, and the sweeper
 deletes it, with its images, once its board's `archive_days` (7 by default) have
-passed. Each run also rewrites the verification tables, so that every credential
-issued before it carries the run's transaction id rather than its own; the root
+passed. An archived thread with a held reply is the exception: the sweep that
+would have deleted it takes it out of public view instead (`expired_at`), and a
+later sweep removes it once its last held reply is approved or deleted. A held
+thread is never archived.
+
+Each run also rewrites the verification tables, so that every credential issued
+before it carries the run's transaction id rather than its own; the root
 README's [Transaction ids, and the nightly
 rewrite](../README.md#transaction-ids-and-the-nightly-rewrite) says how closely
-that still dates it. And it deletes the spent captcha answers past their day. It
-is the same image run as `educhan -sweep`: one pass, then it exits. It runs as a
-Cloud Run **Job**, started once a day by Cloud Scheduler, because a Cloud Run
-service only has CPU while it answers a request, so a timer inside it would fire
-whenever it happened to.
+that still dates it. And it deletes the spent captcha answers past their day.
+
+The sweeper is the same image run as `educhan -sweep`: one pass, then it exits.
+It runs as a Cloud Run **Job**, started once a day by Cloud Scheduler, because a
+Cloud Run service only has CPU while it answers a request, so a timer inside it
+would fire whenever it happened to.
 
 The Job runs as the service's account and needs only what its work takes: the
 database, and `storage.objects.list`, `.get` and `.delete` on the bucket, all
@@ -887,15 +904,17 @@ it the count is two. Two is only safe with `run.app` closed: open, a client
 could send an `X-Forwarded-For` of its own straight to `run.app` and pick its
 own flood-control bucket. One with `run.app` closed is the lesser fault: every
 visitor shares the load balancer's bucket, so one person's post holds up
-everyone else's for the cooldown, and their captcha challenges are counted as
-one visitor's. So the script closes `run.app` first, with
-`--ingress internal-and-cloud-load-balancing`, which answers outside requests
-to `run.app` with `404` and lets the load balancer's through. It waits, about
-five minutes at most, until Cloud Run reports the setting in force and a
-request from Cloud Shell to `run.app` is refused, and only then raises the
-count to two. For the few minutes in between, visitors share one bucket; at no
-point can a client choose its own. A run that stops between the two leaves
-`run.app` closed with the count at one, and the next run finishes the move.
+everyone else's for the cooldown, their captcha challenges are counted as one
+visitor's, and sixty posts sent back by the content rules within a minute
+(`EDUCHAN_REFUSAL_LIMIT`) hold up everyone's for the rest of it. So the script
+closes `run.app` first, with `--ingress internal-and-cloud-load-balancing`,
+which answers outside requests to `run.app` with `404` and lets the load
+balancer's through. It waits, about five minutes at most, until Cloud Run
+reports the setting in force and a request from Cloud Shell to `run.app` is
+refused, and only then raises the count to two. For the few minutes in between,
+visitors share one bucket; at no point can a client choose its own. A run that
+stops between the two leaves `run.app` closed with the count at one, and the
+next run finishes the move.
 
 A run that stops part of the way, on an error or on Ctrl-C, ends with a few
 lines about it wherever it may have left something that should not wait: every
@@ -1318,14 +1337,15 @@ counts against the memory limit, and an image uploaded to one instance answers
 `404` from another. Use `local` there only for a throwaway demo, and pin
 `--max-instances 1` if you do.
 
-**Flood control is per instance.** `cooldownLimiter` in
-`internal/app/ratelimit.go` holds its state in process memory, so with N
-instances a client gets up to N times the intended allowance. Moving it to shared
-storage — Memorystore, or a table — means replacing that one type, which nothing
-else depends on. The verification code cooldown rides on the same limiter, so it
-is per instance too, and so is the count of captcha challenges per address
-(`captchaMeter` in `internal/app/captcha.go`). Spent captcha answers are not:
-they are in the database, so an answer works once whichever instance takes it.
+**Flood control is per instance.** `cooldownLimiter` (the cooldowns) and
+`refusalBudget` (`EDUCHAN_REFUSAL_LIMIT`) in `internal/app/ratelimit.go` hold
+their state in process memory, so with N instances a client gets up to N times
+each allowance. Moving them to shared storage — Memorystore, or a table — means
+replacing those two types, which nothing else depends on. The verification code
+cooldown rides on the first, so it is per instance too, and so is the count of
+captcha challenges per address (`captchaMeter` in `internal/app/captcha.go`).
+Spent captcha answers are not: they are in the database, so an answer works once
+whichever instance takes it.
 
 **Institutional verification has no mail sender yet.** `EDUCHAN_VERIFY_SECRET` is
 left unset in `service.yaml`, which switches the feature off, and it should stay
