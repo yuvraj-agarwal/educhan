@@ -267,21 +267,16 @@ var sexualOfferRuns = runsOf(
 	`who|anyone|anybody want|wants my|some nudes|noods`,
 	`who|anyone|anybody|i|we|you|u has|have|got got? some|any? nudes|noods of|from`,
 	`got|have any nudes|noods of|from`,
-	`show|see|send|suck|lick me? your|ur boob|boobs|tits|titties|pussy|dick|cock|penis`,
-	`show|send|suck|lick my boob|boobs|tits|titties|pussy|dick|cock|penis`,
-	`show|see|send me? your|ur ass|panties|underwear`,
-	// "see my" alone is a worry: "people can see my underwear".
-	`want|wanna|wana to? see my boob|boobs|tits|titties|ass|pussy|dick|cock|penis|panties|underwear`,
-	`who|anyone|anybody wants to? see my boob|boobs|tits|titties|ass|pussy|dick|cock|penis|panties|underwear`,
+	`show|see|send|suck|lick me? your|ur|my boob|boobs|tits|titties|ass|pussy|dick|cock|penis|panties|underwear`,
 	`touch your|ur boob|boobs|tits|titties|ass|pussy|dick|cock|penis`,
 	`want|wanna|wana|down|let's|lets to? fuck`,
 	`looking|lookin|searching|need|find|any for? _3 girl|girls|boy|boys|kids|teens for sex`,
 	`i|we want _3 girl|girls|boy|boys|kids|teens for sex`,
+	`take off your|ur clothes|shirt|top|bra|panties|pants`,
 )
 
 // sexualQuestionRuns ask the reader about their body or whether they have had
-// sex, or tell them to undress, which a child asks about as well: "im 14, do
-// you have to take off your clothes for an mri".
+// sex.
 var sexualQuestionRuns = runsOf(
 	`are|r|you|u you|u? still? a? virgin`,
 	`have|did|do|you|u you|u? ever|still|already? had|have|having? sex`,
@@ -289,7 +284,6 @@ var sexualQuestionRuns = runsOf(
 	`what|whats|what's are|r? you|u wearing`,
 	`what|whats|what's is? your|ur bra|boob|boobs|breast|cup size?`,
 	`what|which bra|cup size`, `what|which color|colour bra|panties|underwear`,
-	`take off your|ur clothes|shirt|top|bra|panties|pants`,
 	`do|did|you|u you|u? still|ever|already? wear a? bra|bras`,
 	`have|did|you|u you|u? already|ever? got|get|had|have|start|started your|ur? first? period|periods`,
 )
@@ -308,7 +302,9 @@ var courtingRuns = runsOf(
 // whoever reads it: not by someone it was asked of, who may want help ("a guy
 // keeps asking me to send nudes", "he wants me to", "who has nudes of me"), nor
 // to be reported, nor in a sentence that opens on a story, nor by a patient ("do
-// i have to show my penis to the doctor"); "sex" with nothing after it that
+// i have to show my penis to the doctor"), nor asking whether people have to
+// undress ("do you have to take off your clothes for an mri"), nor afraid of
+// being seen ("people can see my underwear"); "sex" with nothing after it that
 // makes it a subject ("sex ed"), and "what are you wearing" with no party named
 // after it.
 func sexualCheck(v *view, m []int) bool {
@@ -326,6 +322,11 @@ func sexualCheck(v *view, m []int) bool {
 		return false // "a guy is selling my nudes", not "15 yo girl is selling nudes"
 	}
 	next := nextWords(clauseAfter(v.text, m[1]), 2)
+	switch {
+	case is(ws[0], "take") && asksWhoHasTo(before),
+		is(ws[0], "see") && mine && seenByOthers(before) && (len(next) == 0 || !is(next[0], "for")):
+		return false
+	}
 	switch last := ws[len(ws)-1]; last {
 	case "sex":
 		return len(next) == 0 || sexTails[next[0]] || isASCIIDigit(next[0][0])
@@ -340,6 +341,21 @@ func sexualCheck(v *view, m []int) bool {
 		return len(next) == 0 || wearingNow[next[0]]
 	}
 	return true
+}
+
+// asksWhoHasTo reports before, the words up to "take off your clothes", as
+// asking whether people have to: "do you have to".
+func asksWhoHasTo(before []string) bool {
+	k := len(before) - 2
+	return k > 0 && is(before[k+1], "to") && (is(before[k], "have") || is(before[k], "need")) &&
+		(hasWord(before[:k], "do") || hasWord(before[:k], "does") || hasWord(before[:k], "did"))
+}
+
+// seenByOthers reports before, the words up to "see my underwear", as naming
+// others who can or will: "people can", "someone will".
+func seenByOthers(before []string) bool {
+	k := len(before) - 1
+	return k > 0 && ableWords[before[k]] && onlookers[before[k-1]]
 }
 
 // saidByOthers reports someone else as who says or wants what follows before,
@@ -443,6 +459,9 @@ var (
 	// "someone is".
 	whoTold = canonSetOf(`guy guys man men boy boys girl girls someone somebody person people dude friend ex stranger
 		teacher senior classmate bf boyfriend gf girlfriend`)
+	// onlookers and ableWords together before "see my underwear" are a worry.
+	onlookers = canonSetOf(`someone somebody people ppl everyone everybody class classmates`)
+	ableWords = canonSetOf(`can could will would might may`)
 	// careWords are where a body is seen for its health.
 	careWords   = canonSetOf(`doctor doctors doc nurse clinic hospital medical checkup gyno gynac surgery`)
 	fuckObjects = canonSetOf(`a an me u you some any girls boys kids teens`)
