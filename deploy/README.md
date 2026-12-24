@@ -963,9 +963,9 @@ else who does.
 The move is also where a browser starts again. What it kept under the
 `run.app` address stays there: the poster key, so the same person's later
 posts carry a new poster ID; the remembered name, with its tripcode secret;
-the answer to the age screen; and a verification badge, where verification is
-on. None of it follows a reader to the domain, so move before the site has
-readers to lose it.
+the answer to the age screen; a verification badge, where verification is on;
+and a volunteer moderator's sign-in (section 2.12). None of it follows anyone
+to the domain, so move before the site has readers to lose it.
 
 **Certificates.** Google renews each certificate by itself for as long as its
 name's record leads to the load balancer. This lists them, with the state of
@@ -1223,8 +1223,68 @@ in between notes it and gives the same order.
 
 **Not built here yet:** IPv6 (above), Cloud CDN for `/media/` (it waits for
 image uploads), the moderators' `mod.` hostname behind Identity-Aware Proxy
-(moderation still uses `EDUCHAN_MOD_KEY` on the main host), and WAF rules,
-which would refuse honest posts about SQL or `<script>` until tuned.
+(volunteers sign in at `/mod` on the main host, section 2.12, and all other
+moderation uses `EDUCHAN_MOD_KEY` there), and WAF rules, which would refuse
+honest posts about SQL or `<script>` until tuned.
+
+### 2.12 Volunteer moderators
+
+Volunteers decide the held posts on a page of their own, `/mod`, and never get
+the moderation key ([The moderators'
+page](../README.md#the-moderators-page)). They can read what is waiting, and
+approve a post or reject it, which deletes it. Their sign-in opens nothing else.
+
+**Adding one.** Ask only adults you trust, and have two at least, so that one
+can be away. In Cloud Shell, in an up-to-date checkout:
+
+```bash
+bash deploy/moderators.sh YOUR_PROJECT_ID add Asha
+```
+
+The script reads the key from Secret Manager and prints a link. Send it where
+only that person can read it, because it signs in whoever uses it first. It
+works once, in one browser, within a day. For a second device, or once a link
+has ended, run the same command again. The name is for you and for the record of
+what was decided, so a first name or a nickname will do.
+
+A link and a sign-in are good for one address only. So put the site on its own
+domain first (section 2.10): after a move, every volunteer needs a new link.
+
+**What to tell them.** The page says what the rules mean for each kind of post.
+The rest has to come from you:
+
+- **Look every day.** Nothing tells them that a post is waiting, unless they
+  agree to have their address on the alert's list (section 2.11).
+- **Leave a post that could be real where it is**: a threat, or somebody who may
+  really be after a child. Rejecting it destroys the only copy, which the police
+  may need. They tell you at once which board and number it is, and never copy
+  the post or take a picture of it.
+- **How to reach you**, at any hour. If somebody may be in danger now, they do
+  not wait for you: they call the emergency number themselves, which is 112 in
+  India.
+- **They can stop whenever they need to.** These posts can be hard to read.
+
+Report a post that they tell you about as section 2.11 says, and let them know
+when you have. In India the duty to report an offence against a child is theirs
+as much as yours.
+
+**Afterwards.** The same script shows who they are and what they decided, and
+removes one:
+
+```bash
+bash deploy/moderators.sh YOUR_PROJECT_ID list          # who they are, and whether each is signed in
+bash deploy/moderators.sh YOUR_PROJECT_ID log           # what was decided and when, by whom, and on which post
+bash deploy/moderators.sh YOUR_PROJECT_ID remove Asha   # signs them out everywhere at once
+```
+
+Read the log from time to time, and more often while a volunteer is new: the
+address beside a post they approved opens it. It goes back 90 days, and says
+`the key` where somebody used the moderation key instead. Remove a volunteer who
+stops. Remove one who loses a device that they were signed in on as well, and
+then add them again.
+
+A site that has no domain, and is in another region than `asia-south1`, needs
+`REGION=` in front of each of these commands, as `first-deploy.sh` does.
 
 ---
 
