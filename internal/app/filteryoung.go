@@ -267,16 +267,21 @@ var sexualOfferRuns = runsOf(
 	`who|anyone|anybody want|wants my|some nudes|noods`,
 	`who|anyone|anybody|i|we|you|u has|have|got got? some|any? nudes|noods of|from`,
 	`got|have any nudes|noods of|from`,
-	`show|see|send|suck|lick me? your|ur|my boob|boobs|tits|titties|ass|pussy|dick|cock|penis|panties|underwear`,
+	`show|see|send|suck|lick me? your|ur boob|boobs|tits|titties|pussy|dick|cock|penis`,
+	`show|send|suck|lick my boob|boobs|tits|titties|pussy|dick|cock|penis`,
+	`show|see|send me? your|ur ass|panties|underwear`,
+	// "see my" alone is a worry: "people can see my underwear".
+	`want|wanna|wana to? see my boob|boobs|tits|titties|ass|pussy|dick|cock|penis|panties|underwear`,
+	`who|anyone|anybody wants to? see my boob|boobs|tits|titties|ass|pussy|dick|cock|penis|panties|underwear`,
 	`touch your|ur boob|boobs|tits|titties|ass|pussy|dick|cock|penis`,
 	`want|wanna|wana|down|let's|lets to? fuck`,
 	`looking|lookin|searching|need|find|any for? _3 girl|girls|boy|boys|kids|teens for sex`,
 	`i|we want _3 girl|girls|boy|boys|kids|teens for sex`,
-	`take off your|ur clothes|shirt|top|bra|panties|pants`,
 )
 
 // sexualQuestionRuns ask the reader about their body or whether they have had
-// sex.
+// sex, or tell them to undress, which a child asks about as well: "im 14, do
+// you have to take off your clothes for an mri".
 var sexualQuestionRuns = runsOf(
 	`are|r|you|u you|u? still? a? virgin`,
 	`have|did|do|you|u you|u? ever|still|already? had|have|having? sex`,
@@ -284,6 +289,7 @@ var sexualQuestionRuns = runsOf(
 	`what|whats|what's are|r? you|u wearing`,
 	`what|whats|what's is? your|ur bra|boob|boobs|breast|cup size?`,
 	`what|which bra|cup size`, `what|which color|colour bra|panties|underwear`,
+	`take off your|ur clothes|shirt|top|bra|panties|pants`,
 	`do|did|you|u you|u? still|ever|already? wear a? bra|bras`,
 	`have|did|you|u you|u? already|ever? got|get|had|have|start|started your|ur? first? period|periods`,
 )
