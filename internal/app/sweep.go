@@ -14,18 +14,23 @@ import (
 
 // The sweeper deletes archived threads once their board's archive_days have
 // passed, media included, and spent captcha answers once their day has passed.
-// It runs as `educhan -sweep`, a one-shot mode Cloud Scheduler starts as a
-// Cloud Run Job: Cloud Run gives a service CPU only while it answers a request,
-// so an in-process timer would fire whenever it happened to, and a Job leaves
-// no sweep endpoint to protect.
+// A thread with a held reply is the exception: it leaves public view then
+// (ExpireHeld sets expired_at) and is deleted by a later sweep once the reply is
+// decided: the first that finds it past its board's archive_days, which may
+// have been raised since. The sweeper runs as `educhan -sweep`, a one-shot mode
+// Cloud Scheduler starts as a Cloud Run Job: Cloud Run gives a service CPU only
+// while it answers a request, so an in-process timer would fire whenever it
+// happened to, and a Job leaves no sweep endpoint to protect.
 //
 // Rows go first, and the storage keys of their files are queued in
 // media_deletions in the same transaction; the files go after, each key
 // forgotten only once its file is. So a file that cannot be removed now is
-// tried again by the next sweep rather than left public with nothing pointing
-// at it, and a sweeper that is not looking at the server's media store — a Job
-// with a different backend, bucket, prefix or upload directory — finds the
-// files missing and fails, rather than deleting nothing and reporting success.
+// tried again by the next sweep rather than left stored with nothing pointing
+// at it (until then, with no row naming it, it is served to nobody but a
+// moderator: MediaPublic), and a sweeper that is not looking at the server's
+// media store — a Job with a different backend, bucket, prefix or upload
+// directory — finds the files missing and fails, rather than deleting nothing
+// and reporting success.
 //
 // After the files it deletes the codes that expired unconfirmed and rewrites
 // the verification tables (Store.RewriteCredentials), so that when it ends
@@ -124,27 +129,30 @@ type SweepReport struct {
 // archive_days, in batches of sweepBatchSize, then removes the files those
 // threads had, along with any an earlier sweep could not, then rewrites the
 // verification tables, and last deletes the spent captcha answers past their
-// day. A batch that fails leaves the files to the next sweep, and the rewrite
-// with them; so does a stop. The files' own failure, a stop or the database,
-// leaves the rewrite to the next sweep too, while files it found missing or
-// could not remove do not hold the rewrite up. The spent answers go whatever
-// failed before them, a stop included: a sweep whose ctx is cancelled before
-// its rewrite is over stops at the batch or the file it is on, in looking up
-// the next file, or in the rewrite, whose statement PostgreSQL is asked to
-// cancel and whose wait for the statistics ends at once, and prunes them all
-// the same, within spentPruneTimeout of the stop. Its error is then the stop,
-// joined to PostgreSQL's word that it cancelled a statement of the rewrite or
-// the vacuum when it did, with any file it found missing or could not remove
-// before it, and the prune's own failure beside them if the prune could not
-// finish, which the stop's wait for the file in hand or for the rewrite's
-// cancel can leave it no time to do; never a failure of the prune's on the
-// stopped context, which it runs past. A stop that comes once the rewrite is
-// over, while the spent answers go, finds nothing left to stop: the prune runs
-// past it, and the stop adds no error of its own, so the sweep ends as one
-// that was not stopped would, failing only if its pass failed. So does a stop
-// that comes once a failure, a batch's or the files' own, has left the rest
-// to the next sweep: its error is that failure, with the prune's beside it if
-// the prune could not finish.
+// day. A thread with a held reply is not deleted but expired, before the first
+// batch, which takes it out of every public view until a sweep finds the reply
+// decided; if that step fails, no batch runs, as if the first had failed. A
+// batch that fails leaves the files to the next sweep, and the rewrite with
+// them; so does a stop. The files' own failure, a stop or the database, leaves
+// the rewrite to the next sweep too, while files it found missing or could not
+// remove do not hold the rewrite up. The spent answers go whatever failed
+// before them, a stop included: a sweep whose ctx is cancelled before its
+// rewrite is over stops at the batch or the file it is on, in looking up the
+// next file, or in the rewrite, whose statement PostgreSQL is asked to cancel
+// and whose wait for the statistics ends at once, and prunes them all the same,
+// within spentPruneTimeout of the stop. Its error is then the stop, joined to
+// PostgreSQL's word that it cancelled a statement of the rewrite or the vacuum
+// when it did, with any file it found missing or could not remove before it,
+// and the prune's own failure beside them if the prune could not finish, which
+// the stop's wait for the file in hand or for the rewrite's cancel can leave it
+// no time to do; never a failure of the prune's on the stopped context, which
+// it runs past. A stop that comes once the rewrite is over, while the spent
+// answers go, finds nothing left to stop: the prune runs past it, and the stop
+// adds no error of its own, so the sweep ends as one that was not stopped
+// would, failing only if its pass failed. So does a stop that comes once a
+// failure, a batch's or the files' own, has left the rest to the next sweep:
+// its error is that failure, with the prune's beside it if the prune could not
+// finish.
 func (a *App) Sweep(ctx context.Context) (SweepReport, error) {
 	return a.sweep(ctx, time.Now(), sweepBatchSize)
 }
@@ -176,7 +184,14 @@ func (a *App) sweep(ctx context.Context, asOf time.Time, batch int) (SweepReport
 		}
 	}
 	var archiveErr error
-	for {
+	// Threads the batches below will skip for a held reply leave public view
+	// first, at the moment the rest are deleted. If they cannot, nothing is
+	// deleted: the thread left standing alone would be the one with a held
+	// reply.
+	if _, err := a.store.ExpireHeld(ctx, asOf); err != nil {
+		archiveErr = fmt.Errorf("sweep archived threads: %w", err)
+	}
+	for archiveErr == nil {
 		swept, err := a.store.SweepArchived(ctx, asOf, batch)
 		if err != nil {
 			archiveErr = fmt.Errorf("sweep archived threads: %w", err)

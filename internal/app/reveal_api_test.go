@@ -905,3 +905,132 @@ func TestRevealRaces(t *testing.T) {
 		}
 	}
 }
+
+/* The content rules ---------------------------------------------------------- */
+
+// A post a moderator has yet to read is no part of a reveal, or being open to
+// one would tell the thread it was there. Once it is approved it counts as any
+// other.
+func TestHeldPostsCountForNothingInAReveal(t *testing.T) {
+	h := verifyServer(t, func(cfg *Config) { cfg.RevealsEnabled, cfg.ModKey = true, testModKey })
+	h.addBoard("meet")
+	h.exec(`UPDATE boards SET reveals = true WHERE slug = 'meet'`)
+	thread := h.createThread("meet", "", "", "anyone else here?").ThreadNo
+	ana := h.revealer("meet", thread, "ana@iitb.ac.in")
+
+	cleo := &revealer{verifyHarness: h, board: "meet", thread: thread, email: "cleo@iitb.ac.in", key: revealKey(t)}
+	cleo.credential = h.verify(cleo.email).Credential
+	cleo.newToken()
+	var sent map[string]any
+	if status := h.postWithCredential(cleo.credential, repliesPath("meet", thread),
+		map[string]any{"body": "how old are you? dm me heldmarker", "badge": true}, &sent); status != http.StatusAccepted {
+		t.Fatalf("post: status %d (%v), want it held", status, sent)
+	}
+	held := heldNumber(t, h.heldQueue(), "heldmarker")
+	cleo.id = held.PosterID
+
+	ana.mustStep("open", ana.openBody(revealName))
+	cleo.refused("open", cleo.openBody(revealName), http.StatusForbidden, "no_post")
+	cleo.refused("ask", cleo.askBody(ana, revealName, name("Cleo Das")), http.StatusForbidden, "no_post")
+
+	if status, out := h.approve("meet", thread, held.No); status != http.StatusOK {
+		t.Fatalf("approve: status %d (%v)", status, out)
+	}
+	cleo.mustStep("open", cleo.openBody(revealName))
+	if open := openInThread(t, h.harness, "meet", thread); len(open) != 2 {
+		t.Errorf("open in the thread = %+v, want both once the post is approved", open)
+	}
+
+	// The store asks the same of whoever the step is about, not only of
+	// whoever takes it.
+	h.exec(`UPDATE posts SET held_at = now(), held_reason = 'grooming' WHERE poster_id = '` + cleo.id + `'`)
+	if open := openInThread(t, h.harness, "meet", thread); !reflect.DeepEqual(open, []OpenReveal{{ana.id, revealName}}) {
+		t.Errorf("open in the thread = %+v, want nobody whose only post is held", open)
+	}
+	ana.refused("ask", ana.askBody(cleo, revealName, name("Ana Sharma")), http.StatusConflict, "not_open")
+}
+
+// A thread in no public view, held or kept past its time for a held reply,
+// answers a reveal's every route as one that is not there.
+func TestRevealsInAThreadOutOfViewAreNotFound(t *testing.T) {
+	for what, hide := range map[string]string{
+		"held":    `UPDATE threads SET held_at = now()`,
+		"expired": `UPDATE threads SET archived_at = now(), expired_at = now()`,
+	} {
+		t.Run(what, func(t *testing.T) {
+			ana, ben := twoRevealers(t)
+			ana.mustStep("open", ana.openBody(revealName))
+			ben.mustStep("ask", ben.askBody(ana, revealName, name("Ben Rao")))
+			ana.exec(hide)
+
+			if resp, body := ana.fetchState(); resp.StatusCode != http.StatusNotFound {
+				t.Errorf("the state answers %d: %s", resp.StatusCode, body)
+			}
+			to := map[string]any{"to": ben.id}
+			for step, body := range map[string]map[string]any{
+				"open":     ana.openBody(revealName),
+				"close":    nil,
+				"ask":      ana.askBody(ben, revealName, name("Ana Sharma")),
+				"agree":    agreeBody(ben, revealName, name("Ana Sharma")),
+				"decline":  to,
+				"withdraw": to,
+			} {
+				ana.refused(step, body, http.StatusNotFound, "")
+			}
+		})
+	}
+}
+
+// A name is read by the rules a post is, whichever side sends it: what a post
+// would be sent back or held for is not shown to somebody as a name. Nothing of
+// it is kept, and nothing of it is logged.
+func TestRevealNamesAreReadByTheContentRules(t *testing.T) {
+	var logs syncBuffer
+	h := verifyServerLogging(t, func(cfg *Config) { cfg.RevealsEnabled = true }, &logs)
+	h.addBoard("meet")
+	h.exec(`UPDATE boards SET reveals = true WHERE slug = 'meet'`)
+	thread := h.createThread("meet", "", "", "anyone else here?").ThreadNo
+	ana, ben := h.revealer("meet", thread, "ana@iitb.ac.in"), h.revealer("meet", thread, "ben@iitb.ac.in")
+	ana.mustStep("open", ana.openBody(revealName))
+
+	refusals := map[string]struct{ reason, says string }{
+		"text me on whatsapp":       {"name", "talk on another app"},
+		"ana at iitb dot ac dot in": {"name", "email address"},
+		"how old are you dm me":     {"name", "Write only the name"},
+		"I will kill you tomorrow":  {"name", "Write only the name"},
+		"I want to die":             {"support", supportMessage},
+	}
+	for bad, want := range refusals {
+		out := ben.refused("ask", ben.askBody(ana, revealName, name(bad)), http.StatusUnprocessableEntity, want.reason)
+		if !strings.Contains(out.Error, want.says) {
+			t.Errorf("%q was refused with %q, want it to say %q", bad, out.Error, want.says)
+		}
+	}
+	if n := ben.countSealed(); n != 0 {
+		t.Fatalf("a refused name left %d requests", n)
+	}
+	// Crisis language never blocks: once they have been shown where to get
+	// help, what they typed goes on, and only past that rule.
+	seen := func(n string) map[string]any { return map[string]any{"name": n, "support_seen": true} }
+	ben.refused("ask", ben.askBody(ana, revealName, name("K.M.S. Pillai")), http.StatusUnprocessableEntity, "support")
+	ben.refused("ask", ben.askBody(ana, revealName, seen("I will kill you tomorrow")), http.StatusUnprocessableEntity, "name")
+	ben.mustStep("ask", ben.askBody(ana, revealName, seen("K.M.S. Pillai")))
+	for bad, want := range refusals {
+		ana.refused("agree", agreeBody(ben, revealName, name(bad)), http.StatusUnprocessableEntity, want.reason)
+	}
+	if revealed := ben.state().Revealed; len(revealed) != 0 {
+		t.Errorf("a refused name agreed to the reveal: %+v", revealed)
+	}
+	for bad := range refusals {
+		if strings.Contains(logs.String(), bad) {
+			t.Errorf("the log repeats %q", bad)
+		}
+	}
+	ana.mustStep("agree", agreeBody(ben, revealName, name("Ana Sharma")))
+	if got := ben.read(ana); got.Name != "Ana Sharma" {
+		t.Errorf("Ben was shown %+v", got)
+	}
+	if got := ana.read(ben); got != (revealDetails{Name: "K.M.S. Pillai"}) {
+		t.Errorf("Ana was shown %+v", got)
+	}
+}

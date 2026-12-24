@@ -210,7 +210,22 @@ func TestRevealPageKnowsTheServersRefusals(t *testing.T) {
 	if want := []string{"agreed", "asked_you", "changed", "gone", "not_open"}; !slices.Equal(reasons, want) {
 		t.Errorf("the page catches up on %v; want %v", reasons, want)
 	}
-	for _, reason := range append(reasons, "token") {
+	// The refusals about a field put the reader back in it.
+	if !strings.Contains(script, `const REFUSED_FIELDS = { name: "name", support: "name", address: "address" };`) {
+		t.Error("the page no longer takes the reader back to the field a refusal is about")
+	}
+	// Crisis language in a name is met with help and blocks nobody: only the
+	// name the help was shown over goes on, and only at another press.
+	for _, want := range []string{
+		`if (reason.reveal === "support") { p.helped = body.name; offerHelp(p); }`,
+		`if (body.name && body.name === p.helped) body.support_seen = true;`,
+		`href="/faq#faq-help"`,
+	} {
+		if !strings.Contains(squash(withoutComments(script)), want) {
+			t.Errorf("reveal.js no longer has %s", want)
+		}
+	}
+	for _, reason := range append(reasons, "token", "name", "support", "address") {
 		if !strings.Contains(string(goSrc), `"`+reason+`"`) {
 			t.Errorf("reveal.go no longer refuses with %q", reason)
 		}

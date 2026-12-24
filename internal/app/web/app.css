@@ -24,6 +24,8 @@
   --green: #6ddab0;
   --warn: #f4bd6e;
   --danger: #ff9c9c;
+  /* The wash behind a notice in --danger: the text on it still clears 4.5:1. */
+  --danger-soft: rgba(255, 156, 156, 0.1);
   /* Two more hues for highlighted code, which needs more categories than the
      interface does. Every syntax colour clears 7:1 on the code background. */
   --violet: #d2a8ff;
@@ -318,14 +320,19 @@ main[aria-busy="true"] { opacity: 0.55; transition: opacity 0.15s ease 0.15s; }
 
 /* Notices ----------------------------------------------------------------- */
 
+/* The page's notice is under the rows of the sticky header, so what it says is
+   in view wherever the page is scrolled to. One too long for a small screen
+   scrolls inside itself, so it never covers the page. */
 .notice {
-  width: min(var(--wrap), 100% - 2 * var(--gutter));
-  margin: 12px auto -4px;
+  width: calc(min(var(--wrap), 100%) - 2 * var(--gutter));
+  max-height: 40vh;
+  overflow-y: auto;
+  margin: 0 auto 10px;
   padding: 10px 12px;
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  background: rgba(255, 156, 156, 0.1);
+  background: var(--danger-soft);
   border: 1px solid var(--danger);
   border-radius: var(--radius);
   color: var(--danger);
@@ -600,6 +607,72 @@ button.link:hover { text-decoration: underline; }
    the slot itself takes no room, so they lay out as the form's other actions. */
 .badge-option { display: contents; }
 
+/* Content rules ----------------------------------------------------------- */
+
+/* The form's buttons step aside while the support panel offers its own. */
+.post-form .actions[hidden] { display: none; }
+
+/* What the content rules said about the post just sent, above the buttons
+   where the poster is looking: what to take out, or that it is waiting. */
+.form-notice {
+  padding: 10px 12px;
+  background: var(--danger-soft);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-sm);
+  color: var(--danger);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  scroll-margin-top: 76px;
+  scroll-margin-bottom: 16px;
+}
+
+.form-notice[hidden] { display: none; }
+
+/* A post waiting for a moderator is news, not a problem. */
+.form-notice.info {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+/* The field a block was found in, until the poster edits it. It and the
+   notice are scrolled into view together, clear of the sticky header. */
+.fields input[type="text"][aria-invalid="true"],
+.fields textarea[aria-invalid="true"] { border-color: var(--danger); }
+.post-form .fields input[type="text"],
+.post-form .fields textarea { scroll-margin-top: 76px; }
+
+/* Where to get help, before a post about wanting to hurt yourself. Calm, in
+   the accent rather than a warning colour, and the same list as the rules
+   and the FAQ. The heading takes focus when it opens, and stops clear of the
+   sticky header. */
+.support-panel {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  font-size: 14px;
+  line-height: 1.6;
+  scroll-margin-top: 76px;
+  overflow-wrap: anywhere;
+}
+
+.support-panel .support-title { margin: 0; font-size: 16px; line-height: 1.35; }
+.support-panel p { margin: 0; }
+.support-panel ul { margin: 0; padding-left: 22px; display: grid; gap: 6px; }
+.support-panel li::marker { color: var(--muted); }
+
+.support-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding-top: 2px;
+}
+
 /* Verification page ------------------------------------------------------- */
 
 .verify-note {
@@ -636,8 +709,8 @@ button.link:hover { text-decoration: underline; }
   color: var(--text);
 }
 
-/* Why the form was refused, under its fields and above its buttons, where a
-   phone shows it: the notice at the top of the page is a screen above. */
+/* Why the form was refused, under its fields and above its buttons, next to the
+   button just pressed. */
 .verify-panel .verify-refused { color: var(--danger); }
 .verify-panel .verify-refused[hidden] { display: none; }
 .verify-panel .field input[aria-invalid="true"] { border-color: var(--danger); }
@@ -1469,6 +1542,15 @@ a.thumb-link.loading::before {
 @media (max-width: 700px) {
   .tagline { display: none; }
   .board-nav { margin-left: auto; }
+
+  /* The header wraps to three rows here, so whatever is scrolled to — a
+     heading jumped to, the field a block names, the form's notice, the support
+     panel — has further to stop short of it. */
+  .page h2,
+  .form-notice,
+  .support-panel,
+  .post-form .fields input[type="text"],
+  .post-form .fields textarea { scroll-margin-top: 150px; }
 }
 
 @media (max-width: 640px) {
@@ -1498,10 +1580,8 @@ a.thumb-link.loading::before {
 
   .post-form .actions .hint { flex: 1 0 100%; }
   .btn.primary { flex: 1 1 auto; }
-
-  /* The header wraps to three rows here, so a heading jumped to has further
-     to stop short of it. */
-  .page h2 { scroll-margin-top: 150px; }
+  .support-panel { padding: 12px; }
+  .support-actions .btn { flex: 1 1 auto; }
   .markup-list { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .markup-list dd { margin-bottom: 10px; }
   .age-step { padding: 18px 16px 16px; }

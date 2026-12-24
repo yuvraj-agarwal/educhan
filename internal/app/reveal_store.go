@@ -27,17 +27,19 @@ var (
 // carries their badge", which every step but closing and declining asks of
 // whoever it is about: a reveal is between two people whose posts the other has
 // read. A post a moderator deletes takes its author's place in a reveal with
-// it. The arguments are the SQL for the thread and for the poster ID.
+// it, and one held for a moderator gives its author none: an ID open to a reveal
+// with no post to show for it would tell the thread that something is held. The
+// arguments are the SQL for the thread and for the poster ID.
 func hasBadgedPost(threadID, posterID string) string {
 	return `EXISTS (SELECT 1 FROM posts p WHERE p.thread_id = ` + threadID +
-		` AND p.poster_id = ` + posterID + ` AND p.badge <> '')`
+		` AND p.poster_id = ` + posterID + ` AND p.badge <> '' AND p.held_at IS NULL)`
 }
 
 // badgeInThread is the SQL for the badge on a person's posts in a thread. It is
 // read from the posts rather than kept beside the reveal.
 func badgeInThread(threadID, posterID string) string {
 	return `(SELECT p.badge FROM posts p WHERE p.thread_id = ` + threadID +
-		` AND p.poster_id = ` + posterID + ` AND p.badge <> '' ORDER BY p.no LIMIT 1)`
+		` AND p.poster_id = ` + posterID + ` AND p.badge <> '' AND p.held_at IS NULL ORDER BY p.no LIMIT 1)`
 }
 
 // revealThread is as much of a thread as a reveal needs.
@@ -61,11 +63,13 @@ func (t revealThread) takesNew() error {
 }
 
 // RevealThread looks up a thread for a reveal, returning errNotFound when the
-// board has none under that number.
+// board shows none under that number: a held thread and an expired one are as
+// absent here as they are from Thread.
 func (s *Store) RevealThread(ctx context.Context, board Board, no int64) (revealThread, error) {
 	var t revealThread
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, archived_at IS NOT NULL, locked FROM threads WHERE board_id = $1 AND no = $2`,
+		SELECT id, archived_at IS NOT NULL, locked FROM threads
+		WHERE board_id = $1 AND no = $2 AND held_at IS NULL AND expired_at IS NULL`,
 		board.ID, no).Scan(&t.ID, &t.Archived, &t.Locked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return revealThread{}, errNotFound

@@ -134,6 +134,8 @@ export function drawReveals(detail, before) {
     state: null,
     opened: new Map(),
     typed,
+    // The name the reader was last shown where to get help over (offerHelp).
+    helped: "",
     // The ID whose ask form is open, and what is open of what was revealed.
     asking: "",
     unfolded: new Set(),
@@ -353,6 +355,9 @@ const SAID = {
   decline: "Declined. They aren't told: to them it looks like no answer.",
 };
 
+// The field a refusal is about, by the server's word for the refusal.
+const REFUSED_FIELDS = { name: "name", support: "name", address: "address" };
+
 // take runs one step from the page and draws what came of it. where is the
 // form it was pressed in, or null for a step that is only a button.
 async function take(p, step, body, badge, where) {
@@ -388,7 +393,11 @@ async function take(p, step, body, badge, where) {
     p.entry = readEntry(p);
     if (at !== forgets || !live(p)) return;
     draw(p);
-    refuse(p, where && where.id, refusal(failed));
+    refuse(p, where && where.id, refusal(failed), REFUSED_FIELDS[reason.reveal]);
+    if (reason.reveal === "support") {
+      p.helped = body.name;
+      offerHelp(p);
+    }
     return;
   }
 
@@ -443,14 +452,7 @@ function submitStep(form) {
     const field = form.querySelector(`[data-field="${name}"]`);
     return field ? field.value.trim() : "";
   };
-  const complain = (name, message) => {
-    refuse(p, form.id, message);
-    const field = form.querySelector(`[data-field="${name}"]`);
-    if (field) {
-      field.setAttribute("aria-invalid", "true");
-      field.focus();
-    }
-  };
+  const complain = (name, message) => refuse(p, form.id, message, name);
 
   // The badge the form was drawn for, and no other: one verified since, here
   // or in another tab, belongs to another ID.
@@ -478,6 +480,7 @@ function submitStep(form) {
   const body = { adult: true, shows };
   if (step !== "open") body.to = form.dataset.to;
   if (value("name")) body.name = value("name");
+  if (body.name && body.name === p.helped) body.support_seen = true;
   if (value("address")) body.address = value("address");
   take(p, step, body, badge, form);
 }
@@ -522,8 +525,9 @@ function focusOn(target) {
 }
 
 // refuse says why a step did not go, in the form it was pressed in, or at the
-// top of the section for one that has gone or was only a button.
-function refuse(p, formID, message) {
+// top of the section for one that has gone or was only a button. With the name
+// of a field it puts the reader back in that field.
+function refuse(p, formID, message, name) {
   const form = formID && document.getElementById(formID);
   const line = (form && form.querySelector(".reveal-refused")) || document.getElementById("reveal-refused");
   if (!line) return;
@@ -531,6 +535,20 @@ function refuse(p, formID, message) {
   line.textContent = message;
   line.hidden = false;
   app.showClearOfHeader(line);
+  const field = name && form && form.querySelector(`[data-field="${name}"]`);
+  if (field) {
+    field.setAttribute("aria-invalid", "true");
+    field.focus();
+  }
+}
+
+// offerHelp puts where to get help after the server has read crisis language in
+// a name, which it words as it does for a post. It stops nobody: the same name
+// sent again goes on (submitStep), since it can be somebody's initials.
+function offerHelp(p) {
+  for (const line of p.section.querySelectorAll(".reveal-refused")) {
+    if (!line.hidden) line.insertAdjacentHTML("beforeend", ' <a href="/faq#faq-help">Here\'s where to get help.</a> If this is just your name, press the button again to go on.');
+  }
 }
 
 /* Drawing --------------------------------------------------------------------- */

@@ -140,6 +140,14 @@ type revealDetails struct {
 	Address string `json:"address"`
 }
 
+// revealTyped is the part of a request that carries them.
+type revealTyped struct {
+	revealDetails
+	// SupportSeen is the sender going on with a name after being shown where
+	// to get help over it, as a post's support_seen is (checkContent).
+	SupportSeen bool `json:"support_seen"`
+}
+
 // handleRevealState answers the page's question about its own reveals in a
 // thread. It takes the token and never the credential, so nothing that merely
 // looks at a thread presents one.
@@ -215,7 +223,7 @@ func (a *App) handleRevealAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		revealTerms
-		revealDetails
+		revealTyped
 		To  string `json:"to"`
 		Key []byte `json:"key"`
 	}
@@ -239,7 +247,7 @@ func (a *App) handleRevealAsk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "that ID is yours")
 		return
 	}
-	details, ok := a.revealShown(w, r, cred, req.Shows, req.revealDetails)
+	details, ok := a.revealShown(w, r, cred, req.Shows, req.revealTyped)
 	if !ok {
 		return
 	}
@@ -268,7 +276,7 @@ func (a *App) handleRevealAgree(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		revealTerms
-		revealDetails
+		revealTyped
 		To string `json:"to"`
 	}
 	if !decodeJSON(w, r, &req) || !req.check(w) || !validRevealPeer(w, req.To) {
@@ -282,7 +290,7 @@ func (a *App) handleRevealAgree(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	details, ok := a.revealShown(w, r, cred, req.Shows, req.revealDetails)
+	details, ok := a.revealShown(w, r, cred, req.Shows, req.revealTyped)
 	if !ok {
 		return
 	}
@@ -444,7 +452,7 @@ func validRevealKey(w http.ResponseWriter, key []byte) bool {
 // revealShown checks what the caller would show against what they agreed to
 // show: all of it, nothing beyond it, and an address only if it is the one
 // their badge was issued to.
-func (a *App) revealShown(w http.ResponseWriter, r *http.Request, cred credential, shows string, in revealDetails) (revealDetails, bool) {
+func (a *App) revealShown(w http.ResponseWriter, r *http.Request, cred credential, shows string, in revealTyped) (revealDetails, bool) {
 	var out revealDetails
 	if shows == revealAddress && in.Name != "" || shows == revealName && in.Address != "" {
 		// Dropping it quietly would leave the page believing it had sent more
@@ -455,7 +463,10 @@ func (a *App) revealShown(w http.ResponseWriter, r *http.Request, cred credentia
 	if shows != revealAddress {
 		name, err := revealNameShown(in.Name)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
+			refuseReveal(w, http.StatusBadRequest, "name", err.Error())
+			return revealDetails{}, false
+		}
+		if !a.revealNameAllowed(w, r, name, in.SupportSeen) {
 			return revealDetails{}, false
 		}
 		out.Name = name
@@ -493,6 +504,33 @@ func (a *App) revealShown(w http.ResponseWriter, r *http.Request, cred credentia
 	return out, true
 }
 
+// revealNameAllowed reads a name by the rules every post is read by (filter.go),
+// so that the one thing somebody types for one other person to see cannot carry
+// what they could not have posted: a way to talk somewhere else, a threat.
+// Nobody would read a held name, so what a post would be held for is refused
+// here, without saying which rule it was. Crisis language is answered with where
+// to get help and never blocks, as in a post: K.M.S. is some people's initials.
+// What the rules read is not logged, as for a post. The step was counted before this (revealStep), which is what
+// bounds how often one credential has it done.
+func (a *App) revealNameAllowed(w http.ResponseWriter, r *http.Request, name string, supportSeen bool) bool {
+	verdict, ok := a.readContent(w, r, contentInput{Name: name}, supportSeen)
+	if !ok {
+		return false
+	}
+	switch verdict.Outcome {
+	case contentPublish:
+		return true
+	case contentBlock:
+		refuseReveal(w, http.StatusUnprocessableEntity, "name", verdict.Message)
+	case contentSupport:
+		// The page puts where to get help beside this, as it does for a post.
+		refuseReveal(w, http.StatusUnprocessableEntity, "support", verdict.Message)
+	default:
+		refuseReveal(w, http.StatusUnprocessableEntity, "name", "Write only the name you want to show.")
+	}
+	return false
+}
+
 // revealNameShown tidies and checks a name. The rules are loose about whose
 // name it could be and strict about what else it could carry: letters of any
 // script and the marks names are written with, and no digit or symbol, so it
@@ -506,15 +544,23 @@ func revealNameShown(raw string) (string, error) {
 		return "", fmt.Errorf("name must be at most %d characters", maxRevealNameLen)
 	}
 	letters := false
-	for i, r := range name {
+	runes := []rune(name)
+	for i, r := range runes {
+		next := func(n int) rune {
+			if i+n < len(runes) {
+				return runes[i+n]
+			}
+			return ' '
+		}
 		switch {
 		case unicode.IsLetter(r):
 			letters = true
 		case unicode.IsMark(r), r == ' ', r == '-', r == '\'', r == '’',
 			// The joiners several scripts need between letters.
 			r == '\u200c', r == '\u200d':
-		case r == '.' && (i+1 == len(name) || name[i+1] == ' ' || name[i+1] == '-'):
-			// An initial, a "Jr." or "J.-P.", not the dot in a link.
+		case r == '.' && (next(1) == ' ' || next(1) == '-' ||
+			next(2) == '.' && (i == 1 || i > 1 && strings.ContainsRune(" .-", runes[i-2]))):
+			// An initial, a "Jr.", "J.-P." or "K.M.S.", not the dot in a link.
 		default:
 			return "", errors.New("name can hold only letters, spaces, hyphens, apostrophes and full stops after initials")
 		}

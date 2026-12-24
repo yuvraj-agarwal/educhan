@@ -316,6 +316,71 @@ func TestARefusalSaysWhetherTheAnswerWasSpent(t *testing.T) {
 	}
 }
 
+// The content rules read a post after the captcha is checked and before its
+// answer is spent. A post they send back, for something to take out or once with
+// where to get help, keeps its answer, so the poster who takes the number out,
+// or presses Post anyway, solves nothing again; a post without a good answer is
+// not read at all. A post they hold is a post made: its answer is spent, and
+// its 202 says so.
+func TestContentRulesAndTheCaptcha(t *testing.T) {
+	h := captchaServer(t, func(cfg *Config) {
+		cfg.RefusalLimit = 100
+		cfg.ThreadCooldown = time.Hour
+	})
+	h.addBoard("general", "other")
+	spent := func() bool { return h.lastHeader.Get(captchaSpentHeader) == "spent" }
+	threads := threadsPath("general")
+
+	var refused captchaRefusal
+	status := h.post(threads, map[string]any{"body": "call me on 9876543210"}, &refused)
+	expectCaptchaRefusal(t, "a phone number without an answer", status, refused, captchaMissing)
+
+	answer := h.solveCaptcha()
+	status, out := h.postJSON(threads, map[string]any{"body": "call me on 9876543210", "captcha": answer})
+	requireBlock(t, status, out, ruleContact, "body", "9876543210")
+	if spent() {
+		t.Error("a post sent back for a phone number says its answer was spent")
+	}
+	status, out = h.postJSON(threads, map[string]any{"body": "i want to die", "captcha": answer})
+	if status != http.StatusUnprocessableEntity || out["outcome"] != "support" || spent() {
+		t.Errorf("crisis language: %d %v, spent header %q; want 422 support, the answer kept",
+			status, out, h.lastHeader.Get(captchaSpentHeader))
+	}
+	status, out = h.postJSON(threads, map[string]any{"body": "i want to die", "captcha": answer, "support_seen": true})
+	if status != http.StatusCreated || !spent() {
+		t.Errorf("Post anyway with the same answer: %d %v, spent header %q; want 201 saying it was spent",
+			status, out, h.lastHeader.Get(captchaSpentHeader))
+	}
+
+	answer = h.solveCaptcha()
+	status, out = h.postJSON(threadsPath("other"), map[string]any{"body": "how old are you? dm me", "captcha": answer})
+	requireHeld(t, status, out, "other", 0)
+	if !spent() {
+		t.Error("a held post does not say its answer was spent")
+	}
+	status, again := h.attempt(threadsPath("other"), map[string]any{"body": "again", "captcha": answer})
+	expectCaptchaRefusal(t, "the answer a held post spent", status, again, captchaUsed)
+	if status, out := h.postJSON(threadsPath("other"), map[string]any{"body": "again", "captcha": h.solveCaptcha()}); status != http.StatusTooManyRequests {
+		t.Errorf("a thread just after a held one: %d %v, want 429 from the cooldown the held one started", status, out)
+	}
+}
+
+// A client past its refusal budget is told to wait before its post is read, and
+// keeps its answer, as after any other refusal that comes before the spend.
+func TestTheRefusalBudgetKeepsTheAnswer(t *testing.T) {
+	h := captchaServer(t, func(cfg *Config) { cfg.RefusalLimit = 1 })
+	h.addBoard("general")
+	answer := h.solveCaptcha()
+	post := map[string]any{"body": "call me on 9876543210", "captcha": answer}
+	status, out := h.postJSON(threadsPath("general"), post)
+	requireBlock(t, status, out, ruleContact, "body", "9876543210")
+	status, out = h.postJSON(threadsPath("general"), post)
+	if status != http.StatusTooManyRequests || h.lastHeader.Get("Retry-After") == "" || h.lastHeader.Get(captchaSpentHeader) != "" {
+		t.Errorf("past the budget: %d %v, Retry-After %q, spent header %q; want 429 with a wait, the answer kept",
+			status, out, h.lastHeader.Get("Retry-After"), h.lastHeader.Get(captchaSpentHeader))
+	}
+}
+
 // A badged post skips the captcha; the badge has already cost a verified
 // student more than a puzzle would. Holding a credential is not enough: only a
 // post that asks for the badge, and gets it, goes without an answer.
@@ -325,7 +390,7 @@ func TestBadgedPostsSkipTheCaptcha(t *testing.T) {
 
 	var started verifyResponse
 	if status := h.post("/api/verify/request", map[string]any{
-		"email": "ana@iitb.ac.in", "adult": true, "captcha": h.solveCaptcha(),
+		"email": "madeup.ana@iitb.ac.in", "adult": true, "captcha": h.solveCaptcha(),
 	}, &started); status != http.StatusAccepted {
 		t.Fatalf("request code: status %d (%s)", status, started.Error)
 	}
@@ -369,7 +434,7 @@ func TestCredentialHasNoEffectOnTheCaptcha(t *testing.T) {
 
 	var started verifyResponse
 	if status := h.post("/api/verify/request", map[string]any{
-		"email": "ana@iitb.ac.in", "adult": true, "captcha": "any answer the fake takes",
+		"email": "madeup.ana@iitb.ac.in", "adult": true, "captcha": "any answer the fake takes",
 	}, &started); status != http.StatusAccepted {
 		t.Fatalf("request code: status %d (%s)", status, started.Error)
 	}
@@ -413,27 +478,27 @@ func TestCodeRequestsNeedTheCaptcha(t *testing.T) {
 	h := verifyServer(t, withCaptcha(nil))
 
 	// The attestation comes first: without it nothing else is looked at.
-	if status, refused := h.attempt("/api/verify/request", map[string]any{"email": "ana@iitb.ac.in"}); status != http.StatusBadRequest || refused.Captcha != "" {
+	if status, refused := h.attempt("/api/verify/request", map[string]any{"email": "madeup.ana@iitb.ac.in"}); status != http.StatusBadRequest || refused.Captcha != "" {
 		t.Errorf("request without the attestation: status %d, captcha %q, want 400 about the attestation", status, refused.Captcha)
 	}
-	status, refused := h.attempt("/api/verify/request", map[string]any{"email": "ana@iitb.ac.in", "adult": true})
+	status, refused := h.attempt("/api/verify/request", map[string]any{"email": "madeup.ana@iitb.ac.in", "adult": true})
 	expectCaptchaRefusal(t, "request without an answer", status, refused, captchaMissing)
 
 	// An address that is refused leaves the answer unspent.
 	answer := h.solveCaptcha()
 	if status, refused := h.attempt("/api/verify/request", map[string]any{
-		"email": "ana@gmail.com", "adult": true, "captcha": answer,
+		"email": "madeup.ana@gmail.com", "adult": true, "captcha": answer,
 	}); status != http.StatusBadRequest || refused.Captcha != "" {
 		t.Errorf("request for a refused domain: status %d (%s), want 400", status, refused.Error)
 	}
 	var started verifyResponse
 	if status := h.post("/api/verify/request", map[string]any{
-		"email": "ana@iitb.ac.in", "adult": true, "captcha": answer,
+		"email": "madeup.ana@iitb.ac.in", "adult": true, "captcha": answer,
 	}, &started); status != http.StatusAccepted {
 		t.Fatalf("request with the same answer: status %d (%s), want 202", status, started.Error)
 	}
 	status = h.post("/api/verify/request", map[string]any{
-		"email": "ben@iitb.ac.in", "adult": true, "captcha": answer,
+		"email": "madeup.ben@iitb.ac.in", "adult": true, "captcha": answer,
 	}, &refused)
 	expectCaptchaRefusal(t, "request replaying an answer", status, refused, captchaUsed)
 	if n := h.mail.count(); n != 1 {
@@ -689,7 +754,7 @@ func TestABurstOfCodeRequestsFromOneClientSendsOneCode(t *testing.T) {
 
 	outcomes := h.spendingBurst(h.solveCaptchas(burstSize), func(i int, answer string) *http.Request {
 		req := h.jsonRequest("/api/verify/request", map[string]any{
-			"email": fmt.Sprintf("student%d@iitb.ac.in", i), "adult": true, "captcha": answer,
+			"email": fmt.Sprintf("madeup.student%d@iitb.ac.in", i), "adult": true, "captcha": answer,
 		})
 		req.Header.Set("X-Forwarded-For", "203.0.113.1")
 		return req
@@ -702,7 +767,7 @@ func TestABurstOfCodeRequestsFromOneClientSendsOneCode(t *testing.T) {
 		// burst started holds it back.
 		var refused captchaRefusal
 		status := h.postFrom(fmt.Sprintf("198.51.100.%d", i+1), "/api/verify/request", map[string]any{
-			"email": fmt.Sprintf("again%d@iitb.ac.in", i), "adult": true, "captcha": answer,
+			"email": fmt.Sprintf("madeup.again%d@iitb.ac.in", i), "adult": true, "captcha": answer,
 		}, &refused)
 		return status, refused
 	})
@@ -720,7 +785,7 @@ func TestABurstOfCodeRequestsForOneAddressSendsOneCode(t *testing.T) {
 
 	outcomes := h.spendingBurst(h.solveCaptchas(burstSize), func(i int, answer string) *http.Request {
 		req := h.jsonRequest("/api/verify/request", map[string]any{
-			"email": "ana@iitb.ac.in", "adult": true, "captcha": answer,
+			"email": "madeup.ana@iitb.ac.in", "adult": true, "captcha": answer,
 		})
 		req.Header.Set("X-Forwarded-For", fmt.Sprintf("203.0.113.%d", i+1))
 		return req
@@ -733,7 +798,7 @@ func TestABurstOfCodeRequestsForOneAddressSendsOneCode(t *testing.T) {
 		// the burst started holds it back.
 		var refused captchaRefusal
 		status := h.postFrom(fmt.Sprintf("198.51.100.%d", i+1), "/api/verify/request", map[string]any{
-			"email": fmt.Sprintf("again%d@iitb.ac.in", i), "adult": true, "captcha": answer,
+			"email": fmt.Sprintf("madeup.again%d@iitb.ac.in", i), "adult": true, "captcha": answer,
 		}, &refused)
 		return status, refused
 	})
@@ -748,7 +813,7 @@ func TestABadgedBurstFromOneAddressPostsOnce(t *testing.T) {
 	h.addBoard("general")
 	var started verifyResponse
 	if status := h.post("/api/verify/request", map[string]any{
-		"email": "ana@iitb.ac.in", "adult": true, "captcha": h.solveCaptcha(),
+		"email": "madeup.ana@iitb.ac.in", "adult": true, "captcha": h.solveCaptcha(),
 	}, &started); status != http.StatusAccepted {
 		t.Fatalf("request code: status %d (%s)", status, started.Error)
 	}
@@ -836,21 +901,21 @@ func TestCodeRequestCaptchaAndFloodControl(t *testing.T) {
 
 	status, refused := request("203.0.113.1", "not an address", "")
 	expectCaptchaRefusal(t, "an unparseable address with no answer", status, refused, captchaMissing)
-	status, refused = request("203.0.113.1", "ana@iitb.ac.in", "")
+	status, refused = request("203.0.113.1", "madeup.ana@iitb.ac.in", "")
 	expectCaptchaRefusal(t, "a request with no answer", status, refused, captchaMissing)
-	if status, refused := request("203.0.113.1", "ana@iitb.ac.in", h.solveCaptcha()); status != http.StatusAccepted {
+	if status, refused := request("203.0.113.1", "madeup.ana@iitb.ac.in", h.solveCaptcha()); status != http.StatusAccepted {
 		t.Fatalf("the same request with an answer: status %d (%s), want 202: the captcha refusal started a cooldown",
 			status, refused.Error)
 	}
 
 	answer := h.solveCaptcha()
-	if status, refused := request("203.0.113.1", "ben@iitb.ac.in", answer); status != http.StatusTooManyRequests {
+	if status, refused := request("203.0.113.1", "madeup.ben@iitb.ac.in", answer); status != http.StatusTooManyRequests {
 		t.Fatalf("a second request from the address: status %d (%s), want 429", status, refused.Error)
 	}
-	if status, refused := request("203.0.113.2", "ana@iitb.ac.in", answer); status != http.StatusTooManyRequests {
+	if status, refused := request("203.0.113.2", "madeup.ana@iitb.ac.in", answer); status != http.StatusTooManyRequests {
 		t.Fatalf("a second request for the email address: status %d (%s), want 429", status, refused.Error)
 	}
-	if status, refused := request("203.0.113.2", "ben@iitb.ac.in", answer); status != http.StatusAccepted {
+	if status, refused := request("203.0.113.2", "madeup.ben@iitb.ac.in", answer); status != http.StatusAccepted {
 		t.Errorf("the answer both cooldowns held back, from another address for another email: status %d (%s), want 202",
 			status, refused.Error)
 	}
@@ -860,7 +925,7 @@ func TestCodeRequestCaptchaAndFloodControl(t *testing.T) {
 
 	// That answer is spent now, and both of the second address's cooldowns
 	// are running. Sent again, it is told it was used, not to wait.
-	status, refused = request("203.0.113.2", "ana@iitb.ac.in", answer)
+	status, refused = request("203.0.113.2", "madeup.ana@iitb.ac.in", answer)
 	expectCaptchaRefusal(t, "a spent answer inside both cooldowns", status, refused, captchaUsed)
 }
 
@@ -1060,7 +1125,7 @@ func TestALostSpendStartsNoCooldown(t *testing.T) {
 	t.Run("code request", func(t *testing.T) {
 		h := verifyServer(t, withCaptcha(func(cfg *Config) { cfg.VerifyCooldown = time.Hour }))
 		race(t, h.harness, "a code request", func(c *client, answer string) (int, captchaRefusal) {
-			return c.attempt("/api/verify/request", map[string]any{"email": "ana@iitb.ac.in", "adult": true, "captcha": answer})
+			return c.attempt("/api/verify/request", map[string]any{"email": "madeup.ana@iitb.ac.in", "adult": true, "captcha": answer})
 		}, http.StatusAccepted)
 		if n := h.mail.count(); n != 1 {
 			t.Errorf("%d codes sent, want the one for the fresh answer", n)
