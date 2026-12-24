@@ -1639,9 +1639,10 @@ func TestARequestGoesOnlyFromAFormOnScreen(t *testing.T) {
 			"refocusedForms.has(answeredForm); "+
 			"if (focused && (!document.activeElement || document.activeElement === document.body)) { "+
 			`form.querySelector('button[type="submit"]')?.focus({ preventScroll: true }); } `+
-			// What the content rules said is said in the form, last
+			// What the content rules said is said in the form, last, unless
+			// the browser has been forgotten since
 			// (TestContentRulesAnswersReachTheFormOnScreen).
-			"const ruled = answeredForm && rulesAnswers.get(answeredForm); "+
+			"const ruled = answeredForm && !forgotten && rulesAnswers.get(answeredForm); "+
 			"if (ruled) { ruled(form); rulesAnswers.set(form, ruled); } }",
 	)
 	if code := withoutComments(script); !strings.Contains(code, "\nconst unsaidNotices = new WeakMap();\n") ||
@@ -3327,10 +3328,12 @@ func TestARefusalOnScreenIsWordedAgainForWhatChanges(t *testing.T) {
 			"now, taking off a note for the badge and a refusal that no longer holds: %s", reword)
 	}
 	// Called where the badge box is drawn again, the browser forgotten, and the
-	// form drawn again by a redraw, and nowhere else.
+	// form drawn again by a redraw, and nowhere else. The words on screen are
+	// read by forgetOnThisPage too, which takes off what the content rules said
+	// of a post (TestContentRulesAnswersReachTheFormOnScreen).
 	if forget := squash(withoutComments(jsFunction(t, script, "forgetForm"))); !strings.HasSuffix(forget,
-		"badgeWithdrawn.delete(form); drawBadgeOption(form); forgottenAt.set(form, browserForgets); rewordRefusal(form); }") ||
-		strings.Count(code, "rewordRefusal(") != 4 || strings.Count(code, "noticeSaid()") != 5 || strings.Count(code, "formHolds(") != 3 {
+		"clearFormNotice(form); } forgottenAt.set(form, browserForgets); rewordRefusal(form); }") ||
+		strings.Count(code, "rewordRefusal(") != 4 || strings.Count(code, "noticeSaid()") != 6 || strings.Count(code, "formHolds(") != 3 {
 		t.Error("rewordRefusal is no longer called by forgetForm, once the form is forgotten, by withdrawBadgeOption and " +
 			"by restoreDraft alone, or the words on screen or what a form holds are read somewhere new")
 	}
