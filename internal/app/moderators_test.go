@@ -1251,6 +1251,14 @@ func TestTheModeratorsPageFitsTogether(t *testing.T) {
 	if n := strings.Count(block, "    help: "); n != len(holdReasons) {
 		t.Errorf("%d reasons in mod.js say what to do; want %d", n, len(holdReasons))
 	}
+	// Rejecting deletes the only copy of a post, and the police may need one of
+	// these two, so what the page says of them starts with leaving it there.
+	for _, reason := range []string{holdThreat, holdGrooming} {
+		about := jsBlock(t, block, "  "+reason+": {", "  },")
+		if !strings.Contains(about, "? Leave it here and tell whoever sent you your link straight away, because rejecting deletes it for good. ") {
+			t.Errorf("mod.js does not say to leave a post held for %q where it is when it could be real:\n%s", reason, about)
+		}
+	}
 	if want := fmt.Sprintf(`/[0-9a-f]{%d}/`, 2*modSecretBytes); !strings.Contains(script, want) {
 		t.Errorf("mod.js no longer looks for a link's secret with %s", want)
 	}

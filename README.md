@@ -2045,11 +2045,12 @@ that is not signed in.
 | `POST` | `/api/mod/held/{slug}/{no}/{post}/reject` | Delete a held post, with its thread if it opened one; `409` once it is published |
 
 The page shows a post as plain text, with what the rules say to do about its
-kind, and asks once more before it publishes or deletes. A threat that could be
-real it says to leave waiting and to report to whoever sent the link, because a
-rejected post is gone for good. It does not show a held post's picture yet, so a
-post with one can only be rejected there. While it is on screen it asks every
-minute what is waiting.
+kind, and asks once more before it publishes or deletes. A rejected post is gone
+for good, so where a threat could be real, or somebody may really be after a
+child, the page says to leave the post waiting and to tell whoever sent the link
+straight away. It does not show a held post's picture yet, so a post with one
+can only be rejected there. While it is on screen it asks every minute what is
+waiting.
 
 Three tables hold all of this. `mods` has the name whoever holds the key chose,
 and when the moderator was added and removed. `mod_sessions` has the SHA-256 of

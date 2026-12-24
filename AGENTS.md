@@ -1460,6 +1460,10 @@ between the two, and what has to stay true.
   - **The page writes no markup.** It puts a stranger's words in front of somebody who
     can publish them, so `mod.js` sets `textContent` and has none of `app.js`'s HTML
     strings (`TestTheModeratorsPageWritesNoMarkup`).
+  - **Rejecting deletes the only copy of a post**, and a report to the police needs it.
+    So the page's guidance on a threat and on grooming (`REASONS` in `mod.js`) opens
+    with leaving one that could be real where it is and telling whoever sent the link
+    (`TestTheModeratorsPageFitsTogether`).
   - **It cannot show a held post's picture yet**, only say that there is one, and offers
     no way to approve such a post. Build that before uploads are switched on.
 - **Not built**: reports, a place of their own in storage for held images, and any way

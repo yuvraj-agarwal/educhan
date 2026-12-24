@@ -18,6 +18,8 @@ const SETTLE_MS = 500;
 
 // REASONS are what a post can be held for, in the order the filters list them,
 // with what the site's own rules say to do about each (renderRules in app.js).
+// Rejecting deletes the only copy there is, and a report to the police needs it,
+// so a threat or an approach to a child that could be real is left where it is.
 const REASONS = {
   threat: {
     one: "Threat",
@@ -29,7 +31,7 @@ const REASONS = {
     one: "Grooming",
     many: "Grooming",
     none: "No posts that look like grooming are waiting.",
-    help: "Reject it if it tries to get someone to talk privately or meet, looks for someone young to talk to or date, or has any sexual talk with or about someone under 18. Approve it if the words only happen to look like that, such as a question about the age limit for an exam.",
+    help: "Could someone really be after a child? Leave it here and tell whoever sent you your link straight away, because rejecting deletes it for good. Otherwise, reject it if it asks to talk privately or meet, looks for someone young to talk to or date, or has any sexual talk with or about someone under 18. Approve it if the words only happen to look like that, such as a question about the age limit for an exam.",
   },
   self_harm: {
     one: "Self-harm",
