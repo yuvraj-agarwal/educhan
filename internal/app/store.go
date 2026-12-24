@@ -1024,8 +1024,10 @@ const heldQueueLimit = 500
 // meant for today, while every other held post is already harmless where it
 // is, kept from every reader until someone reads it.
 // Without that order a backlog of other holds would push the threat past the
-// end of the list.
-func (s *Store) HeldPosts(ctx context.Context, limit int) (held []HeldPost, total int, err error) {
+// end of the list. A reason, unless it is empty, lists and counts the posts held
+// for that alone, so that a backlog of threats keeps nothing else past the end
+// either.
+func (s *Store) HeldPosts(ctx context.Context, reason string, limit int) (held []HeldPost, total int, err error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT b.slug, t.no, p.no, p.is_op, p.held_reason, p.created_at,
 		       CASE WHEN p.is_op THEN t.subject ELSE '' END,
@@ -1035,9 +1037,9 @@ func (s *Store) HeldPosts(ctx context.Context, limit int) (held []HeldPost, tota
 		JOIN threads t ON t.id = p.thread_id
 		JOIN boards b ON b.id = p.board_id
 		LEFT JOIN attachments a ON a.post_id = p.id
-		WHERE p.held_at IS NOT NULL
+		WHERE p.held_at IS NOT NULL AND ($1 = '' OR p.held_reason = $1)
 		ORDER BY p.held_reason = 'threat' DESC, p.held_at, p.id
-		LIMIT $1`, limit)
+		LIMIT $2`, reason, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1063,6 +1065,32 @@ func (s *Store) HeldPosts(ctx context.Context, limit int) (held []HeldPost, tota
 	// The count is carried on every row, so an empty page (limit is at least
 	// one) is an empty queue and its zero is right.
 	return held, total, nil
+}
+
+// HeldReasons counts the held posts by what they are held for, with a zero for
+// a reason that holds none.
+func (s *Store) HeldReasons(ctx context.Context) (map[string]int, error) {
+	rows, err := s.pool.Query(ctx, `SELECT held_reason, count(*) FROM posts WHERE held_at IS NOT NULL GROUP BY held_reason`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	counts := map[string]int{}
+	for _, reason := range holdReasons {
+		counts[reason] = 0
+	}
+	for rows.Next() {
+		var (
+			reason string
+			n      int
+		)
+		if err := rows.Scan(&reason, &n); err != nil {
+			return nil, err
+		}
+		counts[reason] = n
+	}
+	return counts, rows.Err()
 }
 
 // ApprovePost publishes a held post. It returns errNotFound when the board has

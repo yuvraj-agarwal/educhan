@@ -2730,6 +2730,18 @@ func TestFilterReadsContactAsksAndNumbersInOtherWords(t *testing.T) {
 		{"results out, dm me your numbers", contact},
 		{"mock results are out, drop your numbers, making a gc for the toppers", contact},
 		{"girls drop your numbers below", contact},
+		// Everyone's accounts asked for, and a bare number with a way to
+		// answer it on either side.
+		{"drop your snaps", contact},
+		{"drop ur instas below", contact},
+		{"class 9 drop your handles", contact},
+		{"comment your @s", contact},
+		{"drop your snaps of the notes here", publish},
+		{"drop your best snaps from the trip", publish},
+		{"2954820174 text me", contact},
+		{"295 482 0174 is my number", contact},
+		{"add me 295 482 0174", contact},
+		{"order 2954820174 has not shipped, text the seller?", publish},
 		// A group set up on an app, named after the group (R1-M13).
 		{"make a gc on snap", contact},
 		{"creating a whatsapp group for neet 2027 aspirants", contact},
@@ -3744,6 +3756,22 @@ func TestFilterCostIsBounded(t *testing.T) {
 		// Asks named or taken back, each read on for what follows it.
 		"ask named":      rep("snap me is what she said "),
 		"ask taken back": rep("snap me jk post it here "),
+		// Runs about children, courting, nudes, and attacks and people named,
+		// each turned down by the word after it, so every one of them is
+		// checked.
+		"children sought":     rep("looking for a 14 year old goalkeeper "),
+		"children for a team": rep("any girls between 13 and 16 for kabaddi "),
+		"nudes told of":       rep("he wants me to send nudes im 14 "),
+		"older guys and age":  rep("how old are you do you like older guys movies "),
+		"how to do it":        rep("i want to die how do i do it then "),
+		"killers and numbers": rep("i will kill at least 20 people of pubg at school "),
+		"crisis runs":         rep("i want to jump off the roof to the roof "),
+		"handles asked for":   rep("drop your snaps of notes "),
+		"school burned":       rep("burn down the school uniform "),
+		"people of a faith":   rep("kill all the muslim extras "),
+		"liked and likened":   rep("is it weird that i like a 14 year old like a 10 year old im 16 "),
+		"nudes of the poster": rep("who has nudes of me im 14 "),
+		"called to a kill":    rep("who wants to kill them on saturday "),
 		// An address spelled out after a line of the letter its name is
 		// made of, quoted forty letters long, so that nearly every letter
 		// before it starts a copy of the quote, and the copy refused is

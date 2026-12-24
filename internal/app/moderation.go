@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/yuvraj-agarwal/educhan/internal/media"
@@ -152,19 +153,30 @@ func (a *App) handleDeletePost(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleListHeld is the moderator queue: the posts the content filter kept
-// back, threats first and then oldest first, and how many are held in all.
+// back, threats first and then oldest first, and how many are held in all and
+// for each reason. ?reason= lists the posts held for one reason alone.
 // Everything a reader would see is here, so that a moderator can decide
 // without opening anything else.
 func (a *App) handleListHeld(w http.ResponseWriter, r *http.Request) {
 	if !a.authorizeMod(w, r) {
 		return
 	}
-	held, total, err := a.store.HeldPosts(r.Context(), heldQueueLimit)
+	reason := r.URL.Query().Get("reason")
+	if reason != "" && !slices.Contains(holdReasons, reason) {
+		writeError(w, http.StatusBadRequest, "reason must be one of "+strings.Join(holdReasons, ", "))
+		return
+	}
+	held, total, err := a.store.HeldPosts(r.Context(), reason, heldQueueLimit)
 	if err != nil {
 		a.fail(w, r, err, "could not list held posts")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"posts": held, "total": total})
+	counts, err := a.store.HeldReasons(r.Context())
+	if err != nil {
+		a.fail(w, r, err, "could not count held posts")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"posts": held, "total": total, "by_reason": counts})
 }
 
 // handleApprovePost publishes a held post. Rejecting one is deleting it, with

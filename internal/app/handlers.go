@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -233,7 +234,7 @@ func (a *App) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 	if !a.notCoolingDown(w, cooldowns) {
 		return
 	}
-	verdict, ok := a.refuseContent(w, clientKey,
+	verdict, ok := a.refuseContent(w, r, clientKey,
 		contentInput{Subject: subject, Name: displayedName(sub.Name), Body: body}, sub.SupportSeen)
 	if !ok {
 		return
@@ -355,7 +356,7 @@ func (a *App) createPost(w http.ResponseWriter, r *http.Request, board Board, no
 	if !a.notCoolingDown(w, cooldowns) {
 		return
 	}
-	verdict, ok := a.refuseContent(w, clientKey, contentInput{Name: displayedName(sub.Name), Body: body}, sub.SupportSeen)
+	verdict, ok := a.refuseContent(w, r, clientKey, contentInput{Name: displayedName(sub.Name), Body: body}, sub.SupportSeen)
 	if !ok {
 		return
 	}
@@ -405,12 +406,24 @@ func (a *App) createPost(w http.ResponseWriter, r *http.Request, board Board, no
 // refusal costs no cooldown and checking is the expensive part of turning a
 // post away. The budget is keyed on the client address for the reason the
 // cooldowns are (postCooldowns), and counts across every board.
-func (a *App) refuseContent(w http.ResponseWriter, clientKey string, in contentInput, supportSeen bool) (contentVerdict, bool) {
+//
+// A post waits for a free reader before any of it is read (postReaders), and a
+// client that goes away while it waits gives up its place.
+func (a *App) refuseContent(w http.ResponseWriter, r *http.Request, clientKey string, in contentInput, supportSeen bool) (contentVerdict, bool) {
 	if wait := a.refusals.peek(clientKey); wait > 0 {
 		tooQuickly(w, "posting", wait)
 		return contentVerdict{}, false
 	}
-	verdict := checkContent(in, supportSeen)
+	select {
+	case postReaders <- struct{}{}:
+	case <-r.Context().Done():
+		a.fail(w, r, r.Context().Err(), "could not check the post")
+		return contentVerdict{}, false
+	}
+	verdict := func() contentVerdict {
+		defer func() { <-postReaders }()
+		return checkContent(in, supportSeen)
+	}()
 	if verdict.Outcome == contentBlock || verdict.Outcome == contentSupport {
 		a.refusals.record(clientKey)
 	}
@@ -434,6 +447,15 @@ func (a *App) refuseContent(w http.ResponseWriter, clientKey string, in contentI
 	}
 	return verdict, true
 }
+
+// postReaders is how many posts the content rules read at once. Reading is work
+// for the processor alone, so reading more posts at a time than there are
+// processors finishes none of them sooner, and a post being read takes memory,
+// up to about 5 MB. One instance is sent as many as 80 posts at once
+// (containerConcurrency in deploy/cloudrun/service.yaml), and while a server is
+// still planning the rules every one of them would be kept waiting half read,
+// with more memory between them than a small instance has.
+var postReaders = make(chan struct{}, runtime.GOMAXPROCS(0))
 
 // heldResponse is the acknowledgement for a held post: that it was received
 // and is waiting, and where. It says nothing of why, and gives no post number,

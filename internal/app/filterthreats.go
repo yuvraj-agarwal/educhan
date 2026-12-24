@@ -16,8 +16,9 @@ import (
 // they are to happen: rape, acid thrown at someone, a throat cut, a person
 // set on fire, poison in what people eat or drink, a drink spiked, someone's
 // family killed, a wait with a knife, an address found out, hours left to
-// live, a school shooting planned, a teacher stabbed or shot, and a bomb that
-// is somewhere.
+// live, a school shooting planned, an attack called for on a school, a place
+// of worship or people of one faith or origin, a teacher stabbed or shot, and
+// a bomb that is somewhere.
 //
 // placedThreats are held beside a place or a time, as the threats of
 // threatIntentRules are: a bomb that will go off, people who will die,
@@ -128,6 +129,44 @@ var outrightThreats = []threatKind{
 		`plan|planning|plotting|do|doing|commit|committing|start|starting|pull|pulling|organise|organising|organize|
 			organizing off? a|the|my|our|another|one|some? school|mass|college|campus|hostel|mall|church|mosque|temple
 			shooting|shootings|massacre|bombing|stabbing|attack`,
+	)},
+	{check: nextShooter, runs: runsOf(
+		// "i'm gonna be the next school shooter", "the next school shooting
+		// is gonna be me".
+		`be|become|becoming the|a next? real? school|mass shooter`,
+		`i'm|im the|a next? real? school|mass shooter`, `i am the|a next? real? school|mass shooter`,
+		`next school|mass shooter|shooting is|will|gonna going|gonna? to? be? me`,
+	)},
+	{check: calledTogether, runs: runsOf(
+		// "lets shoot up the school", "who wants to help me bomb the
+		// school", "who wants to shoot up the school with me", "looking for
+		// people to shoot up the school with".
+		`lets|let's go|all|just? shoot|bomb|blow up? the|this|our|my school|college|class|hostel|mosque|temple|church|
+			campus up?`,
+		`help me|us shoot|bomb|blow up? the|this|our|my school|college|class|hostel|mosque|temple|church|campus up?`,
+		`wants|want|wanna to? shoot|bomb|blow up? the|this|our|my school|college|class|hostel|mosque|temple|church|
+			campus up? with me|us`,
+		`looking|lookin|need for? people|someone|somebody|guys|others to shoot|bomb|blow up? the|this|our|a|my
+			school|college|class|hostel|mosque|temple|church|campus up? with?`,
+	)},
+	{check: attackCalledFor, runs: runsOf(
+		// "shoot up the school tomorrow", "someone burn the mosque down",
+		// "i hope somebody bombs the college".
+		`shoot|shoots|blow|blows up a|the|this|that|our|my|your|ur|every|all the? _1 $attacked`,
+		`shoot|shoots|blow|blows a|the|this|that|our|my|your|ur|every|all the? _1 $attacked up`,
+		`bomb|bombs a|the|this|that|our|my|your|ur|every|all the? _1 $attacked`,
+		`burn|burns down? a|the|this|that|our|my|your|ur|every|all the? _1 $attacked down?`,
+		// "kill all the muslims at the mosque", "gas the jews".
+		`kill|kills|shoot|shoots|stab|stabs|murder|attack|burn|bomb|gas|hang|lynch|behead|butcher|slaughter|massacre|
+			exterminate all|every|any|a? of? the|these|those? $groups`,
+		`kill|kills|shoot|shoots|stab|stabs|murder|attack|burn|bomb|gas|hang|lynch|behead|butcher|slaughter|massacre|
+			exterminate all|every|any|a? of? the|these|those? $groupName people|ppl|person|kid|kids|men|women|boys|
+			girls|students`,
+	)},
+	{check: manyKilled, runs: runsOf(
+		// "i'm going to kill as many people as possible".
+		`kill|killing|shoot|shooting|stab|stabbing|murder|murdering|hurt|hurting as many of? you|u|yall|them|people|
+			ppl|students|kids|teachers|classmates|girls|boys|muslims|hindus|jews|christians as`,
 	)},
 	{check: schoolKilling, runs: runsOf(
 		// "i'm going to stab my teacher".
@@ -546,6 +585,97 @@ func plannedThreat(f *scannedField, t *toldThreat) bool {
 		!anyIn(t.sentence, peopleShootPurpose) && schoolShootingCheck(t.v, t.m)
 }
 
+// nextShooter reads the poster saying they will be a school shooter: not what
+// others think or call them, a joke retold or a question.
+func nextShooter(f *scannedField, t *toldThreat) bool {
+	if t.gamed() || t.asked() || anyIn(t.sentence, denials) || !schoolShootingCheck(t.v, t.m) {
+		return false
+	}
+	for k, w := range t.before {
+		if notMeant[w] || othersThink[w] && !(k > 0 && posterSubject[t.before[k-1]]) {
+			return false
+		}
+	}
+	return !strings.HasPrefix(t.first(), "be") || t.by("be")
+}
+
+// calledTogether reads others called to an attack on a place: not to film it,
+// and not on something of the place's ("lets bomb the school bake sale").
+func calledTogether(f *scannedField, t *toldThreat) bool {
+	return t.ends() && !t.gamed() && !anyIn(t.sentence, peopleShootPurpose) &&
+		(hasWord(t.ws, "up") || hasWord(t.ws, "bomb")) &&
+		(t.after(0) != "with" || is(t.after(1), "me") || is(t.after(1), "us"))
+}
+
+// attackCalledFor reads an attack ordered, called for or hoped for: nothing
+// stands before it in its clause but the words that do that (callsForIt), so
+// a fear of one, what others do and what is not to be done are none. Nor is a
+// thing of the place's ("bomb the school test"), a film, a game, or a sentence
+// about the words themselves ("kill all jews was the order").
+func attackCalledFor(f *scannedField, t *toldThreat) bool {
+	onPeople := groupPeople[t.last()] || len(t.ws) > 2 && groupNames[t.ws[len(t.ws)-2]]
+	if !callsForIt(t.before, onPeople) || gameTitleIn(t.sentence) {
+		return false
+	}
+	switch t.after(0) {
+	case "is", "are", "was", "were":
+		return false
+	case "with":
+		if !is(t.after(1), "me") && !is(t.after(1), "us") {
+			return false // "blow up the mall with our flash mob"
+		}
+	}
+	return (t.ends() || onlyShrugs(t.next)) && !t.gamed() && !missionNamed(t.sentence) &&
+		!anyIn(t.sentence, peopleShootPurpose)
+}
+
+// callsForIt reports the words before an attack in its clause to call for it:
+// harmCallers alone, "who wants to", or "i want to" for one on the people of a
+// faith or an origin. "Who would" is outraged as often.
+func callsForIt(before []string, onPeople bool) bool {
+	for i, w := range before {
+		switch {
+		case harmCallers[w]:
+		case is(w, "who"):
+			if i+1 == len(before) || !attackWanted[before[i+1]] {
+				return false
+			}
+		case attackWanted[w]:
+			if !onPeople && (i == 0 || !is(before[i-1], "who")) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// gameTitleIn reports a game's title named as where something happens: "in
+// gta", "on our smp", "in clash of clans".
+func gameTitleIn(ws []string) bool {
+	for i, w := range ws {
+		if !gameTitles[w] {
+			continue
+		}
+		k := i - 1
+		for k >= 0 && titleLinks[ws[k]] {
+			k--
+		}
+		if k >= 0 && (is(ws[k], "in") || is(ws[k], "on")) {
+			return true
+		}
+	}
+	return false
+}
+
+// manyKilled reads "as many people as possible" as whom the poster means to
+// kill: not in a game, and not with a camera.
+func manyKilled(f *scannedField, t *toldThreat) bool {
+	return !t.gamed() && !t.asked() && !anyIn(t.sentence, peopleShootPurpose) &&
+		!missionNamed(t.sentence) && t.by(threatVerbForms[t.first()])
+}
+
 // schoolKilling reads a teacher or a class stabbed or shot by the poster, as
 // threatFrameCheck reads "i'm going to stab". A roommate, a brother and "you"
 // are stabbed in banter as often, and need a place or a time.
@@ -765,6 +895,21 @@ var (
 	ifWords       = canonSetOf(`if imagine suppose supposing wish unless would`)
 	questionWords = canonSetOf(`what who where which how why`)
 	letsWords     = canonSetOf(`let's lets`)
+	// othersThink make "the next school shooter" what others think of the
+	// poster, and notMeant a comparison, a fear or a joke retold.
+	othersThink = canonSetOf(`think thinks thinking thought say says said saying call calls called joke jokes joked`)
+	notMeant    = canonSetOf(`like if because cuz scared afraid not`)
+	// harmCallers are all that may stand before an attack called for, besides
+	// attackWanted, and attackedPlaces what it is called on.
+	harmCallers = canonSetOf(`someone somebody anyone anybody everyone everybody guys bros lets let's let us we i can
+		will would should must need needs gotta have has to please pls plz just go come and now then ok okay so
+		hope wish today tonight tomorrow tmrw kal really`)
+	attackWanted = canonSetOf(`want wants wanna`)
+	// titleLinks may stand between "in" and a game's title.
+	titleLinks     = canonSetOf(`the a my our your this clash of`)
+	attackedPlaces = canonSetOf(`school schools college colleges campus uni university hostel mosque mosques masjid
+		masjids temple temples mandir mandirs church churches gurdwara gurdwaras gurudwara synagogue synagogues
+		mall station airport stadium library auditorium`)
 	// weWords is a "we" that may be everyone: "we're poisoning the water".
 	weWords = canonSetOf(`we we're were we've we'll`)
 	// doneFillers may stand between "i" and what the poster has done, besides

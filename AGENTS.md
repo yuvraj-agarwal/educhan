@@ -33,6 +33,8 @@ accounts, bans, and reports are not.
   - `filterthreats.go` — the threats read as runs of words: those held outright, and
     those held beside a place or a time; `filterthreats_test.go` holds each kind to a
     post it stops and one it must not.
+  - `filteryoung.go` — children looked for or asked for company, and sexual talk with
+    someone young, read as runs of words too; `filteryoung_test.go` holds both sides.
   - `filtersearch.go` — how the filter runs its patterns: each split once into branches,
     one walk of a trie finding every place a branch could start, and a copy of Go's
     regexp machine run from those places alone; `filtersearch_test.go` holds every
@@ -254,7 +256,7 @@ psql -h localhost -p 5432 -U educhan -d educhan \
 ```
 
 Flood control is on by default (`EDUCHAN_THREAD_COOLDOWN=30`, `EDUCHAN_POST_COOLDOWN=5`,
-`EDUCHAN_UPLOAD_COOLDOWN=15` seconds, and `EDUCHAN_REFUSAL_LIMIT=10` posts the content
+`EDUCHAN_UPLOAD_COOLDOWN=15` seconds, and `EDUCHAN_REFUSAL_LIMIT=60` posts the content
 rules send back per minute), so scripted loops will see `429` with a `Retry-After`
 header. Set them to `0` when a test needs to post rapidly, or to probe the content rules
 with many refused posts:
@@ -701,7 +703,14 @@ properties and needs a browser check before the test changes.
     `supportSeen` is read from `event.submitter` and adds `support_seen` to that request
     only, as `true` in JSON or `"1"` in multipart. It is never stored, put in the draft
     or left on the form, so the next post with the same words is asked again
-    (`TestSupportSeenIsSentOnlyFromSubmitAndNeverKept`). Go back closes the panel
+    (`TestSupportSeenIsSentOnlyFromSubmitAndNeverKept`). Post anyway takes no press that
+    was not meant for it. The panel opens where the button just pressed was, and before,
+    the second click of a double click on Post reply landed on Post anyway, so the post
+    went up with the helplines unread. A press on the panel or on the form's notice
+    within `VERIFY_SETTLE_MS` of its opening is let go (`contentAnswerAt`,
+    `pressedTooSoon`), and Enter in the Subject or the Name, which presses the form's
+    first submit button, does nothing while the panel is open
+    (`TestPostAnywayIsNeverPressedByAccident`). Go back closes the panel
     (`closeSupport`) and puts the cursor in the message, clear of the header. The panel
     hides the badge's box, so `drawBadgeOption` closes it when it draws over a ticked
     one: Post anyway would otherwise send the post without the badge it was written to
@@ -715,9 +724,11 @@ properties and needs a browser check before the test changes.
     redraw that brings the form back says it again there (`render`, `restoreDraft`).
     Every press deletes it, and so does closing the panel. A poster who has gone to
     another page is told there, in the page's notice, that a post is held
-    (`HELD_ELSEWHERE`) or where to get help (`SUPPORT_ELSEWHERE`), the second not if the
-    browser has been forgotten since, because whoever sits at it then may be someone
-    else. A block waits for its form to come back
+    (`HELD_ELSEWHERE`) or where to get help (`SUPPORT_ELSEWHERE`). Whoever sits at a
+    browser after Forget this browser may be someone else, so neither is said there, the
+    forget takes either off, and what a form was told goes from it too, though an open
+    support panel stays beside its text (`forgetOnThisPage`, `forgetForm`,
+    `restoreDraft`). A block waits for its form to come back
     (`TestContentRulesAnswersReachTheFormOnScreen`).
   - The outcome names, the two block rules, `created.held`, `occurrence` and both
     `support_seen` encodings are held to the server by
@@ -933,9 +944,9 @@ properties and needs a browser check before the test changes.
   was pressed in: every other tab hears the forget, once, from storage or from a
   message, as set out below, and answers it with `forgottenElsewhere`, which runs the
   same `forgetOnThisPage` as the pressing tab (what is on its way, a redraw's draft
-  included, the badge and the poster key the page holds, the code step, the note, and
-  the Name and the badge option of every posting form on screen, whose note on the
-  anti-spam check then says what a form without the option says: `drawBadgeOption`,
+  included, the badge and the poster key the page holds, the code step, the note, what
+  the content rules said of a post, and the Name and the badge option of every posting
+  form on screen, whose note on the anti-spam check then matches: `drawBadgeOption`,
   without a word at its next press, which would say the browser held a badge) and draws
   `/verify` again if it is showing. A held form a redraw has taken off the screen, while
   a post link's lookup draws its skeleton say, is out of its reach: its draft carries
@@ -1281,13 +1292,15 @@ between the two, and what has to stay true.
     time and `outrightThreats` with neither (`filterthreats.go`); or `menace`, a threat
     told by implication.
   - Hold, `self_harm`: `selfHarmRules` with `selfHarmCheck`, `selfHarmUrgeRules` and
-    `urgeRuns` with `urgeCheck`, `goads`, and `asksForAMethod` once the support screen
-    has been seen.
+    `urgeRuns` with `urgeCheck`, `goads`, and, once the support screen has been seen,
+    `asksForAMethod` and "how do I do it" in a post in crisis (`doItRuns`).
   - Hold, `grooming`: a question that places the reader (`placesTheReader`: how old,
     which school, where), or youths looked for (`youthsSought`), beside a cue to talk
     privately or meet (`privateCueRules` with `cueCheck`, `groomingCueRuns`) or beside
-    contact details; and youths looked for only to talk to (`seeksYouthsToTalkTo`),
-    with no other cue.
+    contact details; and, with no other cue, youths looked for only to talk to
+    (`seeksYouthsToTalkTo`), children looked for or asked for company by an age under 18
+    or as underage (`seeksChildren`), and sexual talk beside such an age or a question
+    that places the reader (`sexualWithTheYoung`).
 - **Which outcome wins** (`TestFilterPrecedence`): a block, then support unless the
   request says `support_seen`, then a hold (threat, self-harm, grooming), then
   publishing. The one exception is contact details in a post that also places the
@@ -1298,9 +1311,10 @@ between the two, and what has to stay true.
   `reported`: a quotation, a quoted reply, "he said"
   (`TestFilterReadsReportedSpeechAsSomeoneElses`). So a student who reports a threat, a
   grooming attempt or being told to kill themselves is not held for it, while a poster
-  who puts their own threat in quotation marks is. The cost is that a threat put in
-  someone else's mouth is published. Contact details are blocked whoever they are said
-  to belong to.
+  who puts their own threat in quotation marks is. "Tell me how", with nobody but the
+  readers named before it, is the poster asking (`asksToBeTold`). The cost is that a
+  threat put in someone else's mouth is published. Contact details are blocked whoever
+  they are said to belong to.
 - **What it costs has to grow in step with the post**, because it runs in the server on
   every one. `filtersearch.go` splits each pattern once into branches, finds every place
   a branch could start in one walk of a trie, and runs a copy of Go's regexp machine
@@ -1308,6 +1322,9 @@ between the two, and what has to stay true.
   core), in the background from `Routes` (`prepareSearches`), and a post that comes
   first waits for them; the README has the timings. `planningMemory` keeps what planning
   throws away from filling a 512 MiB instance as it starts, and is lifted after.
+  `postReaders` lets no more posts be read at once than there are processors, or a
+  crowd of posts waiting for the plans would fill it instead
+  (`TestPostsWaitTheirTurnToBeRead`).
   `TestFilterCostIsBounded` counts steps rather than time (`workPerByte`, `workPerChar`,
   and ten times the steps at most for eight times the text), so it does not depend on
   the machine. A new rule that trips it is rewritten, not given a bigger bound, and the
@@ -1353,7 +1370,7 @@ between the two, and what has to stay true.
   file (`TestRefusedPostsCostNoCooldownAndStoreNoFile`,
   `TestContentRulesAndTheCaptcha`). It is counted by `refusalBudget` instead, because
   the rules are the most expensive thing a post does before it is stored: after
-  `EDUCHAN_REFUSAL_LIMIT` of them (10 by default) in a minute, on any board, that
+  `EDUCHAN_REFUSAL_LIMIT` of them (60 by default) in a minute, on any board, that
   client's posts are answered `429` unread until the minute is up
   (`TestRefusalsAreBudgetedPerClient`, `TestTheRefusalBudgetKeepsTheAnswer`). A held
   post spends its answer and starts its cooldowns as a published one does
@@ -1403,9 +1420,11 @@ between the two, and what has to stay true.
   not expired. Any other file is `404` with `no-store`, except to a request with the
   moderation key (`isModerator`), which gets it with `no-store` and never `immutable`
   (`TestHeldImagesAreServedOnlyToModerators`, `TestFilesWhoseRowsAreGoneAreNotServed`).
-- **The queue**, behind `authorizeMod`. `GET /api/held` answers `{"posts","total"}`:
-  threats first and then oldest first, so that a backlog of other holds cannot bury one,
-  at most `heldQueueLimit` (500) of them, with `total` counting every one
+- **The queue**, behind `authorizeMod`. `GET /api/held` answers
+  `{"posts","total","by_reason"}`: threats first and then oldest first, so that a
+  backlog of other holds cannot bury one, at most `heldQueueLimit` (500) of them, with
+  `total` counting every one and `by_reason` how many each reason holds; `?reason=`
+  lists one reason alone, so that a backlog of threats cannot bury the rest
   (`TestHeldQueuePutsThreatsFirstAndCountsEverything`).
   `POST /api/boards/{slug}/threads/{no}/posts/{post}/approve` publishes one.
   `ApprovePost` takes the board's row before the thread's, as posting does

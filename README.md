@@ -926,9 +926,9 @@ small validators. Each rule has one outcome:
 | Block (`422`) | `contact` | Phone numbers with a country code, and Indian, US, UK, Australian, Irish, South African and Singaporean numbers as people there write them, in groups, in pieces or read out a digit at a time; email addresses, spelled-out ones included; usernames, invites and profile links for messaging, social and gaming apps; video-call links and meeting IDs; and asking to talk on one of those apps, to talk somewhere private, or for the reader's number or account |
 | Block (`422`) | `id_number` | Aadhaar numbers, US Social Security numbers and UK National Insurance numbers, each by its own shape and, for an Aadhaar number not called one, its check digit |
 | Support (`422`) | — | Crisis language in the poster's own voice: wanting to die or not to exist, hurting oneself, having tried to or being about to, in English ("I want to die"), Hinglish ("mujhe marna hai") and Nigerian Pidgin ("I don tire for this life"); and a question about a method, which is then held as `self_harm`. It never blocks: sent again with `"support_seen": true`, the post goes on to the rules below |
-| Hold (`202`) | `threat` | An intent to hurt people or to attack a place, with a place or a time near it ("I'm bringing a knife to school tomorrow"); a few threats that nobody makes in fun, wherever and whenever they are for (rape, acid, poison, "I know where you live"); a warning of an attack on a school; and a threat that names no act, when two kinds of hint at one come close together |
+| Hold (`202`) | `threat` | An intent to hurt people or to attack a place, with a place or a time near it ("I'm bringing a knife to school tomorrow"); a few threats that nobody makes in fun, wherever and whenever they are for (rape, acid, poison, "I know where you live"), and an attack called for on a school, a place of worship or the people of a faith or an origin; a warning of an attack on a school; and a threat that names no act, when two kinds of hint at one come close together |
 | Hold (`202`) | `self_harm` | Telling someone to hurt or kill themselves, or pushing them towards it ("kys"), and asking for a method or giving one, for an eating disorder too |
-| Hold (`202`) | `grooming` | A question that places the reader (their age, school year, school, or where exactly they live or study), a remark on how young they seem, or someone looked for by age, by school year or as "young", in the same post as a cue to talk privately, meet, keep a secret, send a photo, take a gift or start a video call, or as contact details the `contact` rule would send back; and someone young looked for just to talk to ("any class 8 girls wanna chat") |
+| Hold (`202`) | `grooming` | A question that places the reader (their age, school year, school, or where exactly they live or study), a remark on how young they seem, or someone looked for by age, by school year or as "young", in the same post as a cue to talk privately, meet, keep a secret, send a photo, take a gift or start a video call, or as contact details the `contact` rule would send back; someone young looked for just to talk to ("any class 8 girls wanna chat"), or by an age under 18 for company or for nothing said ("looking for a 14 year old girlfriend"); and sexual talk, nude pictures or paid meetings asked for or offered beside an age under 18 or a question that places the reader, a question about the reader's body beside such a question, and courting ("do you like older guys") beside a question about their age |
 
 The same words about something else are meant to pass: a number in a date, a
 price or a maths answer, an exam someone will "kill", a film shoot, a school
@@ -1013,17 +1013,20 @@ moderation action is.
 
 The filter runs in the server's own process and sends nothing anywhere, and what
 it costs grows in step with the length of the post. On one core of an Intel Xeon
-at 2.1 GHz, an ordinary post of 500 characters takes about 0.9 ms, one of the
-maximum length about 7 ms, and the slowest of the 155 bodies built to be slow,
-which `TestFilterCostIsBounded` holds to a bound, about 21 ms
+at 2.1 GHz, an ordinary post of 500 characters takes about 1.2 ms, one of the
+maximum length about 12 ms, and the slowest of the 168 bodies built to be slow,
+which `TestFilterCostIsBounded` holds to a bound, about 40 ms
 (`go test -run - -bench CheckContent ./internal/app` times maximum-length
 posts). A server prepares the rules once, in the background as it starts, which
 takes about 4 seconds of one core. The process reaches about 270 MiB of memory
 while it does, and holds about 130 MiB once it has. A post that arrives before
-that is done waits for it. A refused post costs no cooldown, so refusals are
-counted instead: after `EDUCHAN_REFUSAL_LIMIT` of them (10 by default) in a
-minute, a client's posts are answered `429` without being read until the minute
-is up (see [Flood control](#flood-control)).
+that is done waits for it. No more posts are read at a time than the server has
+processors, and the rest wait their turn, so a crowd of long posts, even one
+that arrives as the server starts, takes hardly any more memory than one of
+them. A refused post costs no cooldown, so refusals are counted instead: after
+`EDUCHAN_REFUSAL_LIMIT` of them (60 by default) in a minute, a client's posts
+are answered `429` without being read until the minute is up (see [Flood
+control](#flood-control)).
 
 The web page answers each outcome in the posting form: a block gives the
 server's sentence, quotes what to remove and selects that copy in its field, and
@@ -1252,16 +1255,18 @@ view.
   part selected. A post with crisis language opens a **Before you post** panel with the
   same helplines as the rules and the FAQ and two buttons: **Post anyway**, which sends
   the same post again with `support_seen` for that one request (never stored), and **Go
-  back**, which closes the panel. A post kept for a moderator empties the form as any post
-  does, stays on the thread or board, and says it is waiting for a moderator and will only
-  appear if they approve it; nothing navigates to it. A redraw that loads meanwhile and
-  draws the form again says the answer in the form it draws. If the reader has gone to
-  another page by the time the answer comes, that page's notice says that the post is
-  waiting for a moderator, or that it has not gone up and where help is (the second not in
-  a browser forgotten since the press); a post sent back for contact details is told only
-  if its form comes back, as other refusals are. Every other refusal is said in the page's
-  notice, after **Post anyway** too; it sits in the header, which stays at the top of the
-  screen, so it can be read from the form however long the thread.
+  back**, which closes the panel. The panel opens where the form's button was, so a press
+  on it in its first half second, the second click of a double click say, is let go. A
+  post kept for a moderator empties the form as any post does, stays on the thread or
+  board, and says it is waiting for a moderator and will only appear if they approve it;
+  nothing navigates to it. A redraw that loads meanwhile and draws the form again says the
+  answer in the form it draws. If the reader has gone to another page by the time the
+  answer comes, that page's notice says that the post is waiting for a moderator, or that
+  it has not gone up and where help is (neither in a browser forgotten since the press); a
+  post sent back for contact details is told only if its form comes back, as other
+  refusals are. Every other refusal is said in the page's notice, after **Post anyway**
+  too; it sits in the header, which stays at the top of the screen, so it can be read from
+  the form however long the thread.
 - **Image cap**: the index and catalog show how many images a thread has, and on a server
   that takes images the thread view shows the count against its board's cap. A thread at the cap keeps its reply form
   with the image picker switched off and the reason beside it; if the cap is reached
@@ -1363,7 +1368,7 @@ the build needs, and the rest of the walkthrough.
 | `EDUCHAN_THREAD_COOLDOWN` | `30` (seconds) | Minimum interval between new threads from one client, per board |
 | `EDUCHAN_POST_COOLDOWN` | `5` (seconds) | Minimum interval between replies from one client, per board |
 | `EDUCHAN_UPLOAD_COOLDOWN` | `15` (seconds) | Minimum interval between attachments from one client, across all boards |
-| `EDUCHAN_REFUSAL_LIMIT` | `10` | Posts the content rules may send back to one client in a minute before its posts get `429` unread for the rest of it; `0` switches it off |
+| `EDUCHAN_REFUSAL_LIMIT` | `60` | Posts the content rules may send back to one client in a minute before its posts get `429` unread for the rest of it; `0` switches it off |
 | `EDUCHAN_LOG_FORMAT` | `text` | `text` or `json` structured logs |
 | `EDUCHAN_MEDIA_BACKEND` | `local` | Where attachments are stored: `local` or `gcs`; see [Storage backends](#storage-backends) |
 | `EDUCHAN_UPLOAD_DIR` | `./data/uploads` | Root the `local` backend writes originals and thumbnails to; ignored by `gcs` |
@@ -1489,11 +1494,14 @@ support screen, starts no cooldown either, so a poster told to take a phone
 number out can post again at once. A post that a cooldown would turn away is
 answered `429` before the rules read it, so a client cannot use the wait to
 learn what they would have said. Each post sent back is counted instead, and a
-client sent back `EDUCHAN_REFUSAL_LIMIT` times (10 by default) within a minute
+client sent back `EDUCHAN_REFUSAL_LIMIT` times (60 by default) within a minute
 of the first is answered `429` on every post, clean or not and without it being
-read, until that minute is up. A person correcting a post is sent back once or
-twice; the limit is there because reading a post is the expensive part of
-refusing it. `0` switches it off.
+read, until that minute is up. The limit is there because reading a post is the
+expensive part of refusing it. A person correcting a post is sent back once or
+twice, but a school or a phone network can put everyone it serves behind one
+address, and so in one count, so the default is more than anyone reaches by
+hand: a low one would let a single person there stop all the others posting. `0`
+switches it off.
 
 The cooldowns are keyed on client addresses, and so are the refusal budget and
 the [captcha](#captcha)'s count of challenges, each of which counts within one
@@ -1937,7 +1945,7 @@ janitor accounts, bans, and reports are still to come.
 | `POST` | `/api/boards/{slug}/threads/{no}/unlock` | Allow replies again |
 | `DELETE` | `/api/boards/{slug}/threads/{no}` | Delete a thread with every post and attachment |
 | `DELETE` | `/api/boards/{slug}/threads/{no}/posts/{post}` | Delete one post and its attachment |
-| `GET` | `/api/held` | The held-post queue, threats first and then oldest first, at most 500, with the total held |
+| `GET` | `/api/held` | The held-post queue, threats first and then oldest first, at most 500, with how many are held; `?reason=` lists one kind |
 | `POST` | `/api/boards/{slug}/threads/{no}/posts/{post}/approve` | Publish a held post |
 
 Deleting a post removes its stored image and thumbnail from the media store as
@@ -1946,17 +1954,20 @@ response reports as `"thread_deleted": true`. After a deleted reply the thread's
 reply and image counts are recounted from its published posts, so bump-limit
 state stays accurate.
 
-`GET /api/held` answers `{"posts":[…],"total":N}`, each post with `board`,
-`thread_no`, `no`, `is_op`, `held_reason` (`threat`, `grooming` or `self_harm`),
-`created_at`, `subject` (the thread's, for an opening post; empty for a reply),
-`name`, `tripcode`, `poster_id`, `body`, `badge` and `attachment` — everything a
-reader would see, so a moderator can decide from the queue alone and tell which
-of a thread's posters sent it. Threats come first, oldest first among them, and
-then every other held post oldest first: a threat may be meant for today, while
-every other held post is already harmless where it is, so a backlog of other
-holds can never push a threat off the first 500. `total` counts every held post,
-so a moderator can see how far behind the queue is. A held post's image is
-served to a request with the moderation key, as in [Held posts](#held-posts).
+`GET /api/held` answers `{"posts":[…],"total":N,"by_reason":{…}}`, each post
+with `board`, `thread_no`, `no`, `is_op`, `held_reason` (`threat`, `grooming` or
+`self_harm`), `created_at`, `subject` (the thread's, for an opening post; empty
+for a reply), `name`, `tripcode`, `poster_id`, `body`, `badge` and `attachment`
+— everything a reader would see, so a moderator can decide from the queue alone
+and tell which of a thread's posters sent it. Threats come first, oldest first
+among them, and then every other held post oldest first: a threat may be meant
+for today, while every other held post is already harmless where it is, so a
+backlog of other holds can never push a threat off the first 500. `total` counts
+every held post, so a moderator can see how far behind the queue is, and
+`by_reason` how many are held for each reason. `?reason=grooming` (or `threat`,
+or `self_harm`) lists and totals those alone, so that a backlog of threats keeps
+nothing else out of reach; any other reason answers `400`. A held post's image
+is served to a request with the moderation key, as in [Held posts](#held-posts).
 Approving answers `{"board","thread_no","post_no","approved":true}`, `409` with
 `{"error":"post is not held"}` for a published post, and `404` for one that is
 not in that thread. An approved reply takes its place in the thread by number

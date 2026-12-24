@@ -2319,7 +2319,9 @@ let verifyShown = { step: null, node: null, at: -Infinity };
 // was aimed at what was there before it — nobody reads a new step and aims at
 // one of its buttons in half a second — so it is let go, and a reader who did
 // mean it presses again. A refusal said in a step's form moves its buttons
-// too, and starts the same wait (refuseVerification).
+// too, and starts the same wait (refuseVerification). So does what the content
+// rules answer in a posting form, which opens where the form's button was
+// (contentAnswerAt).
 const VERIFY_SETTLE_MS = 500;
 const VERIFY_MOVES = [
   '[data-action="forget-verification"]',
@@ -2504,7 +2506,9 @@ function emptyCredential() {
 // with the last one's institution; and forgets every posting form on screen
 // (forgetForm). A held form a redraw has taken off the screen, while a post
 // link's lookup draws its skeleton say, is forgotten as the redraw puts it
-// back (restoreDraft).
+// back (restoreDraft). The notice that a post written here is waiting for a
+// moderator, or did not go up and where help is, goes too: it is said on
+// whatever page the reader went to, for them and not for the next person.
 function forgetOnThisPage() {
   browserForgets += 1;
   state.verification.badge = null;
@@ -2514,6 +2518,9 @@ function forgetOnThisPage() {
   storedHere.clear();
   for (const form of el.main.querySelectorAll("form[data-kind]")) {
     forgetForm(form);
+  }
+  if ([HELD_ELSEWHERE, SUPPORT_ELSEWHERE].some((words) => noticeSaid().includes(words))) {
+    clearNotice();
   }
 }
 
@@ -2530,7 +2537,10 @@ function forgetOnThisPage() {
 // the browser forgotten (rewordRefusal), so it names no badge the browser held:
 // the notice of a replaced badge gives way to the server's words, and the
 // badge's note said at a press before the forget goes, the badge and the ID it
-// speaks of gone with it.
+// speaks of gone with it. What the content rules said in the form goes too, and
+// a redraw does not say it again (rulesAnswers): a block quotes the Name it
+// refused, and a held post's notice says that one was written here. An open
+// support panel stays, beside the text it is about.
 function forgetForm(form) {
   const name = field(form, "name");
   if (name) {
@@ -2539,6 +2549,10 @@ function forgetForm(form) {
   }
   badgeWithdrawn.delete(form);
   drawBadgeOption(form);
+  if (!form.querySelector("[data-support]")) {
+    rulesAnswers.delete(form);
+    clearFormNotice(form);
+  }
   forgottenAt.set(form, browserForgets);
   rewordRefusal(form);
 }
@@ -3423,11 +3437,13 @@ function renderRules() {
           another app, or an ID number such as an Aadhaar number is sent back to you, showing
           the part to take out. Take it out and post again.</li>
         <li>A post that might be a threat, that might hurt someone who is struggling (by
-          telling them to hurt or kill themselves, say, or by talking about ways to do it), or
-          that asks someone's age or where they live and also asks to talk privately, or that
-          looks for someone young to talk to, waits until a moderator has checked it, and so
-          does one that asks their age or where they live and has contact details in it,
-          instead of being sent back. It only appears if they approve it.</li>
+          telling them to hurt or kill themselves, say, or by talking about ways to do
+          it), that asks someone's age or where they live and also asks to talk
+          privately, that looks for someone young to talk to or date, or that has sexual
+          talk along with an age under 18 or a question about someone's age, waits until
+          a moderator has checked it. So does one that asks someone's age or where they
+          live and has contact details in it, instead of being sent back. It only
+          appears if they approve it.</li>
         <li>If your post talks about wanting to hurt yourself or to die, you'll see
           <a href="#help">where to get help</a> first. You can still post it.</li>
       </ul>
@@ -3516,20 +3532,22 @@ const FAQ_SECTIONS = [
           email address, a username or link for another app, a video call's link or meeting
           ID, a request to talk on another app, or an ID number such as an Aadhaar number is
           sent back to you, showing the part to take out. Take it out and post again.</li>
-        <li><strong>Posts that wait for a moderator.</strong> A post that might be a threat,
-          that might hurt someone who is struggling (by telling them to hurt or kill
-          themselves, say, or by talking about ways to do it), or that asks someone's age or
-          where they live and also asks to talk privately or meet, or that looks for someone
-          young to talk to or meet, is kept back until a moderator has checked it. So is one
-          that asks someone's age or where they live and has contact details in it, instead of
-          being sent back to you. It only appears if they approve it. Words you say someone else
-          said or sent you, like a threat you were sent or being told to hurt yourself, aren't
-          read as yours when you say who sent or left them ("got this from an unknown
-          number", "someone left this in my locker") or that you keep getting them ("i keep
-          getting texts like this"), so you can ask for advice about them. Said in other
-          ways, such as only where you found them ("this was scratched into my desk"), they
-          may wait for a moderator. They are read as yours if you also say they're yours, or
-          that you'll bring, use or carry out what they say.</li>
+        <li><strong>Posts that wait for a moderator.</strong> A post that might be a
+          threat, that might hurt someone who is struggling (by telling them to hurt or
+          kill themselves, say, or by talking about ways to do it), that asks someone's
+          age or where they live and also asks to talk privately or meet, that looks for
+          someone young to talk to, meet or date, or that has sexual talk along with an
+          age under 18 or a question about someone's age, is kept back until a moderator
+          has checked it. So is one that asks someone's age or where they live and has
+          contact details in it, instead of being sent back to you. It only appears if
+          they approve it. Words you say someone else said or sent you, like a threat
+          you were sent or being told to hurt yourself, aren't read as yours when you
+          say who sent or left them ("got this from an unknown number", "someone left
+          this in my locker") or that you keep getting them ("i keep getting texts like
+          this"), so you can ask for advice about them. Said in other ways, such as only
+          where you found them ("this was scratched into my desk"), they may wait for a
+          moderator. They are read as yours if you also say they're yours, or that
+          you'll bring, use or carry out what they say.</li>
         <li><strong>If you're having a hard time.</strong> If your post talks about wanting to
           hurt yourself or to die, you'll see <a href="#faq-help">where to get help</a> before
           it goes up. You can still post it.</li>
@@ -4766,8 +4784,9 @@ function restoreDraft(draft) {
     form.querySelector('button[type="submit"]')?.focus({ preventScroll: true });
   }
   // What the content rules said in the old form, or had yet to say there, is
-  // said in this one, last, with the form open and its values back.
-  const ruled = answeredForm && rulesAnswers.get(answeredForm);
+  // said in this one, last, with the form open and its values back, unless the
+  // browser has been forgotten since: a block can quote the forgotten Name.
+  const ruled = answeredForm && !forgotten && rulesAnswers.get(answeredForm);
   if (ruled) {
     ruled(form);
     rulesAnswers.set(form, ruled);
@@ -4960,26 +4979,39 @@ function isInternalLink(anchor) {
   );
 }
 
-// pressedTooSoon says whether a press is on one of the Verify page's own
-// buttons, or on its attestation, within VERIFY_SETTLE_MS of a step being
-// drawn, or moved by a refusal said in it: aimed at what was there before,
-// and let go. A click let go on the attestation leaves the box as it was,
-// unticked. The event's time is when the reader pressed, which is before the
-// drawing, or the refusal, when the press was waiting behind it.
+// pressedTooSoon says whether a press is on something that has been there for
+// less than VERIFY_SETTLE_MS: aimed at what was there before, and let go. That
+// is one of the Verify page's own buttons, or its attestation, once a step is
+// drawn, or moved by a refusal said in it; a click let go on the attestation
+// leaves the box as it was, unticked. And it is anything in what the content
+// rules answered in a posting form, the support panel or the form's notice,
+// once that has opened (contentAnswerAt). The event's time is when the reader
+// pressed, which is before the drawing, or the answer, when the press was
+// waiting behind it.
 function pressedTooSoon(event) {
-  const aimed = event.target.closest(VERIFY_MOVES) || event.target.closest(VERIFY_ATTESTATION);
-  return !!aimed && event.timeStamp - verifyShown.at < VERIFY_SETTLE_MS;
+  const moved = event.target.closest(VERIFY_MOVES) || event.target.closest(VERIFY_ATTESTATION);
+  const answer = event.target.closest("[data-support], [data-form-notice]");
+  const since = moved ? verifyShown.at : answer ? contentAnswerAt : -Infinity;
+  return event.timeStamp - since < VERIFY_SETTLE_MS;
 }
 
-// A press let go leaves the focus where the step just drawn put it. The
-// button it landed on would take it otherwise, and on a wide screen that was
-// Forget this browser, for the reader's next Enter to press.
+// A press let go leaves the focus where the step just drawn, or the panel just
+// opened, put it. The button it landed on would take it otherwise, and on a
+// wide screen that was Forget this browser, for the reader's next Enter to
+// press.
 document.addEventListener("mousedown", (event) => {
   if (pressedTooSoon(event)) event.preventDefault();
 });
 
 document.addEventListener("click", (event) => {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) {
+    return;
+  }
+
+  // Before any button is handled, a press aimed at what was there before it is
+  // let go (VERIFY_SETTLE_MS).
+  if (pressedTooSoon(event)) {
+    event.preventDefault();
     return;
   }
 
@@ -5040,13 +5072,6 @@ document.addEventListener("click", (event) => {
   if (event.target.closest('[data-action="refresh"]')) {
     event.preventDefault();
     render();
-    return;
-  }
-
-  // Before any of the Verify page's own buttons is handled, a press on one
-  // of them aimed at the step before is let go (VERIFY_SETTLE_MS).
-  if (pressedTooSoon(event)) {
-    event.preventDefault();
     return;
   }
 
@@ -5373,6 +5398,15 @@ function posterKey() {
 // miss plenty, and the copy here and on the rules and FAQ says no more than
 // that.
 
+// When the content rules last answered in a posting form, by its notice or by
+// the support panel. Either opens above the form's buttons, where the one just
+// pressed was, so a press on it that comes at once was aimed at that button,
+// and is let go (pressedTooSoon). Before, the second click of a double click on
+// Post reply pressed Post anyway, and a post about wanting to die went up with
+// the helplines unread; and one on a post held for a moderator could follow the
+// notice's link to the FAQ, away from the page that said it had arrived.
+let contentAnswerAt = -Infinity;
+
 // showFormNotice puts a message in the form's notice, above its buttons. html
 // is markup the caller has built with esc(); info is for news that is not a
 // problem, such as a post waiting for a moderator.
@@ -5384,6 +5418,7 @@ function showFormNotice(form, html, { info = false } = {}) {
   notice.innerHTML = html;
   notice.classList.toggle("info", info);
   notice.hidden = false;
+  contentAnswerAt = performance.now();
 }
 
 // clearFormNotice empties the form's notice, and with it the marks on the
@@ -5525,7 +5560,19 @@ function showSupport(form, message) {
   }
   panel.scrollIntoView({ block: "start" });
   panel.querySelector(".support-title").focus({ preventScroll: true });
+  contentAnswerAt = performance.now();
 }
+
+// While the support panel is open, Enter in the Subject or the Name does
+// nothing. Enter there presses the form's first submit button, which is then
+// Post anyway, and the post would go up with nobody having chosen that. On the
+// file picker it still opens the picker.
+el.main.addEventListener("keydown", (event) => {
+  const box = event.key === "Enter" && event.target.closest('input:not([type="file"])');
+  if (box && box.form?.querySelector("[data-support]")) {
+    event.preventDefault();
+  }
+});
 
 // closeSupport puts the form back as it was before the panel opened, and a
 // redraw loading meanwhile does not open it again (rulesAnswers). A focus in
@@ -5602,9 +5649,9 @@ function rulesAnswer({ created = null, err = null, isThread, hasText = true, ima
 // form left the screen, wherever the reader is now. Any other post that went is
 // there to be seen, and any other refusal is told if the form comes back, but a
 // post kept for a moderator would seem to have been lost, and someone who wrote
-// about wanting to die is told where help is whether or not they go back,
-// unless the browser has been forgotten since: whoever sits at it then may be
-// someone else.
+// about wanting to die is told where help is whether or not they go back.
+// Neither is said in a browser forgotten since, and a forget takes either off
+// (forgetOnThisPage): whoever sits at it then may be someone else.
 const HELD_ELSEWHERE =
   "Your post was received, but it won't show up yet: it's waiting for a moderator to check it. The FAQ says why some posts wait, and where to get help if you're having a hard time.";
 const SUPPORT_ELSEWHERE =
@@ -6597,7 +6644,9 @@ el.main.addEventListener("submit", async (event) => {
     if (!onScreen()) {
       if (kept) {
         unsaidNotices.set(form, { word: () => "", focused, badgeRefused: false, imageRefused: false, limitReached: false });
-        showNotice(HELD_ELSEWHERE);
+        if (!forgotten()) {
+          showNotice(HELD_ELSEWHERE);
+        }
       }
       return;
     }

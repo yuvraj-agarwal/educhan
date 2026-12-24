@@ -441,7 +441,7 @@ func TestNarrowScrollMarginsMatchTheHeaderWrap(t *testing.T) {
 			}
 		}
 	}
-	for _, sel := range []string{".page h2", ".support-panel", `.post-form .fields input[type="text"]`,
+	for _, sel := range []string{".page h2", ".form-notice", ".support-panel", `.post-form .fields input[type="text"]`,
 		".post-form .fields textarea"} {
 		if !marginRules[wide-1][sel] {
 			t.Errorf("app.css: %s has no scroll-margin-top in @media (max-width: %dpx), where the header wraps", sel, wide-1)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -307,6 +308,76 @@ func TestRefusalsAreBudgetedPerClient(t *testing.T) {
 	if status := h.postFrom(sender, repliesPath("budget", thread.ThreadNo),
 		map[string]any{"body": "back again"}, &created); status != http.StatusCreated {
 		t.Fatalf("after the minute: status %d (%s), want 201", status, created.Error)
+	}
+}
+
+// However many posts arrive at once, only as many are read at a time as there
+// are processors, and the rest wait holding little more than their text. A
+// client that goes away while its post waits gives up its place.
+func TestPostsWaitTheirTurnToBeRead(t *testing.T) {
+	h := testServer(t, nil)
+	h.addBoard("turn")
+	thread := h.createThread("turn", "", "", "op")
+	posts := h.postCount()
+
+	for range cap(postReaders) {
+		postReaders <- struct{}{}
+	}
+	busy := true
+	free := func() {
+		for range cap(postReaders) {
+			<-postReaders
+		}
+		busy = false
+	}
+	defer func() {
+		if busy {
+			free()
+		}
+	}()
+
+	send := func(ctx context.Context, body string) (int, error) {
+		res, err := h.http.Do(h.jsonRequest(repliesPath("turn", thread.ThreadNo), map[string]any{"body": body}).WithContext(ctx))
+		if err != nil {
+			return 0, err
+		}
+		defer res.Body.Close()
+		return res.StatusCode, nil
+	}
+
+	gone, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if status, err := send(gone, "sent and given up on"); err == nil {
+		t.Fatalf("a post was answered %d while every reader was busy", status)
+	}
+	type answer struct {
+		status int
+		err    error
+	}
+	waiting := make(chan answer, 1)
+	go func() {
+		status, err := send(context.Background(), "sent and waited for")
+		waiting <- answer{status, err}
+	}()
+	select {
+	case got := <-waiting:
+		t.Fatalf("a post was answered %d (%v) while every reader was busy", got.status, got.err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if got := h.postCount(); got != posts {
+		t.Fatalf("%d posts were stored while every reader was busy", got-posts)
+	}
+
+	free()
+	if got := <-waiting; got.err != nil || got.status != http.StatusCreated {
+		t.Fatalf("the post that waited: status %d (%v), want 201", got.status, got.err)
+	}
+	if got := h.postCount(); got != posts+1 {
+		t.Fatalf("%d posts were stored, want only the one that waited", got-posts)
+	}
+	// Every reader is free again once the posts are read.
+	if n := len(postReaders); n != 0 {
+		t.Errorf("%d readers are still busy", n)
 	}
 }
 
@@ -945,13 +1016,56 @@ func TestHeldQueuePutsThreatsFirstAndCountsEverything(t *testing.T) {
 
 	// A page shorter than the queue still leads with the threats, and still
 	// counts the whole queue.
-	page, total, err := h.app.store.HeldPosts(context.Background(), 1)
+	page, total, err := h.app.store.HeldPosts(context.Background(), "", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(page) != 1 || page[0].Body != bodies[3].body || total != len(bodies) {
 		t.Errorf("a page of one: %d posts, first %q, total %d; want the first threat and a total of %d",
 			len(page), page[0].Body, total, len(bodies))
+	}
+
+	// Nor can the threats keep the rest out of reach: the queue says how many
+	// are held for each reason, and lists the posts held for one alone.
+	var q struct {
+		Posts    []HeldPost     `json:"posts"`
+		Total    int            `json:"total"`
+		ByReason map[string]int `json:"by_reason"`
+	}
+	counts := map[string]int{holdThreat: 2, holdGrooming: 2, holdSelfHarm: 2}
+	for reason, want := range map[string][]int{"": want, holdThreat: {3, 5}, holdGrooming: {1, 4}, holdSelfHarm: {0, 2}} {
+		if status := h.mod(http.MethodGet, "/api/held?reason="+reason, "X-Mod-Key", testModKey, &q); status != http.StatusOK {
+			t.Fatalf("reason %q: status %d", reason, status)
+		}
+		if len(q.Posts) != len(want) || q.Total != len(want) || !maps.Equal(q.ByReason, counts) {
+			t.Fatalf("reason %q: %d posts, total %d, by reason %v; want %d of each and %v",
+				reason, len(q.Posts), q.Total, q.ByReason, len(want), counts)
+		}
+		for i, j := range want {
+			if q.Posts[i].Body != bodies[j].body {
+				t.Errorf("reason %q: posts[%d] = %q, want %q", reason, i, q.Posts[i].Body, bodies[j].body)
+			}
+		}
+	}
+	page, total, err = h.app.store.HeldPosts(context.Background(), holdGrooming, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page) != 1 || page[0].Body != bodies[1].body || total != 2 {
+		t.Errorf("a page of one for grooming: %+v, total %d; want the first and a total of 2", page, total)
+	}
+	if status := h.mod(http.MethodGet, "/api/held?reason=spam", "X-Mod-Key", testModKey, nil); status != http.StatusBadRequest {
+		t.Errorf("a reason nothing is held for: status %d, want 400", status)
+	}
+	// With nothing held, every reason is still there, at zero.
+	for _, p := range h.heldQueue() {
+		if status, out := h.approve("urgent", p.ThreadNo, p.No); status != http.StatusOK {
+			t.Fatalf("approve %d: status %d (%v)", p.No, status, out)
+		}
+	}
+	if h.mod(http.MethodGet, "/api/held", "X-Mod-Key", testModKey, &q); q.Total != 0 ||
+		!maps.Equal(q.ByReason, map[string]int{holdThreat: 0, holdGrooming: 0, holdSelfHarm: 0}) {
+		t.Errorf("an empty queue: total %d, by reason %v", q.Total, q.ByReason)
 	}
 }
 

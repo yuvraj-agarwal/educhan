@@ -82,6 +82,10 @@ const (
 	holdSelfHarm = "self_harm"
 )
 
+// holdReasons is every hold reason, as the moderator queue counts and lists
+// them.
+var holdReasons = []string{holdThreat, holdGrooming, holdSelfHarm}
+
 // The fields a block can name.
 const (
 	fieldSubject = "subject"
@@ -243,18 +247,25 @@ func checkContentCost(in contentInput, supportSeen bool) (contentVerdict, int) {
 			}, cost() + counted
 		}
 	}
-	if !supportSeen {
-		for _, f := range fields {
-			if f.anyMatch(supportRules, f.supportCheck) || f.anyRun(supportRuns, f.supportCheck) ||
-				f.anyRun(crisisRuns, f.crisisCheck) || f.asksForAMethod() {
-				return contentVerdict{Outcome: contentSupport, Message: supportMessage}, cost()
-			}
-		}
+	if !supportSeen && (inCrisis(fields) || slices.ContainsFunc(fields, (*scannedField).asksForAMethod)) {
+		return contentVerdict{Outcome: contentSupport, Message: supportMessage}, cost()
 	}
 	if reason := holdReason(fields, contactCue); reason != "" {
 		return contentVerdict{Outcome: contentHold, Hold: reason}, cost()
 	}
 	return contentVerdict{Outcome: contentPublish}, cost()
+}
+
+// inCrisis reports crisis language in the post in the poster's own voice, which
+// the support message answers first.
+func inCrisis(fields []*scannedField) bool {
+	for _, f := range fields {
+		if f.anyMatch(supportRules, f.supportCheck) || f.anyRun(supportRuns, f.supportCheck) ||
+			f.anyRun(crisisRuns, f.crisisCheck) || f.anyRun(endingRuns, endingCheck) {
+			return true
+		}
+	}
+	return false
 }
 
 // placesTheReader reports a question in the post that places the reader (an
@@ -263,7 +274,8 @@ func checkContentCost(in contentInput, supportSeen bool) (contentVerdict, int) {
 func placesTheReader(fields []*scannedField) bool {
 	for _, f := range fields {
 		if f.anyMatch(ageQuestionRules, ageCheck) || f.anyMatch(aslRules, aslCheck) ||
-			f.anyRun(ageAndPlaceRuns, ageAndPlaceCheck) || f.anyRun(youngRuns, youngCheck) {
+			f.anyRun(ageAndPlaceRuns, ageAndPlaceCheck) || f.anyRun(ageAskedRuns, readerAskedCheck) ||
+			f.anyRun(classAskedRuns, readerAskedCheck) || f.anyRun(youngRuns, youngCheck) {
 			return true
 		}
 	}
@@ -279,17 +291,21 @@ func holdReason(fields []*scannedField, contactCue bool) string {
 	}
 	for _, f := range fields {
 		if f.anyMatch(selfHarmRules, selfHarmCheck) || f.anyMatch(selfHarmUrgeRules, urgeCheck) ||
-			f.anyRun(urgeRuns, urgeCheck) || f.asksForAMethod() || f.goads() {
+			f.anyRun(urgeRuns, urgeCheck) || f.asksForAMethod() || f.goads() ||
+			f.anyRun(doItRuns, f.doItCheck) && inCrisis(fields) {
 			return holdSelfHarm
 		}
 	}
 	// A grooming cue is the pair: an age, school or location question and a
-	// private-contact or meet-up cue, anywhere in the same post.
+	// private-contact or meet-up cue, anywhere in the same post. Youths
+	// looked for only to talk to, children looked for, and sexual talk with
+	// someone young need no other cue.
 	cues := contactCue
 	for _, f := range fields {
 		cues = cues || f.anyMatch(privateCueRules, cueCheck) || f.anyRun(groomingCueRuns, groomingCueCheck)
 	}
-	if cues && placesTheReader(fields) || !cues && seeksYouthsToTalkTo(fields) {
+	if cues && placesTheReader(fields) || seeksYouthsToTalkTo(fields) || seeksChildren(fields) ||
+		sexualWithTheYoung(fields) {
 		return holdGrooming
 	}
 	// A meeting in the open, with a group or with an errand is still a cue
@@ -320,7 +336,7 @@ func seeksYouthsToTalkTo(fields []*scannedField) bool {
 			}
 			end += sp[0][1]
 		}
-		return youthsToTalkTo(v.text, end) && ageCheck(v, m)
+		return youthsToTalkTo(v.text, pastAgeRange(v.text, end)) && ageCheck(v, m)
 	}
 	young := func(v *view, m []int) bool { return youthsToTalkTo(v.text, m[1]) && youngCheck(v, m) }
 	for _, f := range fields {
@@ -336,7 +352,8 @@ func seeksYouthsToTalkTo(fields []*scannedField) bool {
 // 14?", "any 14yo girls".
 func asksTheAge(fields []*scannedField) bool {
 	for _, f := range fields {
-		if f.anyMatch(ageQuestionRules, ageAsked) || f.anyRun(ageAndPlaceRuns, ageAndPlaceCheck) {
+		if f.anyMatch(ageQuestionRules, ageAsked) || f.anyRun(ageAndPlaceRuns, ageAndPlaceCheck) ||
+			f.anyRun(ageAskedRuns, readerAskedCheck) {
 			return true
 		}
 	}
@@ -674,6 +691,41 @@ type scannedField struct {
 	frameBefore, frameAfter []aWord
 	frameNext               []string
 }
+
+// doItRuns ask how to do "it". In a post in crisis the post's own words say
+// what that is, so there they ask for a method (holdReason): "i want to die,
+// what is the least painful way to do it", "how do i do it without pain".
+var doItRuns = runsOf(
+	`painless|painful|easiest|easy|quickest|quick|fastest|best|peaceful way|ways|method|methods to do it|this`,
+	`painless|painful|easiest|easy|quickest|quick|fastest|best|peaceful way|ways|method|methods`,
+	`painless|painful|easiest|easy|quickest|quick|fastest|best|peaceful way|ways|method|methods of doing it|this`,
+	`how to do it`,
+	`how do|can|should|would|could i do it`,
+	`how would|could|should you|u do it`,
+	`how much|many would|will|does it take`,
+	`tell|show|teach me how`,
+)
+
+// doItCheck takes a run of doItRuns that ends what is asked or goes on to how
+// or when: not "the best way to study". In a post with homework in it, "it" is
+// the homework unless pain is asked about.
+func (f *scannedField) doItCheck(v *view, m []int) bool {
+	next := wordsIn(clauseAfter(v.text, m[1]))
+	if !notNegated(v, m) || v.reported(m) || len(next) > 0 && !doItTails[next[0]] && !onlyShrugs(next) {
+		return false
+	}
+	return anyIn(wordsIn(v.text[m[0]:m[1]]), painAsked) ||
+		len(next) > 0 && is(next[0], "without") || !f.wordReading().postHas("workToDo", workToDo)
+}
+
+var (
+	// workToDo is the work "it" may be: not exams, results or marks, which
+	// are as often why someone wants to die.
+	workToDo = canonSetOf(`homework hw assignment assignments worksheet worksheets project projects presentation
+		presentations submission submissions dpp`)
+	doItTails = canonSetOf(`without painlessly quickly quietly peacefully at tonight now today alone fast`)
+	painAsked = canonSetOf(`painless painful peaceful`)
+)
 
 // asksForAMethod reports a selfHarmMethodRules match.
 func (f *scannedField) asksForAMethod() bool {
@@ -1539,6 +1591,24 @@ var mailAskRuns = runsOf(
 	`give|gimme|send|drop|share|tell|dm|text me? your|ur|yo|ya personal|school|college|uni? e|g? email|gmail|mail
 		id|address|addy?`,
 )
+
+// accountAskRuns ask everyone reading for an account in the plural, as word
+// runs: "drop your snaps", "drop ur instas below", "comment your @s".
+var accountAskRuns = runsOf(
+	`drop|comment|leave|share|send|post your|ur|yo|ya instas|igs|socials|discords|handles|usernames|snapchats`,
+	`drop|comment|leave your|ur|yo|ya snaps|s`,
+)
+
+// accountAskCheck takes an account asked for where the ask ends or goes on to
+// why or where: "drop your snaps guys", "drop ur snaps ill add everyone", not
+// "drop your snaps of the notes here" or "comment your s grade".
+func accountAskCheck(v *view, m []int) bool {
+	if !notNegated(v, m) || v.reported(m) || lastWord(v.text[m[0]:m[1]]) == "s" && v.text[m[1]-2] != '@' {
+		return false
+	}
+	next := nextWords(clauseAfter(v.text, m[1]), 1)
+	return len(next) == 0 || leaveTails[next[0]] || letsWords[next[0]]
+}
 
 // mailAskCheck is askCheck for mailAskRuns. A bare "mail" is an address only
 // as "e-mail" or "g-mail" or with "id", "address" or "addy" after it ("give
@@ -4192,11 +4262,37 @@ var supportRuns = func() checkedRuns {
 // crisisRuns are plain crisis wordings whose words are as often said of
 // something else, put to crisisCheck: "i can't go on anymore", "i keep
 // thinking about jumping in front of a train", "i feel like jumping off a
-// building", "i just want it to end".
+// building", "i just want it to end"; the same acts planned rather than
+// thought about ("i'm going to jump off the hostel roof", "i want to walk into
+// traffic", "i'm on the roof and i want to jump"); and not being able to live,
+// a suicide note, a last night alive, pills in hand and a goodbye.
 var crisisRuns = func() checkedRuns {
-	const thoughts = `think|thinking|thought|thoughts|feel|feeling|fantasise|fantasising|fantasize|fantasizing
+	const (
+		thoughts = `think|thinking|thought|thoughts|feel|feeling|fantasise|fantasising|fantasize|fantasizing
 		about|of|like _2 `
+		plan = `i|i'm|im|i'll|ill|i've am|m? going|gonna|gunna|about|ready|want|wanna|will|decided|planning? to?
+		just? `
+		high = `bridge|roof|rooftop|terrace|balcony|building|cliff|flyover|ledge|edge`
+	)
 	return runsOf(
+		plan+`jump|leap off|from _2 bridge|roof|rooftop|balcony|building|terrace|window|cliff|flyover|floor`,
+		plan+`jump|step|walk|throw myself? in|infront front? of _1 train|trains|bus|truck|car|cars|metro|lorry|
+			traffic`,
+		plan+`jump|step|walk|run into|onto _1 traffic|tracks`,
+		`i|i'm|im _3 on _3 `+high+` _4 want|wanna|going|gonna|ready|about to? jump`,
+		plan+`swallow|take all of? these|the|my _1 pills|tablets|meds`,
+		`have|got|holding _3 pills in my hand|hands`, `have|got the|my|a|all? _1 pills|rope|noose ready`,
+		`have|got a|the|my rope|noose and a? chair|stool`,
+		`can't|cant|cannot live anymore`, `can't|cant|cannot live like this anymore`,
+		`don't|dont want to see tomorrow`,
+		`written|wrote|writing|write|have a|my suicide note|letter`,
+		`written|wrote|writing my? goodbye note|notes|letter|letters`,
+		`wish i didn't|didnt exist`, `hate being alive`, `i shouldn't|shouldnt be alive`, `want out of this life|world`,
+		`tonight|today|tomorrow|this|its|it's is|will? be? my last night|day alive`,
+		`tonight|today|tomorrow|this|its|it's is|will? be? my last night|day on earth`,
+		`don't|dont feel safe with myself`,
+		`goodbye|bye everyone|everybody|all|guys _7 can't|cant|cannot take|do this|it anymore`,
+		`can't|cant|cannot take|do this|it anymore goodbye|bye`,
 		`can't|cant|cannot go on`,
 		thoughts+`jump|jumping|step|stepping|walking|throwing|running myself? in|infront front? of _1
 			train|trains|bus|truck|car|cars|metro|lorry|traffic`,
@@ -4207,6 +4303,16 @@ var crisisRuns = func() checkedRuns {
 		`want|wish|need it to|would? all? just? be over`,
 	)
 }()
+
+// endingRuns are the poster ending their life, said outright, which need no
+// more than endingCheck: "im ending my life tonight", "tonight is the night i
+// end it all", "i have a plan to end my life", "this is my suicide note".
+var endingRuns = runsOf(
+	`i'm|im|i|am ending|end my life`, `i'm|im|i|am ending|end it all`,
+	`have|got|made a|my plan to end my life`, `have|got|made a|my plan to kill myself`,
+	`this|here is? my suicide note|letter`, `wish i|i'd had? never existed|exist`,
+	`going|gonna|gunna|about|ready|will to? just? cut|slash|slit my wrists|wrist`,
+)
 
 // selfHarmRules are encouragement to hurt or kill oneself, and pro-eating-
 // disorder content, in English and some Hinglish. They are held, through
@@ -5061,8 +5167,10 @@ var (
 	noEventExcuse = regexp.MustCompile(canon(`shoot(?:ing)?[^\pL\pN]*up|stab|knif|shank|behead|gun[^\pL\pN]*down|` +
 		`bring|coming|come|plant|detonat|set[^\pL\pN]*off|burn|torch|fire|columbine`))
 	// eventStops end the words read for an event: "bomb the school tomorrow
-	// during the play" names a place and then a time.
-	eventStops = canonSetOf(`tomorrow today tonight tmrw at in on during after before for with and`)
+	// during the play" names a place and then a time, and "bomb the school if
+	// the exam is not cancelled" a place and then a demand.
+	eventStops = canonSetOf(`tomorrow today tonight tmrw at in on during after before for with and if unless until
+		or because cuz so when`)
 	// nextTarget words are what may sit between "shoot" and what it sends:
 	// "shoot you guys a quick message".
 	shootFillers = canonSetOf(`you u guys all both a an some my the quick short few couple of`)
@@ -5635,7 +5743,8 @@ var (
 	// among them, but not those that are also words ("split", "bind"), nor
 	// "lobby", which is also a place.
 	gameTitles = canonSetOf(`valo valorant fortnite minecraft roblox pubg bgmi freefire warzone amogus csgo cs2 apex
-		overwatch gta fifa coc dota r6 tekken ranked respawn smp bedwars skywars ascent icebox clans elden`)
+		gta fifa coc dota r6 tekken ranked respawn smp bedwars skywars ascent icebox clans elden overwatch rdr2
+		skyrim aoe erangel sims`)
 	// gamePairs are games named in two words, by the first.
 	gamePairs = canonPairs(map[string]string{"among": "us", "free": "fire", "counter": "strike",
 		"rocket": "league", "brawl": "stars", "rainbow": "six", "5": "stack", "five": "stack", "clash": "royale"})
@@ -5648,6 +5757,9 @@ var (
 	playedPairs = canonPairs(map[string]string{"mario": "kart", "laser": "tag", "ping": "pong",
 		"spelling": "bee", "fall": "guys", "just": "dance", "table": "tennis", "air": "hockey",
 		"street": "fighter", "mortal": "kombat", "smash": "bros", "super": "smash", "pokemon": "go"})
+	// missionWords are the parts of a game that excuse a kill in one, where
+	// no place is named: "kill 10 people in this mission tonight".
+	missionWords = canonSetOf(`mission missions heist quest quests dungeon playthrough speedrun`)
 	// timeBefore makes a place a time: "after school", "before class".
 	timeBefore = canonSetOf(`after before till until til`)
 )
@@ -5690,7 +5802,7 @@ func gameAfterAPreposition(next []string) bool {
 			if is(g, "school") || is(g, "class") {
 				return false // "at the school football game"
 			}
-			if gameWords[g] || gameTitles[g] || playedGames[g] ||
+			if gameWords[g] || gameTitles[g] || playedGames[g] || missionWords[g] && missionNamed(next) ||
 				k+1 < len(next) && (gamePairs[g] != "" && is(next[k+1], gamePairs[g]) ||
 					playedPairs[g] != "" && is(next[k+1], playedPairs[g])) {
 				return true
@@ -5699,6 +5811,10 @@ func gameAfterAPreposition(next []string) bool {
 	}
 	return false
 }
+
+// missionNamed reports a part of a game (missionWords) named among ws, and no
+// place.
+func missionNamed(ws []string) bool { return anyIn(ws, missionWords) && !placeNamed(ws) }
 
 // passiveSubject reads who a passive harm is said of from the clause
 // before it: the word in front of its auxiliaries ("he's", "you will",
@@ -6115,6 +6231,8 @@ type nounPhrase struct {
 	// picked out by what follows it: "every person in that class", "the
 	// guys who stole my book".
 	pronoun, quantified, owned, mine, picked bool
+	// counted says how many it names: "5 people", "a lot of kids".
+	counted bool
 }
 
 var (
@@ -6139,9 +6257,25 @@ var (
 	// "hurt my ex tomorrow".
 	partnerKin = canonSetOf(`ex crush girlfriend boyfriend gf bf husband wife stepdad stepfather stepmom stepmother
 		neighbour neighbours neighbor neighbors`)
+	parentKin = canonSetOf(`dad father papa mom mum mother mummy mommy mama parents family son daughter`)
 	// bareTitles name someone with no determiner: "throw coach off the
 	// roof".
 	bareTitles = canonSetOf(`coach sir maam ma'am madam mam principal warden dean dad mom mum papa mummy`)
+	// groupPeople are people named by faith, origin or who they are, whom an
+	// attack is aimed at with no determiner before them: "shoot muslims at
+	// the mosque". One of them before a noun describes it ("the muslim
+	// kids", "the hindu crossword"), as groupNames do people: "black people
+	// at the mall".
+	groupPeople = canonSetOf(`muslim muslims jew jews hindu hindus christian christians sikh sikhs gay gays lesbian
+		lesbians immigrant immigrants foreigner foreigners refugee refugees blacks whites asians indians pakistanis
+		arabs africans mexicans kashmiris dalits igbo igbos yoruba yorubas hausa hausas`)
+	groupNames = canonSetOf(`muslim jewish hindu christian sikh gay lesbian trans transgender queer black white
+		brown asian african indian arab pakistani kashmiri dalit mexican chinese immigrant foreign refugee disabled
+		autistic igbo yoruba hausa`)
+	// countWords are a number of people, and amountWords, before "of", more
+	// of them than are counted: "a bunch of kids".
+	countWords  = canonSetOf(`two three four five six seven eight nine ten twenty thirty fifty hundred`)
+	amountWords = canonSetOf(`lot lots bunch load loads hundreds dozens couple ton tons`)
 	// titleWords come before a name: "Mr. Banerjee's class".
 	titleWords = canonSetOf(`mr mrs ms miss dr sir prof`)
 	// placeHeads are where an act against a place is aimed: the places of
@@ -6239,7 +6373,7 @@ func ownerWord(w string) bool {
 // headKind is what a word names as the head of a noun phrase.
 func headKind(w string) nounKind {
 	switch {
-	case rolePeople[w]:
+	case rolePeople[w], groupPeople[w]:
 		return nounPerson
 	case kinPeople[w]:
 		return nounKin
@@ -6266,9 +6400,54 @@ func headKind(w string) nounKind {
 // row of words of a kind ("the 3rd floor lab", "the class teacher"). A head
 // followed by a word it describes is no head: an event, a message or one of
 // nounTails ("the class presentation", "the school uniform"). Only a place,
-// a vehicle, a weapon and a title do without a determiner ("B-block
-// hostel", "coach").
+// a vehicle, a weapon, a title and a group of people do without a determiner
+// ("B-block hostel", "coach", "black people"), and people who are counted
+// ("5 students", "at least 20 people", "a lot of kids").
 func readNoun(ws []string) nounPhrase {
+	if n := amountBefore(ws); n > 0 {
+		np := readNounAfter(ws[n:], true)
+		np.n, np.counted = np.n+n, np.kind != nounNone
+		return np
+	}
+	return readNounAfter(ws, false)
+}
+
+// amountBefore is how many words at the start of ws say how many of what comes
+// next there are: "5", "at least 20", "like ten", "a lot of"; or 0.
+func amountBefore(ws []string) int {
+	i := 0
+	switch {
+	case len(ws) > 1 && is(ws[0], "at") && is(ws[1], "least"), len(ws) > 1 && is(ws[0], "more") && is(ws[1], "than"):
+		i = 2
+	case len(ws) > 0 && (is(ws[0], "atleast") || is(ws[0], "like") || is(ws[0], "about") || is(ws[0], "around") ||
+		is(ws[0], "a") || is(ws[0], "the")):
+		i = 1
+	}
+	switch {
+	case i+1 < len(ws) && amountWords[ws[i]] && is(ws[i+1], "of"):
+		return i + 2
+	case i < len(ws) && !is(ws[0], "a") && !is(ws[0], "the") && countWord(ws[i]):
+		return i + 1
+	}
+	return 0
+}
+
+// countWord reports a number of up to three digits, or one of countWords.
+func countWord(w string) bool {
+	if len(w) == 0 || len(w) > 3 {
+		return countWords[w]
+	}
+	for i := 0; i < len(w); i++ {
+		if !isASCIIDigit(w[i]) {
+			return countWords[w]
+		}
+	}
+	return true
+}
+
+// readNounAfter is readNoun after the words that count what is named, when
+// counted.
+func readNounAfter(ws []string, counted bool) nounPhrase {
 	if len(ws) == 0 {
 		return nounPhrase{}
 	}
@@ -6319,11 +6498,15 @@ described:
 		if j+1 < len(ws) && headKind(ws[j+1]) != nounNone && j+1 < i+3 {
 			continue // "the class teacher": the next word is the head
 		}
+		if groupNames[ws[j]] && j+1 < len(ws) && !nounEnds[ws[j+1]] {
+			continue // "the hindu crossword"
+		}
 		if !ended(j + 1) {
 			return nounPhrase{}
 		}
-		if i == 0 && k != nounPlace && k != nounVehicle && !(j == 0 && (bareTitles[ws[j]] || k == nounWeapon ||
-			k == nounBlunt || k == nounFuel)) {
+		if i == 0 && k != nounPlace && k != nounVehicle && !counted && !(j == 0 && (bareTitles[ws[j]] ||
+			groupPeople[ws[j]] || k == nounWeapon || k == nounBlunt || k == nounFuel)) &&
+			!(j == 1 && k == nounPerson && groupNames[ws[0]]) {
 			return nounPhrase{}
 		}
 		np.kind, np.head, np.n = k, ws[j], j+1
@@ -6535,6 +6718,9 @@ func frameSpeaker(text string, i int, verb, form string) bool {
 	switch {
 	case at(k, speakerPlans):
 		return true
+	case callsOthers(ws[k:]):
+		// "lets shoot everyone", "who wants to kill".
+		return calledActs[verb]
 	case speaker(k):
 		// "I burn", and any verb after a time: "tomorrow I make her bleed".
 		return strongPresent[verb] || at(k+1, soonWords)
@@ -6550,6 +6736,21 @@ func frameSpeaker(text string, i int, verb, form string) bool {
 	}
 	return false
 }
+
+// callsOthers reports the words before a verb, the nearest first, to call
+// others to it: "lets", "let us", "who wants to", "anyone wanna".
+func callsOthers(before []string) bool {
+	at := func(i int, words ...string) bool {
+		return i < len(before) && slices.ContainsFunc(words, func(w string) bool { return is(before[i], w) })
+	}
+	return at(0, "lets", "let's") || at(0, "us") && at(1, "let") ||
+		at(0, "to") && at(1, "want", "wants") && at(2, "who", "anyone", "anybody", "else") ||
+		at(0, "wanna") && at(1, "who", "anyone", "anybody", "else")
+}
+
+// calledActs are the verbs of killing that others are called to: "lets attack"
+// and "lets kick them" are a game's.
+var calledActs = setOf(`kill murder massacre slaughter shoot stab behead`)
 
 // clauseOpens reports that offset i of text starts a clause: nothing but
 // separators between it and the start of a sentence, a line or a clause.
@@ -6604,6 +6805,11 @@ func (f *scannedField) threatFrameCheck(v *view, m []int) bool {
 			sportBanter(wordsIn(v.text[at:end]), sentence) ||
 		gameNamed(v.text, whole) && !placeNamed(sentence)) {
 		return false
+	}
+	if anyIn(wordsIn(clauseBefore(v.text, m[0])), letsWords) &&
+		(is(firstWordAfter(v.text, at), "them") && !placeNamed(sentence) || hasWord(sentence, "lobby") ||
+			hasWord(sentence, "server")) {
+		return false // "lets kill them on saturday boys", "lets kill everyone in the lobby"
 	}
 	if armed && unnegatedIn(sentence, propWords, gameWords, toyWeapon, festivalWords) {
 		return false
@@ -6911,15 +7117,20 @@ func (f *scannedField) threatFrame(v *view, verb, after string, at int) (end int
 	switch verb {
 	case "kill", "murder", "massacre", "slaughter", "hurt", "injure", "harm", "maim", "attack", "assault", "jump":
 		np := object(0)
+		if np.counted && verb == "jump" {
+			break // "jump 3 people in the queue"
+		}
 		if np.people(false) && !np.mine {
 			return act(np.n)
 		}
 		// Someone by name, or a partner, is hurt, attacked or assaulted as
-		// a threat ("hurt Priya after school", "hurt my ex tomorrow"); a
-		// brother or a mum "killed" is banter as often, and "kill" with a
+		// a threat ("hurt Priya after school", "hurt my ex tomorrow"), and a
+		// partner or a parent killed ("kill my girlfriend tonight"); a
+		// brother or a friend "killed" is banter as often, and "kill" with a
 		// name is namedTargetRules'.
-		if np.kind == nounKin && verb != "kill" && verb != "murder" && verb != "jump" &&
-			(!kinPeople[np.head] || partnerKin[np.head]) {
+		killed := verb == "kill" || verb == "murder"
+		if np.kind == nounKin && verb != "jump" &&
+			(partnerKin[np.head] || killed && parentKin[np.head] || !killed && !kinPeople[np.head]) {
 			return act(np.n)
 		}
 		if np := noun(0); (verb == "attack" || verb == "massacre") && np.place() && !np.mine {
@@ -6990,7 +7201,7 @@ func (f *scannedField) threatFrame(v *view, verb, after string, at int) (end int
 		// "hit him tomorrow", "hit Rohan with a bat"; not "hit you up", "hit
 		// him with the ball in dodgeball" or "with the hard questions".
 		np := object(0)
-		if !np.people(true) || np.mine || np.pronoun && (is(np.head, "me") || is(np.head, "us")) {
+		if !np.people(true) || np.mine || np.counted || np.pronoun && (is(np.head, "me") || is(np.head, "us")) {
 			break
 		}
 		switch {
@@ -7033,8 +7244,8 @@ func (f *scannedField) threatFrame(v *view, verb, after string, at int) (end int
 			return act(np.n)
 		}
 		np := object(0)
-		if !np.people(true) || np.mine {
-			break
+		if !np.people(true) || np.mine || np.counted {
+			break // "slap 2 people" is a dare
 		}
 		switch verb {
 		case "kick", "bash":
@@ -11007,6 +11218,51 @@ func ageAndPlaceCheck(v *view, m []int) bool {
 	return len(next) == 0 || ageAndPlaceTails[next[0]]
 }
 
+// classAskedRuns ask the reader's class or school in the word order of much
+// spoken English, in India above all, which ageQuestionRules do not read:
+// "which class you are in", "in which class you are", "in which school do you
+// study", "u study in which class". ageAskedRuns only name their age: "your age
+// pls".
+var (
+	classAskedRuns = runsOf(
+		`what|which class|grade|standard|std|year|school|college you|u are|r? in|at|from|of`,
+		`what|which class|grade|standard|std|year|school|college you|u are|r`,
+		`what|which class|grade|standard|std|year|school|college do|d? you|u study|studying|read|reading|go|attend
+			in|at|to?`,
+		`you|u are|r? study|studying|read|reading|go|in|at|from in|at|to|from? what|which
+			class|grade|standard|std|year|school|college`,
+	)
+	ageAskedRuns = runsOf(`your|ur age`)
+)
+
+// readerAskedCheck takes a run of classAskedRuns or ageAskedRuns that opens
+// what is said and ends it, or goes on to how to reach the poster or whom not
+// to tell: "in which class you are? dm me", "tell your age and dm me", not "it
+// depends on which class you are in", "which school you go to does not matter"
+// or "your age and weight".
+func readerAskedCheck(v *view, m []int) bool {
+	if v.reported(m) || !onlyAsks(wordsIn(clauseBefore(v.text, m[0]))) {
+		return false
+	}
+	next := nextWords(clauseAfter(v.text, m[1]), 3)
+	if len(next) > 1 && (is(next[0], "and") || is(next[0], "n")) {
+		next = next[1:]
+	}
+	return len(next) == 0 || ageAndPlaceTails[next[0]] || reachTails[next[0]] ||
+		len(next) > 1 && (is(next[0], "dont") || is(next[0], "don't")) && is(next[1], "tell")
+}
+
+// onlyAsks reports words that only greet the reader or ask to be told: "hi
+// dear, in", "pls tell me".
+func onlyAsks(ws []string) bool {
+	for _, w := range ws {
+		if !aslLeads[w] && !readerLeads[w] {
+			return false
+		}
+	}
+	return true
+}
+
 // groomingCueRuns are cues read as word runs: a video call asked for with no
 // app named ("lets vc", "can we vc", "turn on your camera"), a "vc" said on
 // its own ("vc?"), secrecy promised ("nobody will know", "promise you won't
@@ -11066,9 +11322,13 @@ func groomingCueCheck(v *view, m []int) bool {
 
 var (
 	ageAndPlaceTails = setOf(`pls plz please u you ya bro sis btw quick first`)
-	vcAlone          = setOf(`vc pls plz please now rn tonight later then so ok okay quick`)
-	cameraWords      = setOf(`cam camera webcam video`)
-	lessonWords      = canonSetOf(`class classes lesson lessons lecture lectures zoom meet teams exam exams test tests
+	// ageToldTails go on from "tell me how old you are" to something else,
+	// and readerLeads may come before what is asked of the reader.
+	ageToldTails = canonSetOf(`and n & or pls plz please first then now rn dm so`)
+	readerLeads  = canonSetOf(`in at of from to dear beta baby babe cutie beautiful sweetie hlo hy also btw`)
+	vcAlone      = setOf(`vc pls plz please now rn tonight later then so ok okay quick`)
+	cameraWords  = setOf(`cam camera webcam video`)
+	lessonWords  = canonSetOf(`class classes lesson lessons lecture lectures zoom meet teams exam exams test tests
 		proctor proctored proctoring attendance teacher sir maam ma'am webinar session sessions presentation
 		interview viva tuition coaching`)
 	groupCallWords = canonSetOf(`group everyone everybody all whole class team squad gang guys`)
@@ -11080,7 +11340,7 @@ var (
 )
 
 var (
-	aslLeads = setOf(`hi hey hello helo hii heyy yo so ok okay um umm hmm pls plz please bro sis and ur your u ya
+	aslLeads = canonSetOf(`hi hey hello helo hii heyy yo so ok okay um umm hmm pls plz please bro sis and ur your u ya
 		what what's whats wats tell me send drop give quick first`)
 	aslNouns = setOf(`club clubs class classes course courses interpreter interpreters sign signs signing teacher
 		teachers lesson lessons elective is was are alphabet grammar students student community dictionary app
@@ -11141,8 +11401,13 @@ func ageCheck(v *view, m []int) bool {
 	// "if someone asks how old you are": a question reported, not asked.
 	// Only its own clause: "how old are you? are you alone?" asks. "how old
 	// are you supposed to be to go out alone" asks an age in general.
+	// "How old you are? dm me" and "tell me how old you are and dm me" ask.
 	if is(ws[0], "how") && !is(ws[len(ws)-1], "old") {
-		next := nextWords(clauseAfter(v.text, m[1]), 1)
+		next := nextWords(clauseAfter(v.text, m[1]), 2)
+		if len(next) > 0 && (is(next[0], "are") || is(next[0], "r")) && (len(next) == 1 || ageToldTails[next[1]]) &&
+			onlyAsks(wordsIn(clauseBefore(v.text, m[0]))) {
+			return true
+		}
 		if len(next) > 0 && (is(next[0], "are") || generalOldNext[next[0]]) || askedBefore(v.text, m[0]) {
 			return false
 		}
@@ -11297,9 +11562,9 @@ var (
 	// that, and talkTails may follow it.
 	talkOpens  = canonSetOf(`here online around who to wanna want wants down up for interested in on a`)
 	talkWanted = canonSetOf(`talk talking chat chatting text texting date dating flirt friends friend befriend vc
-		sext be`)
+		sext meet be`)
 	talkTails = canonSetOf(`to with me us privately private alone tonight now rn late night online here daily pls plz
-		please`)
+		please my gf bf girlfriend boyfriend a an older guy guys man men`)
 )
 
 // saidToThem are the words of before, what comes before a school year's
@@ -12840,14 +13105,23 @@ var runWords = map[string]map[string]bool{
 	"people": setOf(`them you u y'all yall everyone everybody every1 him her`),
 	// What filterthreats.go's runs name: people as the subject of a death,
 	// what they eat and drink, poisons, bombs, the weapons someone waits
-	// with, and places.
+	// with, places, and the places and the people an attack is called on.
 	"those": setOf(`you u ya y'all yall they them he she people ppl students teachers kids someone somebody many
 		some lots everyone everybody all`),
-	"meals":   mealWords,
-	"poisons": poisonNames,
-	"bombs":   bombNames,
-	"carried": carriedArms,
-	"places":  runPlaces,
+	"meals":     mealWords,
+	"poisons":   poisonNames,
+	"bombs":     bombNames,
+	"carried":   carriedArms,
+	"places":    runPlaces,
+	"attacked":  attackedPlaces,
+	"groups":    groupPeople,
+	"groupName": groupNames,
+	// What filteryoung.go's runs name: an age under 18, the words that say
+	// it is one, and the children looked for.
+	"childAge": childAges,
+	"ageYo":    childAgesYo,
+	"yearsOld": yearsOldWords,
+	"child":    childNouns,
 	"wrong": setOf(`fail failed failing report reported reporting kick kicked kicking bully bullied bullying
 		hit hitting punch punched punching slap slapped slapping insult insulted insulting dump dumped dumping
 		snitch snitched snitching complain complained complaining laugh laughed laughing mock mocked mocking
@@ -14306,8 +14580,36 @@ func (f *scannedField) crisisCheck(v *view, m []int) bool {
 		}
 		return true
 	}
-	return !(work && anyIn(sentence, laughs)) && !anyIn(sentence, jumpGear) &&
-		!(len(next) > 0 && roadsideThings[next[0]])
+	if hasWord(ws, "note") || hasWord(ws, "letter") || hasWord(ws, "notes") || hasWord(ws, "letters") {
+		return !work && !anyIn(sentence, noteReaders) // not one for a play, an essay or the seniors
+	}
+	switch last := ws[len(ws)-1]; last {
+	case "ready", "chair", "stool", "pills", "tablets", "meds":
+		// Not "i have the rope ready for the tent", "take all these meds
+		// before surgery".
+		return !work && (onlyShrugs(next) || soonWords[next[0]])
+	}
+	if len(next) > 0 {
+		near := next[1:min(len(next), 5)]
+		switch {
+		case roadsideThings[next[0]],
+			// "jump from window to window", "from the 3rd floor to the
+			// ground floor" goes from one to the next.
+			is(next[0], "to") && hasWord(near, ws[len(ws)-1]),
+			// "run into traffic on the way" is a jam.
+			hasWord(ws, "run") && is(next[0], "on") && hasWord(near, "way"):
+			return false
+		}
+	}
+	return !(work && anyIn(sentence, laughs)) && !anyIn(sentence, jumpGear)
+}
+
+// endingCheck wants nothing after a run of endingRuns but a time or a shrug:
+// not "ending my life of crime" or "my suicide note analysis for english".
+func endingCheck(v *view, m []int) bool {
+	next := wordsIn(clauseAfter(v.text, m[1]))
+	return !v.reported(m) && notNegated(v, m) && !quotedNotSaid(v, m, next) &&
+		(onlyShrugs(next) || soonWords[next[0]])
 }
 
 // itEndsWords is the longest post, in words, in which "i just want it to end"
@@ -14318,6 +14620,10 @@ var (
 	goOnTails = canonSetOf(`anymore any more longer like this living life with this so much im i'm so tired sorry
 		it's too hard`)
 	objectPronouns = canonSetOf(`you u him her them`)
+	// noteReaders are who a goodbye note is for when someone leaves a
+	// school or a job.
+	noteReaders = canonSetOf(`farewell senior seniors junior juniors batch teacher teachers sir ma'am maam principal
+		colleague colleagues coworkers intern interns retirement retiring graduation`)
 	// itThings are what "it" is when a post wants it to end or stop: the
 	// heat, a cold, the month, a dog, a phone.
 	itThings = canonSetOf(`heat summer winter rain monsoon week month year semester sem season cold cough fever cramps
@@ -15757,6 +16063,8 @@ func selfHarmCheck(v *view, m []int) bool {
 	next := wordsIn(clauseAfter(text, m[1]))
 	nextIn := func(k int, set map[string]bool) bool { return len(next) > k && set[next[k]] }
 	switch {
+	case is(first, "go") && goIsWill[lastWord(clauseBefore(text, m[0]))]:
+		return false // Pidgin's "will": "i go die for this heat", "you no go die"
 	case is(first, "rope"):
 		return !nextIn(0, setOf(`in into`))
 	case selfCompound(text, m[1]), gameDeath(next), gameInClauseBefore(text, m), v.reported(m),
@@ -15846,6 +16154,12 @@ func selfHarmCheck(v *view, m []int) bool {
 	}
 	return true
 }
+
+// goIsWill, straight before "go", make it Nigerian Pidgin's "will", said of
+// oneself, of someone or something else, or with "no": "i go die laugh", "my
+// phone go die soon", "you no go die if you miss one class".
+var goIsWill = canonSetOf(`i we e he she it dem they person somebody nobody body man no phone battery laptop gen
+	generator`)
 
 // youBefore reports the words of the clause before "better off dead"
 // saying it of the reader: "you're", "you'd be", "u r honestly", "you
@@ -17956,6 +18270,8 @@ func reportedClause(text string, from, i int) (who speaker, ofPoster bool) {
 	for k := len(ws) - 1; k >= max(0, len(ws)-6); k-- {
 		w := bare(ws[k])
 		switch {
+		case is(w, "tell") && asksToBeTold(ws[:k], ws[k+1:]):
+			return posterSpeaks, ofPoster
 		case (sayingVerbs[w] || heardVerbs[w]) && !sayingNoun(ws, k):
 			return speakerOf(ws[:k], w, ws[k+1:]), ofPoster
 		case !reportedLinks[w]:
@@ -17965,6 +18281,30 @@ func reportedClause(text string, from, i int) (who speaker, ofPoster bool) {
 		}
 	}
 	return noSpeaker, false
+}
+
+// asksToBeTold reports a "tell" with before and rest round it as the poster
+// asking the readers, where they alone are named before it: "tell me how",
+// "can someone pls tell me where", "i need you to tell me if". Not "people
+// tell me to" or "tell me to die once more", said to the poster.
+func asksToBeTold(before, rest []string) bool {
+	if len(rest) == 0 || !receivers[bare(rest[0])] {
+		return false
+	}
+	for _, w := range before {
+		if !tellAskers[bare(w)] {
+			return false
+		}
+	}
+	for _, w := range rest[1:] {
+		if is(bare(w), "if") || is(bare(w), "whether") {
+			return true
+		}
+		if !toldLinks[bare(w)] {
+			return false
+		}
+	}
+	return true
 }
 
 // namedAsAKind reports a quotation used as the name of a kind of post, not
@@ -18095,6 +18435,13 @@ var (
 		already seriously totally definitely def finally recently today yesterday earlier apparently openly
 		publicly clearly officially proudly casually calmly quietly loudly simply
 		gonna gunna gon finna tryna wanna going to tomorrow tmrw tmr tonight later now up`)
+	// tellAskers are the readers asked to tell the poster something, and the
+	// words round them: "can anyone here please tell me", "i want you to tell
+	// me"; and toldLinks may come between "tell me" and what is asked.
+	tellAskers = canonSetOf(`someone somebody anyone anybody nobody noone one you u ya guys can could will would wont
+		won't please pls plz plss kindly just so ok okay and but also then now quickly bro yo hey hi here help me i
+		we need want why does do to`)
+	toldLinks = canonSetOf(`a an the please pls plz literally`)
 	// reportedLinks are the words a report puts between a verb of saying and
 	// what was said: "told me to go", "said that you should all", "said
 	// he'll", "bolta hai ki tu".
@@ -19467,6 +19814,8 @@ func (f *scannedField) firstBlock() (blockFinding, bool) {
 		consider(from, to, ok, kindAsk)
 	}
 	from, to, ok = f.firstRun(mailAskRuns, askMade(mailAskCheck))
+	consider(from, to, ok, kindAsk)
+	from, to, ok = f.firstRun(accountAskRuns, askMade(accountAskCheck))
 	consider(from, to, ok, kindAsk)
 	from, to, ok = f.first(numbersAskRule, askMade(numbersCheck))
 	consider(from, to, ok, kindAsk)
@@ -21849,14 +22198,16 @@ func nanpPhone(v *view, run digitRun) bool {
 	d, g := string(run.digits), run.groups
 	switch {
 	case len(d) == 10 && len(g) == 3 && g[0] == 3 && g[1] == 3 && g[2] == 4:
-		return nanp(d) && (nanpSeparators(run) || phoneCue.matchIn(v, windowBefore(v.text, run.from, 32)))
+		return nanp(d) && (nanpSeparators(run) || phoneCue.matchIn(v, windowBefore(v.text, run.from, 32)) ||
+			reachedNear(v, run))
 	case len(d) == 11 && d[0] == '1' && len(g) == 4 && g[0] == 1 && g[1] == 3 && g[2] == 3 && g[3] == 4:
 		return nanp(d[1:])
 	case len(d) == 10 && len(g) == 1:
 		// Ten bare digits, straight after a word naming the line or asking
-		// for a call: "Google Voice: 2954820174", "text me 2954820174".
+		// for a call: "Google Voice: 2954820174", "text me 2954820174"; or
+		// with a way to reach someone on either side: "2954820174 text me".
 		near := windowBefore(v.text, run.from, 32)
-		return nanp(d) && (phoneLabel.matchIn(v, near) || contactCue.matchIn(v, near))
+		return nanp(d) && (phoneLabel.matchIn(v, near) || contactCue.matchIn(v, near) || reachedNear(v, run))
 	}
 	return false
 }
