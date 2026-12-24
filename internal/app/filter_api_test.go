@@ -381,6 +381,65 @@ func TestPostsWaitTheirTurnToBeRead(t *testing.T) {
 	}
 }
 
+// Posts sent all at once are not all checked: the refusals of the first few
+// spend the client's budget, and the ones that were waiting for a reader by
+// then are turned away unread, as a post sent after them would be.
+func TestPostsWaitingToBeReadSpendTheRefusalBudget(t *testing.T) {
+	const limit, sent = 3, 10
+	h := testServer(t, func(cfg *Config) {
+		cfg.TrustedProxyHops = 1
+		cfg.RefusalLimit = limit
+	})
+	h.addBoard("queue")
+	const sender, other = "198.51.100.30", "198.51.100.31"
+
+	// One reader is left, so the posts are read one after another.
+	for range cap(postReaders) {
+		postReaders <- struct{}{}
+	}
+	busy := cap(postReaders)
+	free := func(n int) {
+		for ; n > 0; n-- {
+			<-postReaders
+			busy--
+		}
+	}
+	defer func() { free(busy) }()
+
+	refused := map[string]any{"body": "wa.me/919876543210"}
+	answers := make(chan string, sent)
+	for range sent {
+		req := h.jsonRequest(threadsPath("queue"), refused)
+		req.Header.Set("X-Forwarded-For", sender)
+		go func() {
+			res, err := h.http.Do(req)
+			if err != nil {
+				answers <- err.Error()
+				return
+			}
+			res.Body.Close()
+			answers <- fmt.Sprint(res.StatusCode)
+		}()
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := len(answers); n != 0 {
+		t.Fatalf("%d posts were answered while every reader was busy", n)
+	}
+	free(1)
+	counted := map[string]int{}
+	for range sent {
+		counted[<-answers]++
+	}
+	if counted["422"] != limit || counted["429"] != sent-limit {
+		t.Errorf("%d posts sent at once were answered %v, want %d refused and the rest 429", sent, counted, limit)
+	}
+
+	// Another client's budget is its own.
+	if status := h.postFrom(other, threadsPath("queue"), refused, nil); status != http.StatusUnprocessableEntity {
+		t.Errorf("another client: status %d, want 422", status)
+	}
+}
+
 func TestHeldPostsTakeTheCooldown(t *testing.T) {
 	h := testServer(t, func(cfg *Config) { cfg.PostCooldown = time.Hour })
 	h.addBoard("hc")
