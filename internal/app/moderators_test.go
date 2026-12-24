@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"regexp"
@@ -1116,5 +1119,117 @@ func TestTheSweepForgetsOldModeration(t *testing.T) {
 	}
 	if got, want := names(`SELECT name FROM mods ORDER BY id`), []string{"Ben", "Dev", "Eve"}; !slices.Equal(got, want) {
 		t.Errorf("with a decision still kept the moderators are %q, want %q", got, want)
+	}
+}
+
+/* The page ----------------------------------------------------------------- */
+
+// modPageFile is one of the moderators' page's own files.
+func modPageFile(t *testing.T, name string) string {
+	t.Helper()
+	body, err := fs.ReadFile(webFS(), name)
+	if err != nil {
+		t.Fatalf("reading %s: %v", name, err)
+	}
+	return string(body)
+}
+
+// The moderators' page is a document of its own, at /mod and nowhere else,
+// under the site's CSP and kept away from search engines.
+func TestTheModeratorsPageIsServedAtItsOwnAddress(t *testing.T) {
+	page := modPageFile(t, "mod.html")
+	if want := `<meta name="robots" content="noindex, nofollow" />`; !strings.Contains(page, want) {
+		t.Errorf("mod.html is missing %s", want)
+	}
+	routes := (&App{log: slog.New(slog.NewTextHandler(io.Discard, nil))}).Routes()
+	get := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		routes.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec
+	}
+	for _, path := range []string{"/mod", "/mod/"} {
+		rec := get(path)
+		if rec.Code != http.StatusOK || rec.Body.String() != page {
+			t.Errorf("GET %s: status %d, body %.60q; want mod.html", path, rec.Code, rec.Body.String())
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+			t.Errorf("GET %s: content type %q, want text/html", path, ct)
+		}
+		if got := rec.Header().Get("Content-Security-Policy"); got != contentSecurityPolicy {
+			t.Errorf("GET %s: CSP %q", path, got)
+		}
+	}
+	for _, path := range []string{"/", "/mod/thread/1", "/mods", "/u/mod/"} {
+		if get(path).Body.String() == page {
+			t.Errorf("GET %s serves the moderators' page", path)
+		}
+	}
+}
+
+// A held post is a stranger's words in front of somebody who can publish them.
+// mod.js puts them on the page as text and has no way to write markup at all,
+// keeps nothing in the browser, and sends every request to the moderators' own
+// routes, with the header they ask for.
+func TestTheModeratorsPageWritesNoMarkup(t *testing.T) {
+	script := withoutComments(modPageFile(t, "mod.js"))
+	for _, never := range []string{
+		`(?i)innerHTML|outerHTML|insertAdjacentHTML|setHTML|parseHTML|parseFromString|createContextualFragment|srcdoc|document\.write`,
+		`\beval\b|\bFunction\(|\bimport\b`,
+		`localStorage|sessionStorage|indexedDB|\bcaches\b|document\.cookie`,
+	} {
+		if found := regexp.MustCompile(never).FindString(script); found != "" {
+			t.Errorf("mod.js uses %s", found)
+		}
+	}
+
+	if n := strings.Count(script, "fetch("); n != 1 || !strings.Contains(script, `headers: { "`+modHeader+`": "1" }`) {
+		t.Errorf("mod.js calls fetch in %d places; want one, which sends %s", n, modHeader)
+	}
+	paths := regexp.MustCompile("[\"`](/api/[^\"`]*)").FindAllStringSubmatch(script, -1)
+	if len(paths) == 0 {
+		t.Error("found no API path in mod.js; this test reads them")
+	}
+	for _, path := range paths {
+		if !strings.HasPrefix(path[1], modCookiePath+"/") {
+			t.Errorf("mod.js calls %s, which the moderators' sign-in does not open", path[1])
+		}
+	}
+}
+
+// What mod.js looks for is there: the parts of mod.html it fills in, a reason
+// and its guidance for everything a post can be held for, and a link's secret
+// of the length the server makes.
+func TestTheModeratorsPageFitsTogether(t *testing.T) {
+	page, script := modPageFile(t, "mod.html"), modPageFile(t, "mod.js")
+	for _, part := range []struct{ used, there string }{
+		{`\$\("([\w-]+)"\)`, `id="%s"`},
+		{`"(view-[\w-]+)"`, `id="%s"`},
+		{`(?:part|fill)\("([\w-]+)"`, `class="%s`},
+		{`(?:button|ask)\("([\w-]+)"\)`, `data-do="%s"`},
+	} {
+		found := regexp.MustCompile(part.used).FindAllStringSubmatch(script, -1)
+		if len(found) == 0 {
+			t.Errorf("nothing in mod.js matches %s; this test reads it", part.used)
+		}
+		for _, match := range found {
+			if want := fmt.Sprintf(part.there, match[1]); !strings.Contains(page, want) {
+				t.Errorf("mod.js has %s, and mod.html no %s", match[0], want)
+			}
+		}
+	}
+
+	var reasons []string
+	block := jsBlock(t, script, "const REASONS = {", "};")
+	for _, match := range regexp.MustCompile(`(?m)^  (\w+): \{$`).FindAllStringSubmatch(block, -1) {
+		reasons = append(reasons, match[1])
+	}
+	if !slices.Equal(reasons, holdReasons) {
+		t.Errorf("mod.js explains the reasons %q; posts are held for %q", reasons, holdReasons)
+	}
+	if n := strings.Count(block, "    help: "); n != len(holdReasons) {
+		t.Errorf("%d reasons in mod.js say what to do; want %d", n, len(holdReasons))
+	}
+	if want := fmt.Sprintf(`/[0-9a-f]{%d}/`, 2*modSecretBytes); !strings.Contains(script, want) {
+		t.Errorf("mod.js no longer looks for a link's secret with %s", want)
 	}
 }

@@ -122,7 +122,8 @@ func contentETag(body []byte, suffix string) string {
 // for client-side routes such as /math/, /math/thread/12, or /math/post/12.
 // That fallback is also what serves an institution board's /u/iitb/ routes:
 // the UI maps them to the board stored as u-iitb, so the server needs no alias
-// for them.
+// for them. The moderators' page, /mod, is not one of the app's: it is a
+// document of its own, with its own script.
 func (a *App) webHandler() http.Handler {
 	assets, err := webAssets()
 	if err != nil {
@@ -140,6 +141,9 @@ func (a *App) webHandler() http.Handler {
 		}
 
 		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if name == "mod" {
+			name = "mod.html"
+		}
 		if asset, ok := assets[name]; ok {
 			serveAsset(w, r, asset)
 			return
