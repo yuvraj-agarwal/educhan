@@ -872,7 +872,7 @@ func TestContentRulesAnswersReachTheFormOnScreen(t *testing.T) {
 		"    const kept = rulesAnswer({ created, isThread });\n    if (kept) {\n      button.textContent = label;\n      rulesAnswers.set(form, kept);\n    }\n",
 		"        if (!forgotten()) {\n          showNotice(HELD_ELSEWHERE);\n        }\n",
 		"    if (kept) {\n      kept(form);\n      rulesAnswers.set(form, kept);\n",
-		"    const ruled = rulesAnswer({ err, isThread, hasText, imageOff });\n",
+		"    const ruled = rulesAnswer({ err, isThread, hasText, imageOff, forgotten });\n",
 		"      if (ruled) {\n        rulesAnswers.set(form, ruled);\n        if (err.payload.outcome === \"support\" && !forgotten()) {\n          showNotice(SUPPORT_ELSEWHERE);\n",
 		"    if (ruled) {\n      ruled(form);\n      rulesAnswers.set(form, ruled);\n      return;\n    }\n",
 	} {
@@ -903,9 +903,21 @@ func TestContentRulesAnswersReachTheFormOnScreen(t *testing.T) {
 	}
 	answer := withoutComments(jsFunction(t, script, "rulesAnswer"))
 	for _, want := range []string{"created.held", "showFormNotice(form, heldNoticeHTML(isThread), { info: true });",
-		"showSupport(form, payload.error)", "pointAtMatch(form, payload);"} {
+		"showSupport(form, payload.error)"} {
 		if !strings.Contains(answer, want) {
 			t.Errorf("rulesAnswer no longer has %s", want)
+		}
+	}
+	// A block quotes what it refused and selects it. A Name forgotten while
+	// its post was on its way is neither: the forget took it off the page.
+	for _, want := range []string{
+		`const nameGone = payload.field === "name" && forgotten();`,
+		`const words = nameGone ? FORGOTTEN_BEFORE_SENDING : errorMessage(err);`,
+		"showFormNotice(form, esc(imageTakenOff(words, imageOff, { hasText, isThread })));",
+		"      if (!nameGone) {\n        pointAtMatch(form, payload);\n      }\n",
+	} {
+		if !strings.Contains(answer, want) {
+			t.Errorf("a block can quote a Name forgotten since the press: rulesAnswer no longer has %s", want)
 		}
 	}
 }
@@ -3241,7 +3253,7 @@ func TestCaptchaRefusalSaysWhatTheFormStillHolds(t *testing.T) {
 	if strings.Count(refused, helpElsewhere) != 1 || strings.Count(refused, "showNotice(") != 4 ||
 		strings.Count(refused, "body.trim()") != 0 || strings.Count(code, "imageTakenOff(") != 6 ||
 		!strings.Contains(squash(withoutComments(jsFunction(t, script, "rulesAnswer"))),
-			"showFormNotice(form, esc(imageTakenOff(errorMessage(err), imageOff, { hasText, isThread })));") {
+			"showFormNotice(form, esc(imageTakenOff(words, imageOff, { hasText, isThread })));") {
 		t.Error("the submit handler words a refusal somewhere besides the three notices this test reads and where to get help " +
 			"for a form off the screen, or from the text pressed, or something besides it, the content rules' block and " +
 			"restoreDraft says an image was taken off")

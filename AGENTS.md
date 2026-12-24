@@ -728,7 +728,8 @@ properties and needs a browser check before the test changes.
     browser after Forget this browser may be someone else, so neither is said there, the
     forget takes either off, and what a form was told goes from it too, though an open
     support panel stays beside its text (`forgetOnThisPage`, `forgetForm`,
-    `restoreDraft`). A block waits for its form to come back
+    `restoreDraft`). A block on the Name that comes in after a forget never quotes it
+    (`rulesAnswer`). A block waits for its form to come back
     (`TestContentRulesAnswersReachTheFormOnScreen`).
   - The outcome names, the two block rules, `created.held`, `occurrence` and both
     `support_seen` encodings are held to the server by
