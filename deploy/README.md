@@ -1260,9 +1260,28 @@ curl -sS -X POST "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST/approve" -H
 curl -sS -X DELETE "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST" -H "X-Mod-Key: ${MOD_KEY}"
 ```
 
-Do not delete a threat that may be real. It stays hidden while it waits, and a
-deleted post is gone for good. If it names a person, a place or a time, keep a
-copy of what it says and call the police.
+Leave two kinds of post where they are: a threat that may be real, and a post by
+somebody who may really be after a child. Deleting one destroys the only copy,
+and one that waits is hidden from every reader. Report it straight away:
+
+- **If somebody may be in danger now**, call the emergency number, which is
+  [112](https://112.gov.in/about) in India. For a place in another country, call
+  the police there.
+- **If not**, tell the police. In India you can do that at
+  [cybercrime.gov.in](https://cybercrime.gov.in), the Home Ministry's site,
+  which passes each report to the police of the state concerned.
+- **If it is about a child**, tell the local police yourself as well. In India
+  anybody who knows of a sexual offence against a child, or fears one, has to
+  tell them or their Special Juvenile Police Unit ([POCSO
+  Act](https://www.indiacode.nic.in/bitstream/123456789/2079/1/AA2012-32.pdf),
+  section 19).
+
+Tell them what the post says, its board and numbers, and its `created_at`.
+Delete it only when they no longer need it. **Never copy or save a post that
+describes a child sexually**, and open no link in it: collecting such material
+is an offence in itself in India ([IT
+Act](https://www.indiacode.nic.in/bitstream/123456789/13116/1/it_act_2000_updated.pdf),
+section 67B). Leave it where it is, and ask the police how they want it.
 
 **An email when a post is held.** Without one, nothing tells anyone that a post
 is waiting. To get one, run the script with the addresses to write to, up to 16,
