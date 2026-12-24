@@ -13,15 +13,17 @@ import (
 )
 
 // The sweeper deletes archived threads once their board's archive_days have
-// passed, media included, spent captcha answers once their day has passed, and
-// the moderators' ended sign-ins and old decisions (Store.PruneModeration). A
-// thread with a held reply is the exception: it leaves public view then
-// (ExpireHeld sets expired_at) and is deleted by a later sweep once the reply is
-// decided: the first that finds it past its board's archive_days, which may
-// have been raised since. The sweeper runs as `educhan -sweep`, a one-shot mode
-// Cloud Scheduler starts as a Cloud Run Job: Cloud Run gives a service CPU only
-// while it answers a request, so an in-process timer would fire whenever it
-// happened to, and a Job leaves no sweep endpoint to protect.
+// passed, media included, the posts a moderator took down once fourteen days
+// have passed (Store.SweepTakenDown), spent captcha answers once their day has
+// passed, and the moderators' ended sign-ins and old decisions
+// (Store.PruneModeration). An archived thread in which something waits for a
+// moderator, a held post or a reported one, is the exception: it leaves public
+// view then (ExpireHeld sets expired_at) and is deleted by a later sweep once
+// that is decided: the first that finds it past its board's archive_days, which
+// may have been raised since. The sweeper runs as `educhan -sweep`, a one-shot
+// mode Cloud Scheduler starts as a Cloud Run Job: Cloud Run gives a service CPU
+// only while it answers a request, so an in-process timer would fire whenever
+// it happened to, and a Job leaves no sweep endpoint to protect.
 //
 // Rows go first, and the storage keys of their files are queued in
 // media_deletions in the same transaction; the files go after, each key
@@ -49,8 +51,8 @@ import (
 // rewrite"). Last it deletes the spent captcha answers past their day, which
 // the rewrite leaves alone (sweep says why), and prunes the moderators' tables.
 
-// sweepBatchSize bounds one sweep transaction: how many threads it deletes and
-// how long it holds their row locks.
+// sweepBatchSize bounds one sweep transaction: how many threads, or posts that
+// were taken down, it deletes and how long it holds their row locks.
 const sweepBatchSize = 100
 
 // spentPruneTimeout bounds the sweep's last step, the DELETE of the spent
@@ -94,6 +96,9 @@ type SweepReport struct {
 	Threads     int
 	Posts       int
 	Attachments int
+	// TakenDown is how many of the posts a moderator had taken down, fourteen
+	// days before or longer.
+	TakenDown int
 	// The files the sweep went through: this run's, and any an earlier run
 	// left queued. A file it could not remove (BlobFailures) or that the
 	// media store does not hold (BlobsMissing) keeps its place in the queue,
@@ -122,13 +127,23 @@ type SweepReport struct {
 	SpentCaptchas int
 }
 
-// Sweep deletes every archived thread that has outlived its board's
-// archive_days, in batches of sweepBatchSize, then removes the files those
-// threads had, along with any an earlier sweep could not, then rewrites the
-// verification tables, and last deletes the spent captcha answers past their
-// day. A thread with a held reply is not deleted but expired, before the first
-// batch, which takes it out of every public view until a sweep finds the reply
-// decided; if that step fails, no batch runs, as if the first had failed. A
+// add counts what one batch deleted.
+func (r *SweepReport) add(swept SweptThreads) {
+	r.Threads += swept.Threads
+	r.Posts += swept.Posts
+	r.Attachments += swept.Attachments
+	r.TakenDown += swept.TakenDown
+}
+
+// Sweep deletes the posts that were taken down takenDownFor ago or longer and
+// then every archived thread that has outlived its board's archive_days, both
+// in batches of sweepBatchSize, then removes the files those had, along with
+// any an earlier sweep could not, then rewrites the verification tables, and
+// last deletes the spent captcha answers past their day. An archived thread in
+// which something waits for a moderator is not deleted but expired, before the
+// first batch of threads, which takes it out of every public view until a sweep
+// finds that decided; if that step fails, no batch of threads runs, as if the
+// first had failed, and none does after a batch of posts that failed. A
 // batch that fails leaves the files to the next sweep, and the rewrite with
 // them; so does a stop. The files' own failure, a stop or the database, leaves
 // the rewrite to the next sweep too, while files it found missing or could not
@@ -169,12 +184,29 @@ func (a *App) sweep(ctx context.Context, asOf time.Time, batch int) (SweepReport
 	stopped := make(chan time.Time, 1)
 	defer context.AfterFunc(ctx, func() { stopped <- time.Now() })()
 	var archiveErr error
-	// Threads the batches below will skip for a held reply leave public view
-	// first, at the moment the rest are deleted. If they cannot, nothing is
-	// deleted: the thread left standing alone would be the one with a held
-	// reply.
-	if _, err := a.store.ExpireHeld(ctx, asOf); err != nil {
-		archiveErr = fmt.Errorf("sweep archived threads: %w", err)
+	// What moderators took down goes first, once its time has passed, so that
+	// an archived thread it was the last thing to keep goes in this sweep too.
+	// Every batch that finds something deletes a post that was taken down, so
+	// one that did not is the last.
+	for archiveErr == nil {
+		swept, err := a.store.SweepTakenDown(ctx, asOf, batch)
+		if err != nil {
+			archiveErr = fmt.Errorf("sweep posts taken down: %w", err)
+			break
+		}
+		if swept.TakenDown == 0 {
+			break
+		}
+		report.add(swept)
+	}
+	// Threads the batches below will skip because something in them waits for a
+	// moderator leave public view first, at the moment the rest are deleted. If
+	// they cannot, nothing is deleted: the thread left standing alone would be
+	// the one with a held or reported post in it.
+	if archiveErr == nil {
+		if _, err := a.store.ExpireHeld(ctx, asOf); err != nil {
+			archiveErr = fmt.Errorf("sweep archived threads: %w", err)
+		}
 	}
 	for archiveErr == nil {
 		swept, err := a.store.SweepArchived(ctx, asOf, batch)
@@ -182,9 +214,7 @@ func (a *App) sweep(ctx context.Context, asOf time.Time, batch int) (SweepReport
 			archiveErr = fmt.Errorf("sweep archived threads: %w", err)
 			break
 		}
-		report.Threads += swept.Threads
-		report.Posts += swept.Posts
-		report.Attachments += swept.Attachments
+		report.add(swept)
 		// A short batch means nothing expired is left, or what is left is
 		// locked by somebody else and will keep until the next sweep.
 		if swept.Threads < batch {
@@ -345,6 +375,7 @@ func (a *App) logSweep(report SweepReport) {
 		"threads", report.Threads,
 		"posts", report.Posts,
 		"attachments", report.Attachments,
+		"taken_down", report.TakenDown,
 		"blobs_removed", report.BlobsRemoved,
 		"blob_failures", report.BlobFailures,
 		"blobs_missing", report.BlobsMissing,

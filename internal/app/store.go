@@ -1646,11 +1646,66 @@ func (s *Store) PruneModeration(ctx context.Context) error {
 
 /* Archive sweep ------------------------------------------------------------ */
 
+// SweepTakenDown deletes up to limit posts that a moderator had taken down
+// takenDownFor before asOf or earlier, the longest down first, and queues their
+// files as SweepArchived does. A reply goes alone, and an opening post with its
+// thread. SKIP LOCKED leaves a post that somebody is putting back to them.
+//
+// A thread stays, hidden as it is, while anything else in it waits for a
+// moderator (waitsForModerator): a post the filter holds, a report nobody has
+// settled, or a reply that was taken down itself and is not due yet. Deleting
+// the thread would decide about that too, unread.
+//
+// Legal holds (build plan 2.10) do not exist yet. When they do, a post under
+// one must be skipped here however long ago it was taken down.
+func (s *Store) SweepTakenDown(ctx context.Context, asOf time.Time, limit int) (SweptThreads, error) {
+	var swept SweptThreads
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT due.id, due.thread_id, due.is_op
+			FROM posts due
+			JOIN threads t ON t.id = due.thread_id
+			WHERE due.held_at IS NOT NULL AND due.held_reason = $1 AND due.held_at <= $2
+			  AND NOT (due.is_op AND EXISTS (
+			      SELECT 1 FROM posts p
+			      WHERE p.thread_id = due.thread_id AND p.id <> due.id AND `+waitsForModerator+`
+			        AND NOT (p.held_reason = $1 AND p.held_at <= $2)))
+			ORDER BY due.held_at, due.id
+			LIMIT $3
+			FOR UPDATE OF t, due SKIP LOCKED`, heldReported, asOf.Add(-takenDownFor), limit)
+		if err != nil {
+			return fmt.Errorf("find posts: %w", err)
+		}
+		threads, posts := []int64{}, []int64{}
+		var (
+			postID, threadID int64
+			isOP             bool
+		)
+		if _, err := pgx.ForEachRow(rows, []any{&postID, &threadID, &isOP}, func() error {
+			if isOP {
+				threads = append(threads, threadID)
+			} else {
+				posts = append(posts, postID)
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("find posts: %w", err)
+		}
+		swept, err = sweepAway(ctx, tx, threads, posts)
+		return err
+	})
+	if err != nil {
+		return SweptThreads{}, err
+	}
+	return swept, nil
+}
+
 // ExpireHeld sets expired_at on every archived thread whose board's
 // archive_days had run out by asOf and which SweepArchived will not delete
-// because a reply in it is held. From then on the thread is in no public view,
-// as the threads deleted alongside it are not, so how long it lasts says
-// nothing about what is held in it. It returns how many threads it expired.
+// because something in it waits for a moderator. From then on the thread is in
+// no public view, as the threads deleted alongside it are not, so how long it
+// lasts says nothing about what is waiting in it. It returns how many threads
+// it expired.
 //
 // A thread somebody else holds is left for the next sweep, as SweepArchived
 // leaves it, and stays public until then like any other thread that sweep
@@ -1663,7 +1718,7 @@ func (s *Store) ExpireHeld(ctx context.Context, asOf time.Time) (int, error) {
 			JOIN boards b ON b.id = t.board_id
 			WHERE t.archived_at IS NOT NULL AND t.expired_at IS NULL
 			  AND t.archived_at <= $1::timestamptz - b.archive_days * interval '1 day'
-			  AND EXISTS (SELECT 1 FROM posts p WHERE p.thread_id = t.id AND p.held_at IS NOT NULL)
+			  AND EXISTS (SELECT 1 FROM posts p WHERE p.thread_id = t.id AND `+waitsForModerator+`)
 			FOR UPDATE OF t SKIP LOCKED)
 		UPDATE threads SET expired_at = $1 FROM due WHERE threads.id = due.id`, asOf)
 	if err != nil {
@@ -1679,6 +1734,8 @@ type SweptThreads struct {
 	Threads     int
 	Posts       int
 	Attachments int
+	// TakenDown is how many of the posts a moderator had taken down.
+	TakenDown int
 }
 
 // SweepArchived deletes up to limit archived threads whose board's
@@ -1693,12 +1750,12 @@ type SweptThreads struct {
 // thread somebody else holds — a reply being refused, an overlapping sweep —
 // for next time rather than queueing behind it.
 //
-// A thread with a held reply is skipped however long ago it was archived:
-// deleting it would decide the held post's fate before a moderator had read
-// it, and a held threat is exactly what must not vanish unread. ExpireHeld
-// takes it out of public view instead, at the moment this would have deleted
-// it. A held thread is never archived in the first place
-// (threads_held_not_archived).
+// A thread with something in it that waits for a moderator (waitsForModerator)
+// is skipped however long ago it was archived: deleting it would decide about a
+// held or reported post before a moderator had read it, and a threat is exactly
+// what must not vanish unread. One that was taken down is kept for its own
+// takenDownFor, which SweepTakenDown ends. ExpireHeld takes such a thread out of
+// public view instead, at the moment this would have deleted it.
 //
 // Legal holds (build plan 2.10) do not exist yet. When they do, a thread under
 // one must be skipped here however long ago it was archived, as a thread with
@@ -1712,7 +1769,7 @@ func (s *Store) SweepArchived(ctx context.Context, asOf time.Time, limit int) (S
 			JOIN boards b ON b.id = t.board_id
 			WHERE t.archived_at IS NOT NULL
 			  AND t.archived_at <= $1::timestamptz - b.archive_days * interval '1 day'
-			  AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.thread_id = t.id AND p.held_at IS NOT NULL)
+			  AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.thread_id = t.id AND `+waitsForModerator+`)
 			ORDER BY t.archived_at
 			LIMIT $2
 			FOR UPDATE OF t SKIP LOCKED`, asOf, limit)
@@ -1723,42 +1780,55 @@ func (s *Store) SweepArchived(ctx context.Context, asOf time.Time, limit int) (S
 		if err != nil {
 			return fmt.Errorf("find expired threads: %w", err)
 		}
-		if len(ids) == 0 {
-			return nil
-		}
-
-		images, err := attachedImages(ctx, tx,
-			`SELECT a.original_path, a.thumb_path
-			 FROM attachments a JOIN posts p ON p.id = a.post_id
-			 WHERE p.thread_id = ANY($1)`, ids)
-		if err != nil {
-			return err
-		}
-		swept.Attachments = len(images)
-		keys := make([]string, 0, 2*len(images))
-		for _, img := range images {
-			keys = append(keys, media.OriginalKey(img.Path), media.ThumbKey(img.ThumbPath))
-		}
-		if len(keys) > 0 {
-			if _, err := tx.Exec(ctx,
-				`INSERT INTO media_deletions (key) SELECT unnest($1::text[])`, keys); err != nil {
-				return fmt.Errorf("queue media deletions: %w", err)
-			}
-		}
-		if err := tx.QueryRow(ctx,
-			`SELECT count(*) FROM posts WHERE thread_id = ANY($1)`, ids).Scan(&swept.Posts); err != nil {
-			return err
-		}
-		tag, err := tx.Exec(ctx, `DELETE FROM threads WHERE id = ANY($1)`, ids)
-		if err != nil {
-			return fmt.Errorf("delete expired threads: %w", err)
-		}
-		swept.Threads = int(tag.RowsAffected())
-		return nil
+		swept, err = sweepAway(ctx, tx, ids, []int64{})
+		return err
 	})
 	if err != nil {
 		return SweptThreads{}, err
 	}
+	return swept, nil
+}
+
+// sweepAway deletes the threads and the posts with these ids for a sweep, the
+// threads with every post in them, and queues the files of all of them in
+// media_deletions. Neither list may be nil.
+func sweepAway(ctx context.Context, tx pgx.Tx, threads, posts []int64) (SweptThreads, error) {
+	var swept SweptThreads
+	if len(threads) == 0 && len(posts) == 0 {
+		return swept, nil
+	}
+	images, err := attachedImages(ctx, tx,
+		`SELECT a.original_path, a.thumb_path
+		 FROM attachments a JOIN posts p ON p.id = a.post_id
+		 WHERE p.thread_id = ANY($1) OR p.id = ANY($2)`, threads, posts)
+	if err != nil {
+		return swept, err
+	}
+	swept.Attachments = len(images)
+	keys := make([]string, 0, 2*len(images))
+	for _, img := range images {
+		keys = append(keys, media.OriginalKey(img.Path), media.ThumbKey(img.ThumbPath))
+	}
+	if len(keys) > 0 {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO media_deletions (key) SELECT unnest($1::text[])`, keys); err != nil {
+			return swept, fmt.Errorf("queue media deletions: %w", err)
+		}
+	}
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*), count(*) FILTER (WHERE held_reason = $3)
+		FROM posts WHERE thread_id = ANY($1) OR id = ANY($2)`, threads, posts, heldReported).
+		Scan(&swept.Posts, &swept.TakenDown); err != nil {
+		return swept, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM posts WHERE id = ANY($1)`, posts); err != nil {
+		return swept, fmt.Errorf("delete posts: %w", err)
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM threads WHERE id = ANY($1)`, threads)
+	if err != nil {
+		return swept, fmt.Errorf("delete threads: %w", err)
+	}
+	swept.Threads = int(tag.RowsAffected())
 	return swept, nil
 }
 
