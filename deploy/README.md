@@ -1240,7 +1240,11 @@ deletes it ([Held posts](../README.md#held-posts)), so somebody has to read
 them: every day, and soon after one comes in, because a threat may be meant for
 today.
 
-**Reading them.** In Cloud Shell:
+**Reading them.** The easy way is the moderators' page, `/mod` on the site, which
+works on a phone too. It shows what is waiting, with a button to approve each
+post and one to reject it, which deletes it. Everybody who reads there needs a
+sign-in link first, you as well, and section 2.12 says how to make one. With the
+moderation key the same can be done in Cloud Shell:
 
 ```bash
 gcloud config set project YOUR_PROJECT_ID
@@ -1301,9 +1305,11 @@ address that is no longer on it gets no more emails, and its channel is deleted.
 
 The email comes from `alerting-noreply@google.com`. Look in the spam folder for
 the first one, and have a group address accept mail from that sender. It says
-that a post is waiting and may be a threat, and links to this section. It has
-none of the post's words, because the log it goes by has none. It cannot say
-which rule held the post either: the site does not log that.
+that a post is waiting and may be a threat, and links to the moderators' page
+and to this section. It has none of the post's words, because the log it goes by
+has none. It cannot say which rule held the post either: the site does not log
+that. The link to the page is on the domain that the site had in the last run
+with `ALERT_EMAILS`, so once that changes (section 2.10), make another such run.
 
 It does not take the place of reading the held posts every day:
 
@@ -1362,7 +1368,8 @@ The script reads the key from Secret Manager and prints a link. Send it where
 only that person can read it, because it signs in whoever uses it first. It
 works once, in one browser, within a day. For a second device, or once a link
 has ended, run the same command again. The name is for you and for the record of
-what was decided, so a first name or a nickname will do.
+what was decided, so a first name or a nickname will do. Add yourself as well:
+on the page you can read the held posts from your phone, without the key.
 
 A link and a sign-in are good for one address only. So put the site on its own
 domain first (section 2.10): after a move, every volunteer needs a new link.
