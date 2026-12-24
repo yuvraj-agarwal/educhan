@@ -967,12 +967,6 @@ func TestHeldThreadsTakeNoPlaceOnTheBoardUntilApproved(t *testing.T) {
 	if detail := fetchThread(t, h, "lim", held.ThreadNo); detail.Subject != "how old are you" || len(detail.Posts) != 1 {
 		t.Fatalf("approved thread: %+v", detail)
 	}
-
-	// The schema holds the line as well: a held thread cannot be archived.
-	if _, err := h.app.pool.Exec(context.Background(),
-		`UPDATE threads SET held_at = now(), archived_at = now() WHERE no = $1`, first.ThreadNo); err == nil {
-		t.Error("a thread was both held and archived")
-	}
 }
 
 func TestHeldQueueListsOldestFirstWithWhatAReaderWouldSee(t *testing.T) {
@@ -1020,7 +1014,8 @@ func TestHeldQueueListsOldestFirstWithWhatAReaderWouldSee(t *testing.T) {
 	}
 	h.mod(http.MethodGet, "/api/held", "X-Mod-Key", testModKey, &raw)
 	requireKeys(t, raw.Posts[0], "board", "thread_no", "no", "is_op", "held_reason", "created_at", "subject",
-		"name", "tripcode", "poster_id", "body", "badge", "attachment")
+		"name", "tripcode", "poster_id", "body", "badge", "attachment",
+		"replies", "thread_hidden", "thread_expired", "reports")
 	if raw.Total == nil || *raw.Total != len(posts) {
 		t.Errorf("total = %v, want %d", raw.Total, len(posts))
 	}

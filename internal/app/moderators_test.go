@@ -82,6 +82,7 @@ type modQueue struct {
 	Posts     []HeldPost     `json:"posts"`
 	Total     int            `json:"total"`
 	ByReason  map[string]int `json:"by_reason"`
+	TakenDown *int           `json:"taken_down"`
 	Error     string         `json:"error"`
 }
 
@@ -575,11 +576,14 @@ func TestTheKeyAndTheSignInOpenOnlyTheirOwnRoutes(t *testing.T) {
 	// Signing in and out need no session, so they are not the sign-in's to
 	// open: the other tests hold them.
 	theirs := map[string]string{
-		"GET /api/mod/held":                             "",
-		"POST /api/mod/held/{slug}/{no}/{post}/approve": post + "/approve",
-		"POST /api/mod/held/{slug}/{no}/{post}/reject":  post + "/reject",
-		"POST /api/mod/session":                         "open",
-		"DELETE /api/mod/session":                       "open",
+		"GET /api/mod/held":                                  "",
+		"POST /api/mod/held/{slug}/{no}/{post}/approve":      post + "/approve",
+		"POST /api/mod/held/{slug}/{no}/{post}/reject":       post + "/reject",
+		"GET /api/mod/reports":                               "",
+		"POST /api/mod/reports/{slug}/{no}/{post}/keep":      post + "/keep",
+		"POST /api/mod/reports/{slug}/{no}/{post}/take-down": post + "/take-down",
+		"POST /api/mod/session":                              "open",
+		"DELETE /api/mod/session":                            "open",
 	}
 	keys := map[string]string{
 		"POST /api/moderators":                                      "",
@@ -610,8 +614,8 @@ func TestTheKeyAndTheSignInOpenOnlyTheirOwnRoutes(t *testing.T) {
 		}
 		found++
 	}
-	if found != 9 {
-		t.Errorf("found %d moderators' routes in app.go, want 9", found)
+	if found != 12 {
+		t.Errorf("found %d moderators' routes in app.go, want 12", found)
 	}
 
 	path := func(pattern string) (method, path string) {
@@ -697,6 +701,7 @@ func TestAModeratorsCookieStaysOffEverythingElse(t *testing.T) {
 	asha := h.volunteer("Asha")
 	for path, want := range map[string]int{
 		"/api/mod/session": 1, "/api/mod/held": 1, "/api/mod/held/exam/1/2/reject": 1,
+		"/api/mod/reports": 1, "/api/mod/reports/exam/1/2/take-down": 1, "/api/reports": 0,
 		"/": 0, "/mod": 0, "/mod.js": 0, "/exam/thread/1": 0, "/media/thumb/a/b.jpg": 0,
 		"/api/boards/exam/threads": 0, "/api/boards/exam/threads/1/posts": 0, "/api/captcha": 0,
 		"/api/verify/request": 0, "/api/moderators": 0, "/api/moderators/actions": 0, "/api/held": 0, "/api/model": 0,

@@ -94,17 +94,16 @@ type Post struct {
 	Backlinks []PostRef `json:"backlinks"`
 }
 
-// HeldPost is a post the content filter kept back, as the moderator queue
-// shows it: where it would appear, why it was held, and everything a reader
-// would see if it were approved. Subject is the thread's, for an opening post,
-// and empty for a reply.
-type HeldPost struct {
-	Board      string      `json:"board"`
-	ThreadNo   int64       `json:"thread_no"`
-	No         int64       `json:"no"`
-	OP         bool        `json:"is_op"`
-	Reason     string      `json:"held_reason"`
-	CreatedAt  time.Time   `json:"created_at"`
+// QueuedPost is a post as a moderator is shown it, whichever of their lists it
+// is on: where it is or would appear, everything a reader sees of it or would
+// see, and what is worth knowing before deciding it.
+type QueuedPost struct {
+	Board     string    `json:"board"`
+	ThreadNo  int64     `json:"thread_no"`
+	No        int64     `json:"no"`
+	OP        bool      `json:"is_op"`
+	CreatedAt time.Time `json:"created_at"`
+	// Subject is the thread's, for an opening post, and empty for a reply.
 	Subject    string      `json:"subject"`
 	Name       string      `json:"name"`
 	Tripcode   string      `json:"tripcode"`
@@ -112,6 +111,35 @@ type HeldPost struct {
 	Body       string      `json:"body"`
 	Badge      string      `json:"badge"`
 	Attachment *Attachment `json:"attachment"`
+	// Replies is how many published replies an opening post's thread has: they
+	// go out of sight with it and come back with it. It is zero for a reply.
+	Replies int `json:"replies"`
+	// ThreadHidden is set while the post's thread is out of public view with
+	// its opening post, held or taken down, and ThreadExpired once the thread's
+	// days in the archive are over and it is not coming back.
+	ThreadHidden  bool `json:"thread_hidden"`
+	ThreadExpired bool `json:"thread_expired"`
+	// Reports is what readers reported the post for, the most serious first,
+	// and empty for a post nobody reported.
+	Reports []ReportCount `json:"reports"`
+}
+
+// ReportCount is one category a post was reported for and how many reports of
+// it there were. It is not how many people: one can report a post twice.
+type ReportCount struct {
+	Category string `json:"category"`
+	Count    int    `json:"count"`
+}
+
+// HeldPost is a post in the moderator queue: one the content filter kept back,
+// or one that a moderator took down.
+type HeldPost struct {
+	QueuedPost
+	Reason string `json:"held_reason"`
+	// DeletedAfter is when a post that was taken down has been so for long
+	// enough: the first sweep after it deletes the post. It is nil for one that
+	// the filter holds, which waits for a decision however long that takes.
+	DeletedAfter *time.Time `json:"deleted_after,omitempty"`
 }
 
 // ModeratorState is a moderator as whoever holds the moderation key sees them:

@@ -26,6 +26,7 @@ var (
 	errImageLimit     = errors.New("image limit reached")
 	errConflict       = errors.New("already exists")
 	errNotHeld        = errors.New("post is not held")
+	errNotReported    = errors.New("post has no report waiting")
 )
 
 // uniqueViolation is the PostgreSQL SQLSTATE for a unique constraint failure,
@@ -915,6 +916,36 @@ type DeletedPost struct {
 	Images        []media.StoredImage
 }
 
+// lockedPost is a post that a transaction is about to change or delete.
+type lockedPost struct {
+	id, threadID int64
+	isOP         bool
+	// heldReason is empty while the post is published, and only then.
+	heldReason string
+	// threadExpired is set once its thread's days in the archive are over.
+	threadExpired bool
+}
+
+// lockPost finds a post for a transaction that will change it, and locks it
+// and its thread until the transaction ends: of two decisions about one post
+// the second finds what the first did, and no reply can race the thread's
+// counters meanwhile. It returns errNotFound when the board has no such post in
+// that thread.
+func lockPost(ctx context.Context, tx pgx.Tx, board Board, threadNo, postNo int64) (lockedPost, error) {
+	var post lockedPost
+	err := tx.QueryRow(ctx, `
+		SELECT p.id, t.id, p.is_op, p.held_reason, t.expired_at IS NOT NULL
+		FROM threads t
+		JOIN posts p ON p.thread_id = t.id AND p.no = $3
+		WHERE t.board_id = $1 AND t.no = $2
+		FOR UPDATE OF t, p`, board.ID, threadNo, postNo).
+		Scan(&post.id, &post.threadID, &post.isOP, &post.heldReason, &post.threadExpired)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return lockedPost{}, errNotFound
+	}
+	return post, err
+}
+
 // DeletePost removes a single post from a thread, held or published, for the
 // moderation key. Deleting an opening post deletes its thread, which is what an
 // imageboard means by removing an OP.
@@ -922,69 +953,55 @@ func (s *Store) DeletePost(ctx context.Context, board Board, threadNo, postNo in
 	return s.deletePost(ctx, board, threadNo, postNo, nil)
 }
 
-// RejectHeld removes a held post for a moderator, as DeletePost does for the
-// key, and leaves a published one alone with errNotHeld.
+// RejectHeld removes a post that the content filter kept back, for a moderator,
+// as DeletePost does for the key. One that is published it leaves alone, and
+// one that was taken down after it had been, with errNotHeld: no moderator can
+// delete what readers have seen.
 func (s *Store) RejectHeld(ctx context.Context, board Board, threadNo, postNo, by int64) (DeletedPost, error) {
 	return s.deletePost(ctx, board, threadNo, postNo, &by)
 }
 
 // deletePost removes a post for the moderator by, or for the moderation key
-// when by is nil. The key may delete any post and a moderator only a held one,
-// which is settled here, under the lock an approval has to take as well: of an
-// approval and a rejection arriving together the second finds what the first
-// did, so a post that has just been published is never deleted by a moderator
-// who still had it on screen as waiting.
+// when by is nil. The key may delete any post and a moderator only one that the
+// filter holds, which is settled here, under the lock an approval has to take
+// as well (lockPost), so a post that has just been published is never deleted
+// by a moderator who still had it on screen as waiting.
 func (s *Store) deletePost(ctx context.Context, board Board, threadNo, postNo int64, by *int64) (DeletedPost, error) {
 	var deleted DeletedPost
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		var (
-			threadID int64
-			postID   int64
-			isOP     bool
-			held     bool
-		)
-		// Lock the thread so a concurrent reply cannot race the reply count.
-		err := tx.QueryRow(ctx, `
-			SELECT t.id, p.id, p.is_op, p.held_at IS NOT NULL
-			FROM threads t
-			JOIN posts p ON p.thread_id = t.id AND p.no = $3
-			WHERE t.board_id = $1 AND t.no = $2
-			FOR UPDATE OF t, p`, board.ID, threadNo, postNo).Scan(&threadID, &postID, &isOP, &held)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errNotFound
-		}
+		post, err := lockPost(ctx, tx, board, threadNo, postNo)
 		if err != nil {
 			return err
 		}
-		if by != nil && !held {
+		if by != nil && (post.heldReason == "" || post.heldReason == heldReported) {
 			return errNotHeld
 		}
 
-		if isOP {
+		if post.isOP {
 			deleted.ThreadDeleted = true
 			deleted.Images, err = attachedImages(ctx, tx,
 				`SELECT a.original_path, a.thumb_path
 				 FROM attachments a JOIN posts p ON p.id = a.post_id
-				 WHERE p.thread_id = $1`, threadID)
+				 WHERE p.thread_id = $1`, post.threadID)
 			if err != nil {
 				return err
 			}
-			if err := recordDecisions(ctx, tx, by, modReject, threadID, 0); err != nil {
+			if err := recordDecisions(ctx, tx, by, modReject, post.threadID, 0); err != nil {
 				return err
 			}
-			_, err = tx.Exec(ctx, `DELETE FROM threads WHERE id = $1`, threadID)
+			_, err = tx.Exec(ctx, `DELETE FROM threads WHERE id = $1`, post.threadID)
 			return err
 		}
 
 		deleted.Images, err = attachedImages(ctx, tx,
-			`SELECT original_path, thumb_path FROM attachments WHERE post_id = $1`, postID)
+			`SELECT original_path, thumb_path FROM attachments WHERE post_id = $1`, post.id)
 		if err != nil {
 			return err
 		}
-		if err := recordDecisions(ctx, tx, by, modReject, threadID, postID); err != nil {
+		if err := recordDecisions(ctx, tx, by, modReject, post.threadID, post.id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM posts WHERE id = $1`, postID); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM posts WHERE id = $1`, post.id); err != nil {
 			return err
 		}
 		// The counters are maintained on write, so they have to be corrected
@@ -992,7 +1009,7 @@ func (s *Store) deletePost(ctx context.Context, board Board, threadNo, postNo in
 		// the wrong bump-limit state, and a deleted image has to free its slot
 		// under the image limit. They are recounted rather than decremented,
 		// because the post may have been a held one that was never counted.
-		return recountThread(ctx, tx, threadID)
+		return recountThread(ctx, tx, post.threadID)
 	})
 	if err != nil {
 		return DeletedPost{}, err
@@ -1033,11 +1050,11 @@ func recountThread(ctx context.Context, tx pgx.Tx, threadID int64) error {
 func (s *Store) MediaPublic(ctx context.Context, thumb bool, path string) (bool, error) {
 	query := `SELECT EXISTS (SELECT 1 FROM attachments a
 		JOIN posts p ON p.id = a.post_id JOIN threads t ON t.id = p.thread_id
-		WHERE a.original_path = $1 AND p.held_at IS NULL AND t.expired_at IS NULL)`
+		WHERE a.original_path = $1 AND p.held_at IS NULL AND t.held_at IS NULL AND t.expired_at IS NULL)`
 	if thumb {
 		query = `SELECT EXISTS (SELECT 1 FROM attachments a
 		JOIN posts p ON p.id = a.post_id JOIN threads t ON t.id = p.thread_id
-		WHERE a.thumb_path = $1 AND p.held_at IS NULL AND t.expired_at IS NULL)`
+		WHERE a.thumb_path = $1 AND p.held_at IS NULL AND t.held_at IS NULL AND t.expired_at IS NULL)`
 	}
 	var public bool
 	err := s.pool.QueryRow(ctx, query, path).Scan(&public)
@@ -1049,67 +1066,117 @@ func (s *Store) MediaPublic(ctx context.Context, thumb bool, path string) (bool,
 // how far behind the moderators are.
 const heldQueueLimit = 500
 
-// HeldPosts lists at most limit held posts (limit is at least one) for the
-// moderator queue, with the number held in all. Threats come first, oldest
-// first among them, and then everything else oldest first: a threat may be
-// meant for today, while every other held post is already harmless where it
-// is, kept from every reader until someone reads it.
+// takenDownFor is how long a post that a moderator took down is kept, for the
+// decision to be undone and for the police to be given what they need. The first
+// sweep after that deletes it.
+const takenDownFor = 14 * 24 * time.Hour
+
+// HeldPosts lists at most limit posts (limit is at least one) that the content
+// filter holds, for the moderator queue, with the number held in all. Threats
+// come first, oldest first among them, and then everything else oldest first: a
+// threat may be meant for today, while every other held post is already harmless
+// where it is, kept from every reader until someone reads it.
 // Without that order a backlog of other holds would push the threat past the
 // end of the list. A reason, unless it is empty, lists and counts the posts held
 // for that alone, so that a backlog of threats keeps nothing else past the end
 // either.
+//
+// The posts that moderators took down wait for nobody and are left out, unless
+// it is they that are asked for, by heldReported: then the last one taken down
+// comes first, being the one somebody is likeliest to want back.
 func (s *Store) HeldPosts(ctx context.Context, reason string, limit int) (held []HeldPost, total int, err error) {
+	if reason == heldReported {
+		return s.queuedPosts(ctx, `
+		WHERE p.held_at IS NOT NULL AND p.held_reason = $3
+		ORDER BY p.held_at DESC, p.id DESC
+		LIMIT $2`, limit, heldReported)
+	}
+	return s.queuedPosts(ctx, `
+		WHERE p.held_at IS NOT NULL AND p.held_reason <> $4 AND ($3 = '' OR p.held_reason = $3)
+		ORDER BY p.held_reason = 'threat' DESC, p.held_at, p.id
+		LIMIT $2`, limit, reason, heldReported)
+}
+
+// queuedPosts lists posts as a moderator is shown them, limit of them at most
+// (at least one), and how many there are in all. which says which posts and in
+// what order, in SQL of the caller's own over the query's tables: p, the post;
+// t, its thread; and r, what it was reported for, the most serious of it
+// (worst) and since when (since). It ends in LIMIT $2, and args are $3 onwards.
+//
+// A post on the site is listed with the reports of it that wait, and one that
+// was taken down with those that waited then.
+func (s *Store) queuedPosts(ctx context.Context, which string, limit int, args ...any) (posts []HeldPost, total int, err error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT b.slug, t.no, p.no, p.is_op, p.held_reason, p.created_at,
+		SELECT b.slug, t.no, p.no, p.is_op, p.created_at,
 		       CASE WHEN p.is_op THEN t.subject ELSE '' END,
-		       p.name, p.tripcode, p.poster_id, p.body, p.badge, `+attachmentColumns+`,
+		       p.name, p.tripcode, p.poster_id, p.body, p.badge,
+		       CASE WHEN p.is_op THEN t.reply_count ELSE 0 END,
+		       t.held_at IS NOT NULL, t.expired_at IS NOT NULL,
+		       r.categories, r.counts, p.held_reason, p.held_at, `+attachmentColumns+`,
 		       count(*) OVER ()
 		FROM posts p
 		JOIN threads t ON t.id = p.thread_id
 		JOIN boards b ON b.id = p.board_id
 		LEFT JOIN attachments a ON a.post_id = p.id
-		WHERE p.held_at IS NOT NULL AND ($1 = '' OR p.held_reason = $1)
-		ORDER BY p.held_reason = 'threat' DESC, p.held_at, p.id
-		LIMIT $2`, reason, limit)
+		CROSS JOIN LATERAL (
+		    SELECT array_agg(category ORDER BY array_position($1::text[], category)) AS categories,
+		           array_agg(count ORDER BY array_position($1::text[], category)) AS counts,
+		           min(array_position($1::text[], category)) AS worst,
+		           min(opened_at) AS since
+		    FROM reports
+		    WHERE post_id = p.id AND (opened_at IS NOT NULL OR p.held_at IS NOT NULL AND count > 0)
+		) r`+which, append([]any{reportCategories, limit}, args...)...)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
 
-	held = []HeldPost{}
+	posts = []HeldPost{}
 	for rows.Next() {
 		var (
-			h   HeldPost
-			att attachmentRow
+			h          = HeldPost{QueuedPost: QueuedPost{Reports: []ReportCount{}}}
+			heldAt     *time.Time
+			categories []string
+			counts     []int
+			att        attachmentRow
 		)
-		dest := append([]any{&h.Board, &h.ThreadNo, &h.No, &h.OP, &h.Reason, &h.CreatedAt,
-			&h.Subject, &h.Name, &h.Tripcode, &h.PosterID, &h.Body, &h.Badge}, att.dest()...)
+		dest := append([]any{&h.Board, &h.ThreadNo, &h.No, &h.OP, &h.CreatedAt, &h.Subject,
+			&h.Name, &h.Tripcode, &h.PosterID, &h.Body, &h.Badge, &h.Replies,
+			&h.ThreadHidden, &h.ThreadExpired, &categories, &counts, &h.Reason, &heldAt}, att.dest()...)
 		if err := rows.Scan(append(dest, &total)...); err != nil {
 			return nil, 0, err
 		}
 		h.Attachment = att.toAttachment()
-		held = append(held, h)
+		for i, category := range categories {
+			h.Reports = append(h.Reports, ReportCount{Category: category, Count: counts[i]})
+		}
+		if h.Reason == heldReported {
+			after := heldAt.Add(takenDownFor)
+			h.DeletedAfter = &after
+		}
+		posts = append(posts, h)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
 	// The count is carried on every row, so an empty page (limit is at least
-	// one) is an empty queue and its zero is right.
-	return held, total, nil
+	// one) is an empty list and its zero is right.
+	return posts, total, nil
 }
 
-// HeldReasons counts the held posts by what they are held for, with a zero for
-// a reason that holds none.
-func (s *Store) HeldReasons(ctx context.Context) (map[string]int, error) {
+// HeldCounts counts the posts the content filter holds by what it holds them
+// for, with a zero for a reason that holds none, and apart from them the posts
+// that moderators took down.
+func (s *Store) HeldCounts(ctx context.Context) (byReason map[string]int, takenDown int, err error) {
 	rows, err := s.pool.Query(ctx, `SELECT held_reason, count(*) FROM posts WHERE held_at IS NOT NULL GROUP BY held_reason`)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 
-	counts := map[string]int{}
+	byReason = map[string]int{}
 	for _, reason := range holdReasons {
-		counts[reason] = 0
+		byReason[reason] = 0
 	}
 	for rows.Next() {
 		var (
@@ -1117,11 +1184,15 @@ func (s *Store) HeldReasons(ctx context.Context) (map[string]int, error) {
 			n      int
 		)
 		if err := rows.Scan(&reason, &n); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		counts[reason] = n
+		if reason == heldReported {
+			takenDown = n
+		} else {
+			byReason[reason] = n
+		}
 	}
-	return counts, rows.Err()
+	return byReason, takenDown, rows.Err()
 }
 
 // ApprovePost publishes a held post for the moderator by, or for the moderation
@@ -1146,40 +1217,40 @@ func (s *Store) ApprovePost(ctx context.Context, board Board, threadNo, postNo i
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM boards WHERE id = $1 FOR NO KEY UPDATE`, board.ID); err != nil {
 			return fmt.Errorf("lock board: %w", err)
 		}
-		var (
-			threadID, postID int64
-			held             bool
-		)
-		err := tx.QueryRow(ctx, `
-			SELECT t.id, p.id, p.is_op, p.held_at IS NOT NULL
-			FROM threads t
-			JOIN posts p ON p.thread_id = t.id AND p.no = $3
-			WHERE t.board_id = $1 AND t.no = $2
-			FOR UPDATE OF t, p`, board.ID, threadNo, postNo).Scan(&threadID, &postID, &isOP, &held)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errNotFound
-		}
+		post, err := lockPost(ctx, tx, board, threadNo, postNo)
 		if err != nil {
 			return err
 		}
-		if !held {
+		if post.heldReason == "" {
 			return errNotHeld
 		}
-		if err := recordDecisions(ctx, tx, by, modApprove, threadID, postID); err != nil {
+		isOP = post.isOP
+		takenDown, action := post.heldReason == heldReported, modApprove
+		if takenDown {
+			if post.threadExpired {
+				return errNotFound
+			}
+			action = modPutBack
+		}
+		if err := recordDecisions(ctx, tx, by, action, post.threadID, post.id); err != nil {
+			return err
+		}
+		if err := forgetReports(ctx, tx, post.id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx,
-			`UPDATE posts SET held_at = NULL, held_reason = '' WHERE id = $1`, postID); err != nil {
+			`UPDATE posts SET held_at = NULL, held_reason = '' WHERE id = $1`, post.id); err != nil {
 			return fmt.Errorf("approve post: %w", err)
 		}
 		if !isOP {
-			return recountThread(ctx, tx, threadID)
+			return recountThread(ctx, tx, post.threadID)
 		}
 		if _, err := tx.Exec(ctx,
-			`UPDATE threads SET held_at = NULL, bumped_at = now() WHERE id = $1`, threadID); err != nil {
+			`UPDATE threads SET held_at = NULL, bumped_at = CASE WHEN $2 THEN bumped_at ELSE now() END
+			 WHERE id = $1`, post.threadID, takenDown); err != nil {
 			return fmt.Errorf("approve thread: %w", err)
 		}
-		if err := recountThread(ctx, tx, threadID); err != nil {
+		if err := recountThread(ctx, tx, post.threadID); err != nil {
 			return err
 		}
 		return pruneThreads(ctx, tx, board)
@@ -1187,20 +1258,159 @@ func (s *Store) ApprovePost(ctx context.Context, board Board, threadNo, postNo i
 	return isOP, err
 }
 
+/* Reports ------------------------------------------------------------------ */
+
+// reportsToReopen is how many reports of a category it takes, after a moderator
+// left the post up or put it back, before it waits for one again. The first
+// report of a category is enough while nobody has looked. One person can send
+// several, so the number slows somebody down who wants the post back on the list
+// and proves nothing about how many people complained.
+const reportsToReopen = 3
+
+// ReportPost counts one more report of a post for category. It returns
+// errNotFound when the board has no such post that a reader can see.
+//
+// It holds the post as it is until the report is in, so that one arriving while
+// a moderator decides waits for the decision (lockPost) and is then counted, or
+// not, by what became of the post.
+func (s *Store) ReportPost(ctx context.Context, board Board, postNo int64, category string) error {
+	var counted int
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO reports AS r (post_id, category, count, opened_at)
+		SELECT p.id, $3, 1, now()
+		FROM posts p
+		JOIN threads t ON t.id = p.thread_id
+		WHERE p.board_id = $1 AND p.no = $2 AND p.held_at IS NULL
+		  AND t.held_at IS NULL AND t.expired_at IS NULL
+		FOR SHARE OF p
+		ON CONFLICT (post_id, category) DO UPDATE SET count = r.count + 1,
+		    opened_at = CASE WHEN r.opened_at IS NULL AND r.count + 1 >= $4 THEN now() ELSE r.opened_at END
+		RETURNING r.count`, board.ID, postNo, category, reportsToReopen).Scan(&counted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errNotFound
+	}
+	return err
+}
+
+// KeepReported leaves a reported post up, for the moderator by.
+func (s *Store) KeepReported(ctx context.Context, board Board, threadNo, postNo, by int64) (isOP bool, err error) {
+	return s.settleReports(ctx, board, threadNo, postNo, by, modKeep, func(tx pgx.Tx, post lockedPost) error {
+		return forgetReports(ctx, tx, post.id)
+	})
+}
+
+// TakeDown takes a reported post out of public view for the moderator by, and
+// its whole thread with it when it opened one. The post is held from then on,
+// as the content filter would have held it, and nothing is lost: ApprovePost
+// puts it back. What it was taken down for stays counted.
+func (s *Store) TakeDown(ctx context.Context, board Board, threadNo, postNo, by int64) (isOP bool, err error) {
+	return s.settleReports(ctx, board, threadNo, postNo, by, modTakeDown, func(tx pgx.Tx, post lockedPost) error {
+		if _, err := tx.Exec(ctx, `
+			UPDATE reports SET opened_at = NULL, count = CASE WHEN opened_at IS NULL THEN 0 ELSE count END
+			WHERE post_id = $1`, post.id); err != nil {
+			return fmt.Errorf("close reports: %w", err)
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE posts SET held_at = now(), held_reason = $2 WHERE id = $1`, post.id, heldReported); err != nil {
+			return fmt.Errorf("take post down: %w", err)
+		}
+		if !post.isOP {
+			return recountThread(ctx, tx, post.threadID)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE threads SET held_at = now() WHERE id = $1`, post.threadID); err != nil {
+			return fmt.Errorf("take thread down: %w", err)
+		}
+		return nil
+	})
+}
+
+// settleReports decides about a post with a report waiting, for the moderator
+// by, by doing settle and recording it as action. It returns errNotFound when
+// the board has no such post in that thread, and errNotReported when no report
+// of it is waiting: nobody sent one, or another moderator has just settled it.
+func (s *Store) settleReports(ctx context.Context, board Board, threadNo, postNo, by int64, action string,
+	settle func(pgx.Tx, lockedPost) error) (isOP bool, err error) {
+	err = s.inTx(ctx, func(tx pgx.Tx) error {
+		post, err := lockPost(ctx, tx, board, threadNo, postNo)
+		if err != nil {
+			return err
+		}
+		isOP = post.isOP
+		// This is a query of its own because it has to see what a decision that
+		// held the lock until now has done, and the one that waited for the lock
+		// had read the reports before that.
+		var waiting bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM reports WHERE post_id = $1 AND opened_at IS NOT NULL)`,
+			post.id).Scan(&waiting); err != nil {
+			return fmt.Errorf("look for reports: %w", err)
+		}
+		if !waiting {
+			return errNotReported
+		}
+		if err := recordDecisions(ctx, tx, &by, action, post.threadID, post.id); err != nil {
+			return err
+		}
+		return settle(tx, post)
+	})
+	return isOP, err
+}
+
+// forgetReports counts a post's reports from zero again, because a moderator
+// has read it and wants it up.
+func forgetReports(ctx context.Context, tx pgx.Tx, postID int64) error {
+	if _, err := tx.Exec(ctx, `UPDATE reports SET opened_at = NULL, count = 0 WHERE post_id = $1`, postID); err != nil {
+		return fmt.Errorf("forget reports: %w", err)
+	}
+	return nil
+}
+
+// ReportedPosts lists the posts on the site that have a report waiting for a
+// moderator, limit of them at most (at least one), and how many there are in
+// all. The one reported for the most serious thing comes first, and among those
+// the one that has waited longest: a report that somebody is in danger should
+// never be behind a page of others.
+func (s *Store) ReportedPosts(ctx context.Context, limit int) (reported []QueuedPost, total int, err error) {
+	posts, total, err := s.queuedPosts(ctx, `
+		WHERE p.held_at IS NULL AND p.id IN (SELECT post_id FROM reports WHERE opened_at IS NOT NULL)
+		ORDER BY r.worst, r.since, p.id
+		LIMIT $2`, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	reported = make([]QueuedPost, len(posts))
+	for i := range posts {
+		reported[i] = posts[i].QueuedPost
+	}
+	return reported, total, nil
+}
+
 /* Moderators --------------------------------------------------------------- */
 
-// The two things that can become of a held post, as mod_actions records them.
+// What can become of a post that waits for a moderator, as mod_actions records
+// it: a held one is approved or rejected, a reported one kept or taken down, and
+// one that was taken down put back. Whatever the moderation key deletes while it
+// waits is rejected.
 const (
-	modApprove = "approve"
-	modReject  = "reject"
+	modApprove  = "approve"
+	modReject   = "reject"
+	modKeep     = "keep"
+	modTakeDown = "take_down"
+	modPutBack  = "put_back"
 )
 
-// recordDecisions enters in the moderators' record the held posts that the
-// transaction is about to publish or delete: the one postID names, or every one
-// in the thread when it is zero. by is the moderator who decided them, or nil
-// for the moderation key. Everything that ends a post's wait goes through here
-// first, in the same transaction, so that each has one entry and nothing that
-// was not waiting has any.
+// waitsForModerator is the condition, in SQL, that a post p still has something
+// about it to decide: it is held, by the content filter or because a moderator
+// took it down, or it has a report that nobody has settled.
+const waitsForModerator = `(p.held_at IS NOT NULL OR EXISTS (
+	SELECT 1 FROM reports r WHERE r.post_id = p.id AND r.opened_at IS NOT NULL))`
+
+// recordDecisions enters in the moderators' record the posts waiting for a
+// moderator that the transaction is about to settle: the one postID names, or
+// every one in the thread when it is zero. by is the moderator who decided them,
+// or nil for the moderation key. Everything that ends a post's wait goes through
+// here first, in the same transaction, so that each has one entry and nothing
+// that was not waiting has any.
 func recordDecisions(ctx context.Context, tx pgx.Tx, by *int64, action string, threadID, postID int64) error {
 	_, err := tx.Exec(ctx, `
 		INSERT INTO mod_actions (mod_id, action, board, thread_no, post_no)
@@ -1208,7 +1418,7 @@ func recordDecisions(ctx context.Context, tx pgx.Tx, by *int64, action string, t
 		FROM posts p
 		JOIN threads t ON t.id = p.thread_id
 		JOIN boards b ON b.id = t.board_id
-		WHERE p.thread_id = $3 AND ($4::bigint = 0 OR p.id = $4) AND p.held_at IS NOT NULL
+		WHERE p.thread_id = $3 AND ($4::bigint = 0 OR p.id = $4) AND `+waitsForModerator+`
 		ORDER BY p.no`, by, action, threadID, postID)
 	if err != nil {
 		return fmt.Errorf("record decision: %w", err)

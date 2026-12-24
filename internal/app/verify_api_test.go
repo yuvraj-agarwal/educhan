@@ -967,7 +967,7 @@ func TestEveryTableHasItsColumnsPinned(t *testing.T) {
 			"bumped_at",    // the bump order every listing uses
 			"created_at",   // shown with the opening post
 			"expired_at",   // its archive period ran out while a held reply kept it from the sweep
-			"held_at",      // mirrors the opening post's held_at: the whole thread waits for a moderator
+			"held_at",      // mirrors the opening post's held_at: the whole thread is out of public view
 			"id",           // internal primary key
 			"image_count",  // denormalised count of posts with an image
 			"last_post_at", // shown in listings
@@ -1016,6 +1016,10 @@ func TestEveryTableHasItsColumnsPinned(t *testing.T) {
 		// Who approved or rejected which held post, by the post's place alone:
 		// not a word of it, nor the rule it met, nor anything about its poster.
 		"mod_actions": {"acted_at", "action", "board", "id", "mod_id", "post_no", "thread_no"},
+		// What a post was reported for: how many reports of each category, and
+		// since when one has waited for a moderator. Nothing about who sent one,
+		// and no time for any but the one that opened the wait.
+		"reports": {"category", "count", "opened_at", "post_id"},
 	}
 	for table, columns := range want {
 		if got := h.columns(table); strings.Join(got, ",") != strings.Join(columns, ",") {

@@ -162,9 +162,10 @@ func (a *App) handleDeletePost(w http.ResponseWriter, r *http.Request) {
 
 // handleListHeld is the moderator queue: the posts the content filter kept
 // back, threats first and then oldest first, and how many are held in all and
-// for each reason. ?reason= lists the posts held for one reason alone.
-// Everything a reader would see is here, so that a moderator can decide
-// without opening anything else.
+// for each reason. ?reason= lists the posts held for one reason alone, and
+// ?reason=reported those that moderators took down, which the queue otherwise
+// only counts. Everything a reader would see is here, so that a moderator can
+// decide without opening anything else.
 func (a *App) handleListHeld(w http.ResponseWriter, r *http.Request) {
 	if !a.authorizeMod(w, r) {
 		return
@@ -177,9 +178,9 @@ func (a *App) handleListHeld(w http.ResponseWriter, r *http.Request) {
 // heldQueue is the moderator queue as either way in answers it, limit posts of
 // it at most, writing the error response itself when it cannot be read.
 func (a *App) heldQueue(w http.ResponseWriter, r *http.Request, limit int) (map[string]any, bool) {
-	reason := r.URL.Query().Get("reason")
-	if reason != "" && !slices.Contains(holdReasons, reason) {
-		writeError(w, http.StatusBadRequest, "reason must be one of "+strings.Join(holdReasons, ", "))
+	reason, known := r.URL.Query().Get("reason"), append(slices.Clone(holdReasons), heldReported)
+	if reason != "" && !slices.Contains(known, reason) {
+		writeError(w, http.StatusBadRequest, "reason must be one of "+strings.Join(known, ", "))
 		return nil, false
 	}
 	held, total, err := a.store.HeldPosts(r.Context(), reason, limit)
@@ -187,12 +188,12 @@ func (a *App) heldQueue(w http.ResponseWriter, r *http.Request, limit int) (map[
 		a.fail(w, r, err, "could not list held posts")
 		return nil, false
 	}
-	counts, err := a.store.HeldReasons(r.Context())
+	counts, takenDown, err := a.store.HeldCounts(r.Context())
 	if err != nil {
 		a.fail(w, r, err, "could not count held posts")
 		return nil, false
 	}
-	return map[string]any{"posts": held, "total": total, "by_reason": counts}, true
+	return map[string]any{"posts": held, "total": total, "by_reason": counts, "taken_down": takenDown}, true
 }
 
 // handleApprovePost publishes a held post. Rejecting one is deleting it, with

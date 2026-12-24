@@ -279,6 +279,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("GET /api/boards/{slug}/threads/{no}", a.handleGetThread)
 	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/posts", a.handleCreatePost)
 	mux.HandleFunc("GET /api/boards/{slug}/posts/{no}", a.handleResolvePost)
+	mux.HandleFunc("POST /api/reports", a.handleReport)
 
 	// Institutional verification. Nothing here is addressed by anything a post
 	// carries, which is the point.
@@ -319,6 +320,9 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("GET /api/mod/held", a.handleModQueue)
 	mux.HandleFunc("POST /api/mod/held/{slug}/{no}/{post}/approve", a.handleModApprove)
 	mux.HandleFunc("POST /api/mod/held/{slug}/{no}/{post}/reject", a.handleModReject)
+	mux.HandleFunc("GET /api/mod/reports", a.handleModReports)
+	mux.HandleFunc("POST /api/mod/reports/{slug}/{no}/{post}/keep", a.handleModKeep)
+	mux.HandleFunc("POST /api/mod/reports/{slug}/{no}/{post}/take-down", a.handleModTakeDown)
 
 	mux.HandleFunc("GET /media/original/{path...}", a.handleMediaOriginal)
 	mux.HandleFunc("GET /media/thumb/{path...}", a.handleMediaThumb)
