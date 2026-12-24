@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -164,13 +165,17 @@ type createThreadRequest struct {
 	// Spoiler asks for the attached image to be hidden until it is clicked. A
 	// JSON post carries no image, so it is accepted and has nothing to apply to.
 	Spoiler bool `json:"spoiler"`
+	// SupportSeen is the poster sending a post again after the support screen
+	// it was refused with; see checkContent.
+	SupportSeen bool `json:"support_seen"`
 	// Captcha is the answer to a captcha challenge, when the captcha is on and
 	// the post is not badged.
 	Captcha string `json:"captcha"`
 }
 
 func (r *createThreadRequest) submission() submission {
-	return submission{Subject: r.Subject, Name: r.Name, Body: r.Body, Badge: r.Badge, Spoiler: r.Spoiler, Captcha: r.Captcha}
+	return submission{Subject: r.Subject, Name: r.Name, Body: r.Body, Badge: r.Badge, Spoiler: r.Spoiler,
+		SupportSeen: r.SupportSeen, Captcha: r.Captcha}
 }
 
 func (a *App) handleCreateThread(w http.ResponseWriter, r *http.Request) {
@@ -202,18 +207,23 @@ func (a *App) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The last refusal before flood control, so a post without a good answer
+	// The last of the request's own checks, so a post without a good answer
 	// costs no cooldown. A badged post is exempt: the badge skips the captcha.
 	ticket, ok := a.checkCaptcha(w, r, sub.Captcha, badge.Label != "")
 	if !ok {
 		return
 	}
-	// Flood control in two halves around the spend. A post the first half
-	// refuses is told so with its answer unspent. The answer is spent before
-	// the image is processed, and the cooldowns start only once it is, so a
-	// post refused as used, racing another that carried the same answer,
-	// starts none: one answer cannot be sent to many boards at once to hold
-	// them all. The second half checks again as it starts them, in one step,
+	// Flood control in two halves around the content rules and the spend. A
+	// post the first half refuses is told so before it is read, with its answer
+	// unspent. So is a post the rules send back, to have something taken out or
+	// to be shown the support screen: it keeps its answer, starts no cooldown
+	// and leaves no file behind, only a count against the client's refusal
+	// budget. The answer is spent before the image is processed, and the
+	// cooldowns start only once it is, so a post refused as used, racing
+	// another that carried the same answer, starts none: one answer cannot be
+	// sent to many boards at once to hold them all. A post the rules hold goes
+	// on as one they pass, spending its answer and starting its cooldowns. The
+	// second half checks the cooldowns again as it starts them, in one step,
 	// so of a burst of posts from one address needing the same cooldown (new
 	// threads on this board, or images anywhere) that all passed the first, at
 	// most one goes ahead, and a post is refused there only for a cooldown one
@@ -222,6 +232,11 @@ func (a *App) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 	clientKey := clientIP(r, a.cfg.TrustedProxyHops)
 	cooldowns := a.postCooldowns(a.threadLimiter, board, clientKey, sub.Upload != nil)
 	if !a.notCoolingDown(w, cooldowns) {
+		return
+	}
+	verdict, ok := a.refuseContent(w, r, clientKey,
+		contentInput{Subject: subject, Name: displayedName(sub.Name), Body: body}, sub.SupportSeen)
+	if !ok {
 		return
 	}
 	if !a.spendCaptcha(w, r, ticket) {
@@ -245,10 +260,15 @@ func (a *App) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 		PosterID:   a.posterIDFunc(posterSourceFor(badge, key, clientKey)),
 		Badge:      badge.Label,
 		Attachment: attachmentInput(sub, img),
+		Hold:       verdict.Hold,
 	})
 	if err != nil {
 		a.discardUpload(img)
 		a.fail(w, r, err, "could not create thread")
+		return
+	}
+	if verdict.Hold != "" {
+		writeJSON(w, http.StatusAccepted, heldResponse(board, 0))
 		return
 	}
 	writeJSON(w, http.StatusCreated, newPostResponse(board, post))
@@ -263,12 +283,16 @@ type createPostRequest struct {
 	Badge bool `json:"badge"`
 	// Spoiler asks for the attached image to be hidden until it is clicked.
 	Spoiler bool `json:"spoiler"`
+	// SupportSeen is the poster sending a post again after the support screen
+	// it was refused with; see checkContent.
+	SupportSeen bool `json:"support_seen"`
 	// Captcha is the answer to a captcha challenge, as on a new thread.
 	Captcha string `json:"captcha"`
 }
 
 func (r *createPostRequest) submission() submission {
-	return submission{Name: r.Name, Body: r.Body, Sage: r.Sage, Badge: r.Badge, Spoiler: r.Spoiler, Captcha: r.Captcha}
+	return submission{Name: r.Name, Body: r.Body, Sage: r.Sage, Badge: r.Badge, Spoiler: r.Spoiler,
+		SupportSeen: r.SupportSeen, Captcha: r.Captcha}
 }
 
 func (a *App) handleCreatePost(w http.ResponseWriter, r *http.Request) {
@@ -332,6 +356,10 @@ func (a *App) createPost(w http.ResponseWriter, r *http.Request, board Board, no
 	if !a.notCoolingDown(w, cooldowns) {
 		return
 	}
+	verdict, ok := a.refuseContent(w, r, clientKey, contentInput{Name: displayedName(sub.Name), Body: body}, sub.SupportSeen)
+	if !ok {
+		return
+	}
 	if !a.spendCaptcha(w, r, ticket) {
 		return
 	}
@@ -354,13 +382,91 @@ func (a *App) createPost(w http.ResponseWriter, r *http.Request, board Board, no
 		PosterID:   a.posterIDFunc(posterSourceFor(badge, key, clientKey)),
 		Badge:      badge.Label,
 		Attachment: attachmentInput(sub, img),
+		Hold:       verdict.Hold,
 	})
 	if err != nil {
 		a.discardUpload(img)
 		a.fail(w, r, err, "could not add post")
 		return
 	}
+	if verdict.Hold != "" {
+		writeJSON(w, http.StatusAccepted, heldResponse(board, no))
+		return
+	}
 	writeJSON(w, http.StatusCreated, newPostResponse(board, post))
+}
+
+// refuseContent applies the content rules to a post (filter.go). A block or a
+// support refusal is answered here with 422, and nothing about the post is
+// logged: not its text, not what matched. Otherwise it reports the verdict,
+// whose Hold is set when the post is to be stored held.
+//
+// Each refusal counts against the client's refusal budget, and a client that
+// has spent it is answered 429 without its post being checked, because a
+// refusal costs no cooldown and checking is the expensive part of turning a
+// post away. The budget is keyed on the client address for the reason the
+// cooldowns are (postCooldowns), and counts across every board.
+//
+// A post waits for a free reader before any of it is read (postReaders), and a
+// client that goes away while it waits gives up its place.
+func (a *App) refuseContent(w http.ResponseWriter, r *http.Request, clientKey string, in contentInput, supportSeen bool) (contentVerdict, bool) {
+	if wait := a.refusals.peek(clientKey); wait > 0 {
+		tooQuickly(w, "posting", wait)
+		return contentVerdict{}, false
+	}
+	select {
+	case postReaders <- struct{}{}:
+	case <-r.Context().Done():
+		a.fail(w, r, r.Context().Err(), "could not check the post")
+		return contentVerdict{}, false
+	}
+	verdict := func() contentVerdict {
+		defer func() { <-postReaders }()
+		return checkContent(in, supportSeen)
+	}()
+	if verdict.Outcome == contentBlock || verdict.Outcome == contentSupport {
+		a.refusals.record(clientKey)
+	}
+	switch verdict.Outcome {
+	case contentBlock:
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error":      verdict.Message,
+			"outcome":    "block",
+			"rule":       verdict.Rule,
+			"field":      verdict.Field,
+			"match":      verdict.Match,
+			"occurrence": verdict.Occurrence,
+		})
+		return verdict, false
+	case contentSupport:
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error":   verdict.Message,
+			"outcome": "support",
+		})
+		return verdict, false
+	}
+	return verdict, true
+}
+
+// postReaders is how many posts the content rules read at once. Reading is work
+// for the processor alone, so reading more posts at a time than there are
+// processors finishes none of them sooner, and a post being read takes memory,
+// up to about 5 MB. One instance is sent as many as 80 posts at once
+// (containerConcurrency in deploy/cloudrun/service.yaml), and while a server is
+// still planning the rules every one of them would be kept waiting half read,
+// with more memory between them than a small instance has.
+var postReaders = make(chan struct{}, runtime.GOMAXPROCS(0))
+
+// heldResponse is the acknowledgement for a held post: that it was received
+// and is waiting, and where. It says nothing of why, and gives no post number,
+// because the post is not anywhere a number could lead to until it is
+// approved. threadNo is the thread a reply was for, and 0 for a new thread.
+func heldResponse(board Board, threadNo int64) map[string]any {
+	resp := map[string]any{"held": true, "board": board.Slug}
+	if threadNo != 0 {
+		resp["thread_no"] = threadNo
+	}
+	return resp
 }
 
 // newPostResponse is the acknowledgement for a created post. It carries the
@@ -428,8 +534,11 @@ func (a *App) postCooldowns(limiter *cooldownLimiter, board Board, clientKey str
 }
 
 // notCoolingDown answers 429 for a post that flood control would refuse,
-// starting nothing: the first half of flood control, before the post's answer
-// is spent. allow is the second, once it is.
+// starting nothing: the first half of flood control. It runs before the
+// content rules read the post, so a client in a cooldown learns that and
+// nothing else: its post is not checked, and cannot be sent back or held,
+// until the cooldown has passed. It runs before the post's answer is spent,
+// too. allow is the second half, once it is.
 func (a *App) notCoolingDown(w http.ResponseWriter, cooldowns []cooldown) bool {
 	return a.waitedOut(w, "posting", cooldowns)
 }
@@ -493,6 +602,8 @@ func (a *App) fail(w http.ResponseWriter, r *http.Request, err error, msg string
 		writeError(w, http.StatusForbidden, "thread is archived")
 	case errors.Is(err, errImageLimit):
 		writeError(w, http.StatusForbidden, "image limit reached")
+	case errors.Is(err, errNotHeld):
+		writeError(w, http.StatusConflict, "post is not held")
 	case errors.Is(err, context.Canceled), errors.Is(r.Context().Err(), context.Canceled):
 		// The client went away; there is nobody left to answer.
 	default:
@@ -520,7 +631,7 @@ func postBody(w http.ResponseWriter, raw string, hasAttachment bool) (string, bo
 }
 
 func postSubject(w http.ResponseWriter, raw string) (string, bool) {
-	subject := strings.TrimSpace(collapseControl(strings.ReplaceAll(raw, "\n", " ")))
+	subject := normalizeSubject(raw)
 	if utf8.RuneCountInString(subject) > maxSubjectLen {
 		writeError(w, http.StatusBadRequest, "subject must be at most "+strconv.Itoa(maxSubjectLen)+" characters")
 		return "", false

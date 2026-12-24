@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -392,6 +393,106 @@ func TestAgeScreenIsNeverCalledVerification(t *testing.T) {
 	for _, want := range []string{"README.md", "AGENTS.md", "internal/app/web/app.js", "internal/app/web/index.html", "internal/app/web_test.go"} {
 		if !slices.Contains(scanned, want) {
 			t.Errorf("%s was not scanned", want)
+		}
+	}
+}
+
+// TestNarrowScrollMarginsMatchTheHeaderWrap pins the scroll margins that keep
+// what the page scrolls to — a heading jumped to, the field a block names, the
+// support panel — clear of the sticky header to the widths at which the header
+// is three rows tall: every width below the one where the board row moves up
+// beside the brand. Rules in a narrower block left those things hidden under
+// the header from 641 to 700px.
+func TestNarrowScrollMarginsMatchTheHeaderWrap(t *testing.T) {
+	body, err := fs.ReadFile(webFS(), "app.css")
+	if err != nil {
+		t.Fatalf("reading app.css: %v", err)
+	}
+	css := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(body), "")
+	m := regexp.MustCompile(`@media \(min-width: (\d+)px\) \{\s*\.board-nav \{[^}]*flex:`).FindStringSubmatch(css)
+	if m == nil {
+		t.Fatal("app.css: no min-width block that puts .board-nav beside the brand")
+	}
+	wide, _ := strconv.Atoi(m[1])
+
+	// marginRules holds, for each max-width block by its width, the
+	// selectors it gives a scroll-margin-top.
+	marginRules := map[int]map[string]bool{}
+	for _, loc := range regexp.MustCompile(`@media \(max-width: (\d+)px\) \{`).FindAllStringSubmatchIndex(css, -1) {
+		width, _ := strconv.Atoi(css[loc[2]:loc[3]])
+		depth, end := 1, loc[1]
+		for ; end < len(css) && depth > 0; end++ {
+			switch css[end] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+			}
+		}
+		for _, rule := range regexp.MustCompile(`([^{}]+)\{([^{}]*)\}`).FindAllStringSubmatch(css[loc[1]:end-1], -1) {
+			if !strings.Contains(rule[2], "scroll-margin-top") {
+				continue
+			}
+			for _, sel := range strings.Split(rule[1], ",") {
+				if marginRules[width] == nil {
+					marginRules[width] = map[string]bool{}
+				}
+				marginRules[width][strings.Join(strings.Fields(sel), " ")] = true
+			}
+		}
+	}
+	for _, sel := range []string{".page h2", ".form-notice", ".support-panel", `.post-form .fields input[type="text"]`,
+		".post-form .fields textarea"} {
+		if !marginRules[wide-1][sel] {
+			t.Errorf("app.css: %s has no scroll-margin-top in @media (max-width: %dpx), where the header wraps", sel, wide-1)
+		}
+		for width, sels := range marginRules {
+			if width != wide-1 && sels[sel] {
+				t.Errorf("app.css: %s has a scroll-margin-top in @media (max-width: %dpx), not where the header wraps (%dpx)",
+					sel, width, wide-1)
+			}
+		}
+	}
+}
+
+// The page's notice says why a post was refused: a cooldown, the captcha, no
+// answer. From the reply form of even a short thread the top of the page is out
+// of sight, on a phone and on a wide screen, so said there a refusal changed
+// nothing in view: the button's label flickered and no post appeared. So the
+// notice is in the header, which stays at the top of the screen, and a long one
+// scrolls inside itself, so that it can never cover the page.
+func TestTheNoticeIsInTheStickyHeader(t *testing.T) {
+	shell, err := fs.ReadFile(webFS(), "index.html")
+	if err != nil {
+		t.Fatalf("reading index.html: %v", err)
+	}
+	const notice = `<div class="notice" id="notice" role="alert" hidden></div>`
+	header := regexp.MustCompile(`(?s)<header class="site-header">.*?</header>`).Find(shell)
+	if !strings.Contains(string(header), notice) {
+		t.Errorf("index.html: the header does not hold the page's notice, %s:\n%s", notice, header)
+	}
+	if n := strings.Count(string(shell), `id="notice"`); n != 1 {
+		t.Errorf("index.html has %d elements with the notice's id, want one", n)
+	}
+
+	body, err := fs.ReadFile(webFS(), "app.css")
+	if err != nil {
+		t.Fatalf("reading app.css: %v", err)
+	}
+	css := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(string(body), "")
+	for selector, wants := range map[string][]string{
+		".site-header": {"position: sticky;", "top: 0;"},
+		".notice":      {"max-height: 40vh;", "overflow-y: auto;"},
+	} {
+		rules := regexp.MustCompile(`(?m)^\s*`+regexp.QuoteMeta(selector)+` \{([^}]*)\}`).FindAllStringSubmatch(css, -1)
+		if len(rules) != 1 {
+			t.Errorf("app.css has %d rules for %s alone, want one", len(rules), selector)
+			continue
+		}
+		for _, want := range wants {
+			if !strings.Contains(rules[0][1], want) {
+				t.Errorf("app.css: %s has no %q:\n%s", selector, want, rules[0][1])
+			}
 		}
 	}
 }

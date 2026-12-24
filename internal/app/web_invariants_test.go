@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // The client keeps promises the server cannot check: that the poster key and
@@ -265,15 +266,31 @@ const panelRedrawn = `const panel = el.main.querySelector('[data-action="forget-
 // as on screen, where a page kept for the form, or the form's next press if
 // that comes first, unless an image has been attached since, which is left for
 // the server to answer, then switches the picker off (blockRefusedPicker); and
-// it returns.
+// it returns. What the content rules said is kept as the way to say it in a
+// form (rulesAnswers) and has no words for the page's notice, but that a post
+// about wanting to die was sent back with where to get help is said there too,
+// wherever the reader went, unless the browser was forgotten since
+// (helpElsewhere, TestContentRulesAnswersReachTheFormOnScreen).
 const awayFromScreen = "if (!shown) { const imageRefused = limitReached || uploadsOff; " +
 	`const fileField = form.querySelector("[data-file-field]"); if (imageRefused && fileField) { clearFileField(fileField); } ` +
-	"const word = (on, text, image) => imageRefused ? errorMessage(err, { hasText: text, imageOff }) : " +
+	`const word = (on, text, image) => ruled ? "" : imageRefused ? errorMessage(err, { hasText: text, imageOff }) : ` +
 	"notice(imageOff, on, text, image); " +
-	"if (!imageRefused && !stoppedByForget) { " +
+	`if (ruled) { rulesAnswers.set(form, ruled); if (err.payload.outcome === "support" && !forgotten()) { ` + helpElsewhere +
+	" } } else if (!imageRefused && !stoppedByForget) { " +
 	`refusalNotices.set(form, { notice, replaced: replacedNow, off: imageOff, told: "", after: "" }); } ` +
 	"unsaidNotices.set(form, { " +
 	"word, focused, badgeRefused, imageRefused, limitReached, }); return; }"
+
+// helpElsewhere is the one thing the submit handler says on the page the reader
+// went to about a post refused while its form was off the screen: that a post
+// about wanting to die was not posted, and where to get help.
+const helpElsewhere = "showNotice(SUPPORT_ELSEWHERE);"
+
+// keptElsewhere keeps, for a post held for a moderator whose form was off the
+// screen when the answer came, that the form has something to be told, with
+// whether it had the focus at the press. It has no words of its own: they are
+// the content rules' (rulesAnswers).
+const keptElsewhere = `unsaidNotices.set(form, { word: () => "", focused, badgeRefused: false, imageRefused: false, limitReached: false });`
 
 // inOrder fails the test unless every one of steps occurs in src, each after
 // the one before it.
@@ -604,6 +621,292 @@ func TestEveryVerifyStateOffersToForgetTheBrowser(t *testing.T) {
 	offers := strings.Count(view, "${forgetBrowserHTML()}`;")
 	if returns < 4 || offers != returns {
 		t.Errorf("verifyViewHTML draws %d states and ends %d of them with forgetBrowserHTML(); want every one", returns, offers)
+	}
+}
+
+// A post about wanting to hurt yourself is answered once with where to get
+// help, and "Post anyway" sends the same post again with support_seen, which
+// takes it past that one step. The flag belongs to that one submission: the
+// submit handler reads it from the button that submitted and puts it on that
+// request, and nothing keeps it — not storage, not the draft, not a field or
+// attribute on the form — so the next post with the same words is asked
+// again, and no browser carries a standing mark that it has seen the help.
+func TestSupportSeenIsSentOnlyFromSubmitAndNeverKept(t *testing.T) {
+	script := appScript(t)
+	code := withoutComments(script)
+	submit := withoutComments(submitHandler(t, script))
+
+	// The wire name twice, both in the submit handler: a JSON post and a
+	// multipart one.
+	if n, in := strings.Count(code, "support_seen"), strings.Count(submit, "support_seen"); n != 2 || in != 2 {
+		t.Errorf(`"support_seen" appears %d times in app.js, %d of them in the submit handler; want twice, both there`, n, in)
+	}
+	for _, want := range []string{
+		`const supportSeen = Boolean(event.submitter && event.submitter.matches('[data-action="post-anyway"]'));`,
+		`payload.support_seen = true;`,
+		`data.set("support_seen", "1");`,
+	} {
+		if !strings.Contains(submit, want) {
+			t.Errorf("the submit handler no longer has %s", want)
+		}
+	}
+	// supportSeen is the submit handler's own, and lives no longer than it.
+	if n, in := strings.Count(code, "supportSeen"), strings.Count(submit, "supportSeen"); n != in || in == 0 {
+		t.Errorf("supportSeen appears %d times in app.js and %d in the submit handler; want every use there", n, in)
+	}
+	for _, line := range strings.Split(code, "\n") {
+		if !strings.Contains(line, "supportSeen") && !strings.Contains(line, "support_seen") {
+			continue
+		}
+		lower := strings.ToLower(line)
+		for _, keeper := range []string{"storage", "dataset", "setattribute", "cookie", "history", "draft", "indexeddb"} {
+			if strings.Contains(lower, keeper) {
+				t.Errorf("the support flag is kept somewhere: %s", strings.TrimSpace(line))
+			}
+		}
+	}
+	// The draft carried across a re-render knows nothing of the support step.
+	for _, name := range []string{"captureDraft", "restoreDraft", "keepUnsentDraft", "storageSet", "storageGet", "api"} {
+		if body := withoutComments(jsFunction(t, script, name)); strings.Contains(strings.ToLower(body), "support") {
+			t.Errorf("%s mentions the support step; the flag must not outlive one submission", name)
+		}
+	}
+	// The panel's button is what says which submission it is: a submit
+	// button with no name, so no form data carries it, and no field beside it.
+	panel := withoutComments(jsFunction(t, script, "supportPanelHTML"))
+	button := regexp.MustCompile(`<button[^>]*data-action="post-anyway"[^>]*>`).FindString(panel)
+	if button == "" || !strings.Contains(button, `type="submit"`) || strings.Contains(button, "name=") {
+		t.Errorf("Post anyway is no longer an unnamed submit button of the form: %q", button)
+	}
+	if strings.Contains(panel, "<input") {
+		t.Error("the support panel has a field, which every later submission would carry")
+	}
+}
+
+// "Post anyway" is a choice, made with the helplines on screen. The panel opens
+// where the button just pressed was, so the second click of a double click on
+// Post reply landed on Post anyway, and a post about wanting to die went up
+// before anyone could have read where to get help. So a press on the panel, or
+// on the form's notice, within VERIFY_SETTLE_MS of its opening is let go: its
+// click, before the page's click listener handles anything, and its mousedown,
+// which would move the focus off the panel's heading
+// (TestVerifyButtonsLetGoAPressAimedAtTheStepBefore holds both listeners). The
+// notice of a held post is covered as well as the panel, since a press on its
+// link leaves the one page that says the post arrived. And Enter in a one-line
+// field presses a form's first submit button, which is Post anyway while the
+// panel is open, so it presses nothing then. CI runs no browser, so this reads
+// the script.
+func TestPostAnywayIsNeverPressedByAccident(t *testing.T) {
+	script := appScript(t)
+	code := withoutComments(script)
+
+	// Both answers note when they opened, last, in the clock an event's
+	// timeStamp is read in, and before either has, no press is let go.
+	const noted = "contentAnswerAt = performance.now();"
+	if !strings.Contains(code, "\nlet contentAnswerAt = -Infinity;\n") {
+		t.Error("contentAnswerAt does not start with no answer given, at no time")
+	}
+	for _, name := range []string{"showSupport", "showFormNotice"} {
+		if body := jsLines(jsFunction(t, script, name)); len(body) < 2 || body[len(body)-2] != noted {
+			t.Errorf("%s does not end by noting when the answer opened", name)
+		}
+	}
+	// The declaration, the two that move it, and pressedTooSoon, which reads it.
+	if n := strings.Count(code, "contentAnswerAt"); n != 4 {
+		t.Errorf("app.js names contentAnswerAt %d times; want four", n)
+	}
+
+	// What pressedTooSoon looks for is what the two draw.
+	if !strings.Contains(jsFunction(t, script, "showSupport"), `panel.dataset.support = "";`) {
+		t.Error("the support panel is no longer marked data-support, which pressedTooSoon looks for")
+	}
+	if !strings.Contains(jsFunction(t, script, "formHTML"), " data-form-notice ") {
+		t.Error("the form's notice is no longer marked data-form-notice, which pressedTooSoon looks for")
+	}
+
+	// It is asked before any button of the page is handled, Go back included.
+	listener := withoutComments(pageClickListener(t, script))
+	guard, first := strings.Index(listener, "if (pressedTooSoon(event)) {"), strings.Index(listener, "event.target.closest(")
+	if guard < 0 || first < guard {
+		t.Error("the page's click listener handles a button before it lets go a press aimed at what was there before")
+	}
+
+	const enter = "\nel.main.addEventListener(\"keydown\", (event) => {\n" +
+		"  const box = event.key === \"Enter\" && event.target.closest('input:not([type=\"file\"])');\n" +
+		"  if (box && box.form?.querySelector(\"[data-support]\")) {\n" +
+		"    event.preventDefault();\n" +
+		"  }\n" +
+		"});\n"
+	if !strings.Contains(code, enter) {
+		t.Errorf("Enter in a one-line field presses Post anyway while the support panel is open; want\n%s", enter)
+	}
+}
+
+// The posting form reads the content rules' answers by the server's own words:
+// the two refusal outcomes, the block rules it has sentences for, the held
+// acknowledgement, and support_seen in the encodings submit sends it in. If
+// they drifted apart, a post with crisis language could not be made from the
+// page at all, and a held post would send its poster to a page without it.
+func TestClientReadsTheContentRulesAnswersTheServerGives(t *testing.T) {
+	script := appScript(t)
+	code := withoutComments(script)
+	for _, want := range []string{
+		`outcome === "support"`, `outcome === "block"`, `err.payload.outcome === "block"`,
+		`case "` + ruleContact + `":`, `case "` + ruleIDNumber + `":`, `created.held`,
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("app.js no longer reads %s", want)
+		}
+	}
+
+	h := testServer(t, nil)
+	h.addBoard("words")
+	thread := h.createThread("words", "", "", "a thread")
+	replies := repliesPath("words", thread.ThreadNo)
+
+	status, out := h.postJSON(replies, map[string]any{"name": "", "body": "call me on 9876543210", "badge": false, "sage": false})
+	if status != http.StatusUnprocessableEntity || out["outcome"] != "block" || out["rule"] != ruleContact ||
+		out["field"] != "body" || out["match"] != "9876543210" {
+		t.Errorf("a phone number: %d %v, want 422 block contact in body", status, out)
+	}
+
+	// What submit sends: the form as JSON, and as multipart with an image.
+	crisis := map[string]any{"name": "", "body": "i want to die", "badge": false, "sage": false}
+	if status, out := h.postJSON(replies, crisis); status != http.StatusUnprocessableEntity || out["outcome"] != "support" {
+		t.Errorf("crisis language: %d %v, want 422 support", status, out)
+	}
+	crisis["support_seen"] = true
+	if status, out := h.postJSON(replies, crisis); status != http.StatusCreated {
+		t.Errorf("crisis language with support_seen: %d %v, want 201", status, out)
+	}
+	fields := map[string]string{"name": "", "body": "i want to die"}
+	if status, out := h.uploadMap(replies, fields, "pic.png", pngBytes(t, 24, 24)); status != http.StatusUnprocessableEntity || out["outcome"] != "support" {
+		t.Errorf("multipart crisis language: %d %v, want 422 support", status, out)
+	}
+	fields["support_seen"] = "1"
+	if status, out := h.uploadMap(replies, fields, "pic.png", pngBytes(t, 24, 24)); status != http.StatusCreated {
+		t.Errorf(`multipart crisis language with support_seen "1": %d %v, want 201`, status, out)
+	}
+
+	status, out = h.postJSON(threadsPath("words"), map[string]any{"name": "", "body": "how old are you? dm me", "badge": false, "subject": ""})
+	if status != http.StatusAccepted || out["held"] != true || out["no"] != nil {
+		t.Errorf("a held thread: %d %v, want 202 held with no number", status, out)
+	}
+
+	// A match too long to quote whole ends in an ellipsis, which pointAtMatch
+	// takes off before it looks for the text and then selects to the end of
+	// the run, so the whole of a long link is selected rather than its start.
+	link := "https://discord.gg/" + strings.Repeat("abcdefghij", 10)
+	status, out = h.postJSON(replies, map[string]any{"name": "", "body": "come chat " + link + " now", "badge": false, "sage": false})
+	match, _ := out["match"].(string)
+	if status != http.StatusUnprocessableEntity || !strings.HasSuffix(match, "…") ||
+		!strings.HasPrefix(link, strings.TrimSuffix(match, "…")) || utf8.RuneCountInString(match) > maxMatchLen {
+		t.Errorf("a long link: %d %v, want 422 with the link's start and an ellipsis, at most %d characters", status, out, maxMatchLen)
+	}
+	point := withoutComments(jsFunction(t, script, "pointAtMatch"))
+	for _, want := range []string{`endsWith("…")`, `slice(0, -1)`, `/^\S*/.exec(input.value.slice(end))`} {
+		if !strings.Contains(point, want) {
+			t.Errorf("pointAtMatch no longer reads a cut match: missing %s", want)
+		}
+	}
+	// The copy it selects is the one the server counted (matchOccurrence):
+	// the quote's words with any whitespace between, every search one
+	// character on from the last place found, and the occurrence'th.
+	for _, want := range []string{
+		`{ field: where, match, occurrence }`, `words.join("\\s+"), "g")`, `search.lastIndex = next.index + 1;`,
+		`occurrence + 1`,
+	} {
+		if !strings.Contains(point, want) {
+			t.Errorf("pointAtMatch no longer selects the copy the server refused: missing %s", want)
+		}
+	}
+	if strings.Contains(point, "indexOf(") {
+		t.Error("pointAtMatch searches with indexOf, which finds the first copy whichever the server refused")
+	}
+	// The sentence is the server's, which says what it found: a request to
+	// talk on another app is not a contact detail.
+	blocked := withoutComments(jsFunction(t, script, "blockedMessage"))
+	if !strings.Contains(blocked, "{ error, rule, field: where, match }") || !strings.Contains(blocked, "${error.trim()}") {
+		t.Error("blockedMessage no longer shows the server's sentence for what it found")
+	}
+	status, out = h.postJSON(replies, map[string]any{"name": "", "body": "what's your insta?", "badge": false, "sage": false})
+	if msg, _ := out["error"].(string); status != http.StatusUnprocessableEntity || out["rule"] != ruleContact ||
+		!strings.Contains(msg, "asks people to talk on another app") {
+		t.Errorf("an ask: %d %v, want a contact block whose sentence says it is an ask", status, out)
+	}
+	// focus() takes a field under the sticky header for one in view; on a
+	// phone the header is three rows deep, and the Name field is right under
+	// it.
+	if !strings.Contains(point, "revealClearOfHeader(input)") {
+		t.Error("pointAtMatch no longer brings the field out from under the sticky header")
+	}
+	// So does Go back on the support panel: closing the panel shortens the
+	// page, which can leave the message under the header, where a plain
+	// focus() does not scroll.
+	opener := `const supportBack = event.target.closest('[data-action="support-back"]');`
+	i := strings.Index(script, opener)
+	if i < 0 {
+		t.Fatal("app.js has no Go back handler for the support panel; this test reads it")
+	}
+	back := withoutComments(script[i:])
+	back = back[:strings.Index(back, "return;")]
+	if !strings.Contains(back, "message.focus({ preventScroll: true });") || !strings.Contains(back, "revealClearOfHeader(message);") {
+		t.Error("Go back on the support panel no longer brings the message out from under the sticky header")
+	}
+}
+
+// The content rules answer in the form, and a form can be replaced while its
+// post is on its way: main's redraws carry a held form into the page they draw
+// (restoreDraft), or read a form answered meanwhile for its values. An answer
+// left in the old form would be seen by nobody: a held reply looks unsent and is
+// posted twice, and a block or the support panel never shows. So every answer of
+// the rules is kept with the form as a way to say it (rulesAnswers), whether the
+// form was on screen or not, and both redraws say it in the form they leave on
+// screen. A form that has left the page for good is not told, so a held post and
+// a post about wanting to die are also said in the page's notice, neither in a
+// browser forgotten since.
+func TestContentRulesAnswersReachTheFormOnScreen(t *testing.T) {
+	script := appScript(t)
+	submit := withoutComments(submitHandler(t, script))
+	for _, want := range []string{
+		"    const kept = rulesAnswer({ created, isThread });\n    if (kept) {\n      button.textContent = label;\n      rulesAnswers.set(form, kept);\n    }\n",
+		"        if (!forgotten()) {\n          showNotice(HELD_ELSEWHERE);\n        }\n",
+		"    if (kept) {\n      kept(form);\n      rulesAnswers.set(form, kept);\n",
+		"    const ruled = rulesAnswer({ err, isThread, hasText, imageOff });\n",
+		"      if (ruled) {\n        rulesAnswers.set(form, ruled);\n        if (err.payload.outcome === \"support\" && !forgotten()) {\n          showNotice(SUPPORT_ELSEWHERE);\n",
+		"    if (ruled) {\n      ruled(form);\n      rulesAnswers.set(form, ruled);\n      return;\n    }\n",
+	} {
+		if !strings.Contains(submit, want) {
+			t.Errorf("the submit handler no longer has:\n%s", want)
+		}
+	}
+	// A press starts afresh: nothing an earlier one was told is said again.
+	pressed := strings.Index(submit, "  rulesAnswers.delete(form);\n  clearFormNotice(form);\n")
+	if sent := strings.Index(submit, "await sendWithCaptcha("); pressed < 0 || sent < pressed {
+		t.Error("a press no longer takes off what the content rules said of the one before")
+	}
+	// A held post goes nowhere: it has no number, and is not on the page.
+	if held, away := strings.Index(submit, "      kept(form);\n"), strings.Index(submit, "await navigate("); held < 0 || away < held ||
+		!strings.Contains(submit[held:away], "return;") {
+		t.Error("a held post is navigated to, though it has no number and nothing shows it")
+	}
+	for name, want := range map[string]string{
+		"restoreDraft": "  const ruled = answeredForm && !forgotten && rulesAnswers.get(answeredForm);\n  if (ruled) {\n    ruled(form);\n",
+		"render":       "      const ruled = unsaid && rulesAnswers.get(draft.held);\n      if (ruled) {\n        ruled(draft.held);\n",
+	} {
+		if body := withoutComments(jsFunction(t, script, name)); !strings.Contains(body, want) {
+			t.Errorf("%s no longer says the content rules' answer in the form it leaves on screen", name)
+		}
+	}
+	if body := withoutComments(jsFunction(t, script, "closeSupport")); !strings.Contains(body, "rulesAnswers.delete(form);") {
+		t.Error("a support panel the poster closed is opened again by a redraw")
+	}
+	answer := withoutComments(jsFunction(t, script, "rulesAnswer"))
+	for _, want := range []string{"created.held", "showFormNotice(form, heldNoticeHTML(isThread), { info: true });",
+		"showSupport(form, payload.error)", "pointAtMatch(form, payload);"} {
+		if !strings.Contains(answer, want) {
+			t.Errorf("rulesAnswer no longer has %s", want)
+		}
 	}
 }
 
@@ -1230,8 +1533,11 @@ func TestARequestGoesOnlyFromAFormOnScreen(t *testing.T) {
 	// for it or taken out when there is none (offerHeldBadge), and /verify
 	// there showing the refused badge's panel is drawn again, as for any change
 	// of the page's badge (TestAFormSendsOnlyTheBadgeItWasDrawnFor).
+	// The one thing it says there is where to get help, for a post about
+	// wanting to die (helpElsewhere).
 	before := catch[:max(strings.Index(catch, "if (!shown) {"), 0)] + away
 	before = strings.Replace(before, panelRedrawn, "", 1)
+	before = strings.Replace(before, helpElsewhere, "", 1)
 	for _, banned := range []string{"showNotice(", "navigate(", "reset(", "el.main", "redrawThreadCounts(", "state.thread", "blockFileField("} {
 		if strings.Contains(before, banned) {
 			t.Errorf("the submit handler's refusal uses %s before it knows the form is still on screen", banned)
@@ -1307,7 +1613,8 @@ func TestARequestGoesOnlyFromAFormOnScreen(t *testing.T) {
 		"if (form.dataset.verify) { await submitVerification(form); return; } const owed = takeUnsaidNotice(form); "+
 			`const image = field(form, "image"); if (owed && owed.imageRefused && !(image && image.files.length)) { `+
 			"blockRefusedPicker(form, owed.limitReached); } presses.set(form, (presses.get(form) ?? 0) + 1); "+
-			"refocusedForms.delete(form); refusalNotices.delete(form); const button = ",
+			"refocusedForms.delete(form); refusalNotices.delete(form); rulesAnswers.delete(form); clearFormNotice(form); "+
+			"const supportSeen = ",
 		"const focused = form.contains(document.activeElement); const release = holdForm(form);",
 		"} catch (err) {", `const box = field(form, "body");`, "const said = (off, on, text, image) =>",
 		"const notice = (off, on = form, text = hasText, image = hasImage) =>",
@@ -1324,21 +1631,28 @@ func TestARequestGoesOnlyFromAFormOnScreen(t *testing.T) {
 		"node.value = draft[name];",
 		"if (badge) badge.checked = same; if (ticked && !same && !(unsaid && unsaid.badgeRefused)) {",
 		"const refused = answeredForm ? refusalNotices.get(answeredForm) : undefined; const text = Boolean(draft.body.trim()); "+
-			`const words = unsaid ? unsaid.word(form, text, Boolean(draft.file)) : ""; if (unsaid) { showNotice(words); }`,
+			`const words = unsaid ? unsaid.word(form, text, Boolean(draft.file)) : ""; if (words) { showNotice(words); }`,
 		`const refusal = answeredForm && draft.file ? pickerRefusal(form) : ""; if (refusal && unsaid && unsaid.imageRefused) { } `+
 			"else if (refusal && !unchanged) {",
 		"if (details && (draft.open || draft.body || draft.file)) { details.open = true; } "+
 			"const focused = unsaid ? unsaid.focused : refused && refused.unsent ? refusalNotices.has(form) : "+
 			"refocusedForms.has(answeredForm); "+
 			"if (focused && (!document.activeElement || document.activeElement === document.body)) { "+
-			`form.querySelector('button[type="submit"]')?.focus({ preventScroll: true }); } }`,
+			`form.querySelector('button[type="submit"]')?.focus({ preventScroll: true }); } `+
+			// What the content rules said is said in the form, last, unless
+			// the browser has been forgotten since
+			// (TestContentRulesAnswersReachTheFormOnScreen).
+			"const ruled = answeredForm && !forgotten && rulesAnswers.get(answeredForm); "+
+			"if (ruled) { ruled(form); rulesAnswers.set(form, ruled); } }",
 	)
 	if code := withoutComments(script); !strings.Contains(code, "\nconst unsaidNotices = new WeakMap();\n") ||
-		strings.Count(code, "unsaidNotices") != 5 || strings.Count(code, "takeUnsaidNotice(") != 4 ||
-		strings.Count(restored, "unsaid") != 11 || strings.Count(code, "focused,") != 1 {
-		t.Error("unsaidNotices is no longer only declared, kept by the submit handler for a form off the screen, read " +
-			"by captureDraft and taken out at its next press, by restoreDraft and by a kept page's failed redraw, or " +
-			"restoreDraft reads it for something besides the notice, the badge, the image, the notice's match and the focus")
+		strings.Count(code, "unsaidNotices") != 6 || strings.Count(code, "takeUnsaidNotice(") != 4 ||
+		strings.Count(restored, "unsaid") != 10 || strings.Count(code, "focused,") != 2 ||
+		strings.Count(code, keptElsewhere) != 1 {
+		t.Error("unsaidNotices is no longer only declared, kept by the submit handler for a form off the screen, refused " +
+			"or its post held for a moderator, read by captureDraft and taken out at its next press, by restoreDraft and " +
+			"by a kept page's failed redraw, or restoreDraft reads it for something besides the notice, the badge, the " +
+			"image, the notice's match and the focus")
 	}
 	if code := withoutComments(script); !strings.Contains(code, "\nconst refocusedForms = new WeakSet();\n") ||
 		strings.Count(code, "refocusedForms") != 4 {
@@ -1370,8 +1684,19 @@ func TestARequestGoesOnlyFromAFormOnScreen(t *testing.T) {
 	// screen (offerHeldBadge). Its form gone, the confirmation draws /verify
 	// again where the reader is on /verify, unless they have drawn another
 	// step there by the time the page has asked the server (renderVerify).
+	//
+	// A post held for a moderator has gone nowhere the reader could see, so it
+	// is said in its form, or on the page the reader went to, and kept to be
+	// said by a redraw that brings the form back
+	// (TestContentRulesAnswersReachTheFormOnScreen).
 	inOrder(t, "the submit handler", submit, "() => onScreen() && !forgotten(), );", "form.reset();",
-		"release(false); if (!onScreen()) { return; } await navigate(")
+		"release(false); const kept = rulesAnswer({ created, isThread }); "+
+			"if (kept) { button.textContent = label; rulesAnswers.set(form, kept); } "+
+			"if (!onScreen()) { if (kept) { "+keptElsewhere+" if (!forgotten()) { showNotice(HELD_ELSEWHERE); } } return; } "+
+			"if (kept) { kept(form); rulesAnswers.set(form, kept); "+
+			"if (focused && (!document.activeElement || document.activeElement === document.body)) { "+
+			`form.querySelector('.actions button[type="submit"]')?.focus({ preventScroll: true }); } return; } `+
+			"await navigate(")
 	inOrder(t, "submitVerification", verify,
 		"onScreen, );", `verifyStep = { step: "code", label: sent.label || "" }; if (!onVerifyPage()) return; drawVerifyStep();`,
 		`await api("/api/verify/confirm"`,
@@ -1488,19 +1813,25 @@ func TestForgettingTheBrowserCancelsWhatIsOnItsWay(t *testing.T) {
 	}
 	// What the page holds goes with it: the badge it read, the note about a
 	// lost one, the code step, its own poster key, what it noted it stored,
-	// and from every posting form on screen the name it was drawn with and the
-	// option to post with the badge, which names the institution.
+	// and from every posting form on screen the name it was drawn with, the
+	// option to post with the badge, which names the institution, and what the
+	// content rules said there, which can quote the name. So does the page's
+	// notice that a post written here is held, or did not go up and where help
+	// is, which is no business of whoever sits at the browser next.
 	page := squash(withoutComments(jsFunction(t, script, "forgetOnThisPage")))
 	if !strings.Contains(page, `{ browserForgets += 1; state.verification.badge = null; badgeLost = ""; `+
 		`verifyStep = { step: "email", label: "" }; pagePosterKey = ""; storedHere.clear(); `+
-		`for (const form of el.main.querySelectorAll("form[data-kind]")) { forgetForm(form); } }`) {
+		`for (const form of el.main.querySelectorAll("form[data-kind]")) { forgetForm(form); } `+
+		`if ([HELD_ELSEWHERE, SUPPORT_ELSEWHERE].some((words) => noticeSaid().includes(words))) { clearNotice(); } }`) {
 		t.Error("forgetOnThisPage no longer drops everything the page holds that the forget covers")
 	}
 	if forget := squash(withoutComments(jsFunction(t, script, "forgetForm"))); forget != `function forgetForm(form) { `+
 		`const name = field(form, "name"); if (name) { name.defaultValue = ""; name.value = ""; } `+
-		`badgeWithdrawn.delete(form); drawBadgeOption(form); forgottenAt.set(form, browserForgets); rewordRefusal(form); }` {
-		t.Errorf("forgetForm no longer empties a form's Name and takes out its badge option and any note on it, "+
-			"noting the forget it did and wording again a refusal the form was told: %s", forget)
+		`badgeWithdrawn.delete(form); drawBadgeOption(form); `+
+		`if (!form.querySelector("[data-support]")) { rulesAnswers.delete(form); clearFormNotice(form); } `+
+		`forgottenAt.set(form, browserForgets); rewordRefusal(form); }` {
+		t.Errorf("forgetForm no longer empties a form's Name and takes out its badge option, any note on it and what "+
+			"the content rules said there, noting the forget it did and wording again a refusal the form was told: %s", forget)
 	}
 	// A held form a redraw has taken off the screen, while a post link's
 	// lookup draws its skeleton say, is out of the forget's reach, so the
@@ -1542,7 +1873,11 @@ func TestForgettingTheBrowserCancelsWhatIsOnItsWay(t *testing.T) {
 	inOrder(t, "drawBadgeOption", drop,
 		`const held = state.verification.badge; const number = held ? held.number : ""; `+
 			`const slot = form.querySelector("[data-badge-option]"); if (!slot || slot.dataset.badgeOption === number) return false;`,
-		"const focused = slot.contains(document.activeElement); slot.dataset.badgeOption = number; slot.innerHTML = badgeOptionHTML(held);",
+		// An open support panel goes with a ticked box it hides
+		// (TestPostingFormSendsOnlyTheBadgeItNames).
+		`const panel = ticked ? form.querySelector("[data-support]") : null; `+
+			"const focused = slot.contains(document.activeElement) || Boolean(panel && panel.contains(document.activeElement)); "+
+			"if (panel) closeSupport(form); slot.dataset.badgeOption = number; slot.innerHTML = badgeOptionHTML(held);",
 		`const check = form.querySelector("[data-check-hint]"); if (check) check.textContent = held ? CHECK_HINT_WITH_BADGE : CHECK_HINT;`,
 		`const next = drawn || form.querySelector('button[type="submit"]'); `+
 			"if (focused && next) next.focus({ preventScroll: true }); return ticked; }",
@@ -1647,7 +1982,8 @@ func TestForgettingTheBrowserCancelsWhatIsOnItsWay(t *testing.T) {
 	if mark != `function notSent() { const err = new Error("not sent"); err.notSent = true; return err; }` ||
 		strings.Count(code, "notSent") != 8 || strings.Count(verify, "if (err.notSent) {") != 1 ||
 		strings.Count(send, "throw notSent();") != 2 || strings.Count(code, "notSent()") != 3 ||
-		strings.Count(refused, "err.notSent") != 2 || strings.Count(send, "new Error(") != 0 || strings.Count(refused, "showNotice(") != 3 ||
+		strings.Count(refused, "err.notSent") != 2 || strings.Count(send, "new Error(") != 0 ||
+		strings.Count(refused, helpElsewhere) != 1 || strings.Count(refused, "showNotice(") != 4 ||
 		strings.Count(squash(withoutComments(jsFunction(t, script, "errorMessage"))), "err.notSent") != 1 {
 		t.Error("an error sendWithCaptcha throws for a request it did not send, before a send or in place of the " +
 			"second, is no longer marked, or no longer answered by the submit handler, errorMessage for a form " +
@@ -2322,8 +2658,7 @@ func TestAPendingFormIsHeld(t *testing.T) {
 	// this one's place; a /verify form, which no redraw carries, is released
 	// without the refocus (below). The page does not scroll to the button: a
 	// reader who scrolled away meanwhile, which leaves the focus lost, stays
-	// where they are, whether or not that is the top of the page, where the
-	// notice is.
+	// where they are, and the notice, in the sticky header, is in view there.
 	inOrder(t, "holdForm", hold,
 		"const focused = form.contains(document.activeElement);",
 		"control.disabled = true;",
@@ -2615,7 +2950,11 @@ func TestAHeldFormSurvivesARedrawOfItsPage(t *testing.T) {
 			`const after = [unsaid ? said : refused.after, message].filter(Boolean).join(" "); `+
 			"refusalNotices.set(draft.held, { ...refused, told, after }); } "+
 			"if (unsaid && unsaid.focused && (!document.activeElement || document.activeElement === document.body)) { "+
-			`draft.held.querySelector('button[type="submit"]')?.focus({ preventScroll: true }); } return; }`,
+			`draft.held.querySelector('button[type="submit"]')?.focus({ preventScroll: true }); } `+
+			// What the content rules said of it is said in the form
+			// (TestContentRulesAnswersReachTheFormOnScreen).
+			"const ruled = unsaid && rulesAnswers.get(draft.held); "+
+			"if (ruled) { ruled(draft.held); rulesAnswers.set(draft.held, ruled); } return; }",
 		"leavePage(); el.main.innerHTML = emptyStateHTML(message, board);",
 		"} finally {",
 		"if (!overtaken(route) && window.location.pathname + window.location.search === requested) { "+
@@ -2899,10 +3238,13 @@ func TestCaptchaRefusalSaysWhatTheFormStillHolds(t *testing.T) {
 		t.Errorf("blockRefusedPicker no longer switches the picker off with the refusal's reason and redraws the thread's "+
 			"counts, or is called besides on screen, on a kept page and at the next press: %s", block)
 	}
-	if strings.Count(refused, "showNotice(") != 3 || strings.Count(refused, "body.trim()") != 0 ||
-		strings.Count(code, "imageTakenOff(") != 5 {
-		t.Error("the submit handler words a refusal somewhere besides the three notices this test reads, or from the text pressed, " +
-			"or something besides it and restoreDraft says an image was taken off")
+	if strings.Count(refused, helpElsewhere) != 1 || strings.Count(refused, "showNotice(") != 4 ||
+		strings.Count(refused, "body.trim()") != 0 || strings.Count(code, "imageTakenOff(") != 6 ||
+		!strings.Contains(squash(withoutComments(jsFunction(t, script, "rulesAnswer"))),
+			"showFormNotice(form, esc(imageTakenOff(errorMessage(err), imageOff, { hasText, isThread })));") {
+		t.Error("the submit handler words a refusal somewhere besides the three notices this test reads and where to get help " +
+			"for a form off the screen, or from the text pressed, or something besides it, the content rules' block and " +
+			"restoreDraft says an image was taken off")
 	}
 	// A held form answered while a redraw of its page loaded, refused before
 	// the redraw drew, is read like any draft, and an image the new page takes
@@ -2986,10 +3328,12 @@ func TestARefusalOnScreenIsWordedAgainForWhatChanges(t *testing.T) {
 			"now, taking off a note for the badge and a refusal that no longer holds: %s", reword)
 	}
 	// Called where the badge box is drawn again, the browser forgotten, and the
-	// form drawn again by a redraw, and nowhere else.
+	// form drawn again by a redraw, and nowhere else. The words on screen are
+	// read by forgetOnThisPage too, which takes off what the content rules said
+	// of a post (TestContentRulesAnswersReachTheFormOnScreen).
 	if forget := squash(withoutComments(jsFunction(t, script, "forgetForm"))); !strings.HasSuffix(forget,
-		"badgeWithdrawn.delete(form); drawBadgeOption(form); forgottenAt.set(form, browserForgets); rewordRefusal(form); }") ||
-		strings.Count(code, "rewordRefusal(") != 4 || strings.Count(code, "noticeSaid()") != 5 || strings.Count(code, "formHolds(") != 3 {
+		"clearFormNotice(form); } forgottenAt.set(form, browserForgets); rewordRefusal(form); }") ||
+		strings.Count(code, "rewordRefusal(") != 4 || strings.Count(code, "noticeSaid()") != 6 || strings.Count(code, "formHolds(") != 3 {
 		t.Error("rewordRefusal is no longer called by forgetForm, once the form is forgotten, by withdrawBadgeOption and " +
 			"by restoreDraft alone, or the words on screen or what a form holds are read somewhere new")
 	}
@@ -3455,6 +3799,7 @@ func TestVerifyCodeBoxShowsWhileACodeIsPending(t *testing.T) {
 		"offerHeldBadge":          "TestCaptchaIsAskedForOnlyWhenSomeoneWrites",
 		"withdrawBadgeOption":     "TestABadgeTakenFromUnderAFormIsSaidAtItsNextPress",
 		"drawBadgeOption":         "TestPostingFormSendsOnlyTheBadgeItNames",
+		"closeSupport":            "this test",
 		"badgeOffered":            "TestPostingFormSendsOnlyTheBadgeItNames",
 		"badgeOptionHTML":         "this test",
 		"storageGet":              "this test",
@@ -3559,6 +3904,27 @@ func TestVerifyCodeBoxShowsWhileACodeIsPending(t *testing.T) {
 		{"esc", []string{
 			"function esc(value) {",
 			`return String(value ?? "").replace(/[&<>"']/g, (c) => ESCAPES[c]);`,
+			"}",
+		}},
+		// drawBadgeOption calls it, for a posting form whose support panel
+		// hides the badge box it draws over: it takes out that panel and
+		// nothing else, reads no badge, and the Verify page has no such panel.
+		{"closeSupport", []string{
+			"function closeSupport(form) {",
+			`const panel = form && form.querySelector("[data-support]");`,
+			"if (!panel) {",
+			"return;",
+			"}",
+			"const focused = panel.contains(document.activeElement);",
+			"panel.remove();",
+			"rulesAnswers.delete(form);",
+			`const actions = form.querySelector(".actions");`,
+			"if (actions) {",
+			"actions.hidden = false;",
+			"}",
+			"if (focused) {",
+			`form.querySelector('.actions button[type="submit"]')?.focus({ preventScroll: true });`,
+			"}",
 			"}",
 		}},
 		{"focusHash", []string{
@@ -4313,7 +4679,7 @@ func TestClientKnowsWhenNoCodeIsPending(t *testing.T) {
 	status, out := h.confirmCode("123456")
 	check("NO_CODE_PENDING", http.StatusBadRequest, status, out.Error)
 
-	if status, out := h.requestCode("late@iitb.ac.in"); status != http.StatusAccepted {
+	if status, out := h.requestCode("madeup.late@iitb.ac.in"); status != http.StatusAccepted {
 		t.Fatalf("request code: %d %s", status, out.Error)
 	}
 	sent := h.mail.last(t)
@@ -4321,7 +4687,7 @@ func TestClientKnowsWhenNoCodeIsPending(t *testing.T) {
 	status, out = h.confirmCode(sent.Code)
 	check("CODE_EXPIRED", http.StatusBadRequest, status, out.Error)
 
-	if status, out := h.requestCode("guess@iitb.ac.in"); status != http.StatusAccepted {
+	if status, out := h.requestCode("madeup.guess@iitb.ac.in"); status != http.StatusAccepted {
 		t.Fatalf("request code: %d %s", status, out.Error)
 	}
 	sent = h.mail.last(t)
@@ -4374,7 +4740,7 @@ func TestAnExpiredCodeIsSaidToHaveExpired(t *testing.T) {
 	script := appScript(t)
 	h := verifyServer(t, nil)
 
-	if status, out := h.requestCode("late@iitb.ac.in"); status != http.StatusAccepted {
+	if status, out := h.requestCode("madeup.late@iitb.ac.in"); status != http.StatusAccepted {
 		t.Fatalf("request code: %d %s", status, out.Error)
 	}
 	sent := h.mail.last(t)
@@ -4652,8 +5018,9 @@ func TestVerifyStepIsDrawnForAReaderArriving(t *testing.T) {
 // When the server drops the code being typed, the code box gives way to the
 // address step, and the reason is said in that step: at the top of its form,
 // where the box was, read out with the address field and scrolled into view.
-// Said only in the notice, it was a screen above the form on a phone, so the
-// box turned into an empty address form with nothing on screen to say why.
+// Said only in the page's notice, which was then at the top of the page and a
+// screen above the form on a phone, it left an empty address form with nothing
+// in view to say why.
 func TestEndedCodeSaysWhyWhereTheBoxWas(t *testing.T) {
 	script := appScript(t)
 	notes := regexp.MustCompile(`(?s)\nconst CODE_ENDED_NOTES = \{\n(.*?)\n\};\n`).FindStringSubmatch(script)
@@ -4853,15 +5220,20 @@ func TestVerifyButtonsLetGoAPressAimedAtTheStepBefore(t *testing.T) {
 	// a click leaves the box as it was. Its mousedown is let go too, so the
 	// focus stays where the step just drawn put it: the button the press
 	// landed on took it otherwise, and on a wide screen that was Forget this
-	// browser, for the reader's next Enter to press.
+	// browser, for the reader's next Enter to press. A press on what the
+	// content rules just answered in a posting form is let go the same way
+	// (TestPostAnywayIsNeverPressedByAccident).
 	if got, want := jsLines(jsFunction(t, script, "pressedTooSoon")), []string{
 		"function pressedTooSoon(event) {",
-		"const aimed = event.target.closest(VERIFY_MOVES) || event.target.closest(VERIFY_ATTESTATION);",
-		"return !!aimed && event.timeStamp - verifyShown.at < VERIFY_SETTLE_MS;",
+		"const moved = event.target.closest(VERIFY_MOVES) || event.target.closest(VERIFY_ATTESTATION);",
+		`const answer = event.target.closest("[data-support], [data-form-notice]");`,
+		"const since = moved ? verifyShown.at : answer ? contentAnswerAt : -Infinity;",
+		"return event.timeStamp - since < VERIFY_SETTLE_MS;",
 		"}",
 	}; !slices.Equal(got, want) {
 		t.Errorf("pressedTooSoon runs\n\t%s\nwant it to say whether a press is on one of the Verify page's buttons, "+
-			"or on its attestation, within VERIFY_SETTLE_MS of a step being drawn:\n\t%s",
+			"or on its attestation, within VERIFY_SETTLE_MS of a step being drawn, or on the content rules' answer "+
+			"that soon after it opened:\n\t%s",
 			strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
 	}
 	for _, name := range []string{"VERIFY_MOVES", "VERIFY_ATTESTATION"} {
@@ -4928,7 +5300,11 @@ func TestVerifyButtonsLetGoAPressAimedAtTheStepBefore(t *testing.T) {
 	// (TestVerifyStepsAreShownClearOfTheHeader): showVerifyField,
 	// showHeldBadge, confirmBrowserForgotten and Forget this credential's
 	// branch of the page's click listener. A new place that scrolls it is one
-	// to ask whether it moves a step already on screen, as a refusal does.
+	// to ask whether it moves a step already on screen, as a refusal does. Two
+	// places scroll a posting form instead, which the Verify page does not
+	// have: pointAtMatch, to the text the content rules sent back, and Go
+	// back's branch of the click listener, to the message under the support
+	// panel it closed (TestClientReadsTheContentRulesAnswersTheServerGives).
 	var scrollers []string
 	for name, callees := range jsCallGraph(t, script) {
 		if callees["revealClearOfHeader"] {
@@ -4936,15 +5312,16 @@ func TestVerifyButtonsLetGoAPressAimedAtTheStepBefore(t *testing.T) {
 		}
 	}
 	slices.Sort(scrollers)
-	want := []string{"confirmBrowserForgotten", "refuseVerification", "showHeldBadge", "showVerifyField"}
+	want := []string{"confirmBrowserForgotten", "pointAtMatch", "refuseVerification", "showHeldBadge", "showVerifyField"}
 	if !slices.Equal(scrollers, want) {
-		t.Errorf("the functions that bring something on the Verify page into view clear of the header are %v; this "+
-			"test knows %v, of which refuseVerification alone moves a step already on screen and starts the wait "+
-			"again", scrollers, want)
+		t.Errorf("the functions that bring something into view clear of the header are %v; this test knows %v, of "+
+			"which pointAtMatch works in a posting form and, on the Verify page, refuseVerification alone moves a "+
+			"step already on screen and starts the wait again", scrollers, want)
 	}
-	if n := strings.Count(code, "revealClearOfHeader("); n != 6 {
-		t.Errorf("app.js names revealClearOfHeader( %d times; this test knows six: its declaration, the four "+
-			"functions above and Forget this credential's branch of the page's click listener", n)
+	if n := strings.Count(code, "revealClearOfHeader("); n != 8 {
+		t.Errorf("app.js names revealClearOfHeader( %d times; this test knows eight: its declaration, the five "+
+			"functions above and two branches of the page's click listener, Forget this credential's and the support "+
+			"panel's Go back", n)
 	}
 }
 
@@ -5398,15 +5775,16 @@ func jsCalls(t *testing.T, code, name string) []string {
 	return calls
 }
 
-// On a phone the notice at the top of the page is a screen above the Verify
-// form, so what was said only there changed nothing in view: after a wrong
-// code the box still held it, focus had fallen to the page and only the
+// The page's notice was once at the top of the page, on a phone a screen above
+// the Verify form, so what was said only there changed nothing in view: after a
+// wrong code the box still held it, focus had fallen to the page and only the
 // button's label had flickered; the 18+ refusal and Forget this browser's
 // confirmation were out of sight too. Each is said where the reader is
-// looking instead. A refusal goes in the form, under its fields and above its
-// buttons, describes the fields, and puts the reader back in the field it is
-// about, a wrong code selected to be typed again. The confirmation goes under
-// the button that did it.
+// looking instead, and still is now that the notice is in the sticky header
+// (TestTheNoticeIsInTheStickyHeader). A refusal goes in the form, under its
+// fields and above its buttons, describes the fields, and puts the reader back
+// in the field it is about, a wrong code selected to be typed again. The
+// confirmation goes under the button that did it.
 func TestVerifyRefusalsAreSaidInTheForm(t *testing.T) {
 	script := appScript(t)
 	view := withoutComments(jsFunction(t, script, "verifyViewHTML"))
@@ -5456,7 +5834,7 @@ func TestVerifyRefusalsAreSaidInTheForm(t *testing.T) {
 	// passed while the guide said submitVerification raised no notice at all,
 	// so the calls are followed to every top-level function they reach.
 	if strings.Contains(submit, "showNotice(") {
-		t.Errorf("submitVerification says something in the notice, a screen above the form on a phone:\n%s", submit)
+		t.Errorf("submitVerification says something in the page's notice, away from the form it is about:\n%s", submit)
 	}
 	if got, want := noticeCallees(t, script, submit), []string{"codeSpentElsewhere", "holdForm", "storeCredential"}; !slices.Equal(got, want) {
 		t.Errorf("submitVerification calls %v, which say something in the notice; want %v, about a badge just issued, "+
@@ -5867,6 +6245,19 @@ func TestPostingFormSendsOnlyTheBadgeItNames(t *testing.T) {
 	// the box it drew again was ticked, for withdrawBadgeOption to note. The
 	// focus a redrawn box had goes to the box drawn in its place, or the form's
 	// button, not to the page.
+	//
+	// The slot sits among the form's own buttons, which the support panel hides
+	// while it is open (showSupport). A ticked box drawn again under an open
+	// panel was out of sight, and Post anyway, the one way on, sent without a
+	// badge a post written to carry one. So the panel goes, and a focus in it
+	// goes where the box's would. One over a box that was not ticked stays,
+	// since that post goes out without a badge either way.
+	actions := strings.Index(form, `<div class="actions">`)
+	if slot := strings.Index(form, "${badge}"); actions < 0 || slot < actions ||
+		!strings.Contains(withoutComments(jsFunction(t, script, "showSupport")), "actions.hidden = true;") {
+		t.Errorf("formHTML no longer draws the badge slot among the buttons the support panel hides, which is "+
+			"why drawBadgeOption closes the panel; this test reads it:\n%s", form)
+	}
 	if got, want := jsLines(jsFunction(t, script, "drawBadgeOption")), []string{
 		"function drawBadgeOption(form) {",
 		"const held = state.verification.badge;",
@@ -5875,7 +6266,9 @@ func TestPostingFormSendsOnlyTheBadgeItNames(t *testing.T) {
 		"if (!slot || slot.dataset.badgeOption === number) return false;",
 		`const box = slot.querySelector('input[name="badge"]');`,
 		"const ticked = Boolean(box && box.checked);",
-		"const focused = slot.contains(document.activeElement);",
+		`const panel = ticked ? form.querySelector("[data-support]") : null;`,
+		"const focused = slot.contains(document.activeElement) || Boolean(panel && panel.contains(document.activeElement));",
+		"if (panel) closeSupport(form);",
 		"slot.dataset.badgeOption = number;",
 		"slot.innerHTML = badgeOptionHTML(held);",
 		`const drawn = slot.querySelector('input[name="badge"]');`,
