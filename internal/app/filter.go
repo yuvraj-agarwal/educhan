@@ -13007,14 +13007,16 @@ var runWords = map[string]map[string]bool{
 	"people": setOf(`them you u y'all yall everyone everybody every1 him her`),
 	// What filterthreats.go's runs name: people as the subject of a death,
 	// what they eat and drink, poisons, bombs, the weapons someone waits
-	// with, and places.
+	// with, places, and the places and the people an attack is called on.
 	"those": setOf(`you u ya y'all yall they them he she people ppl students teachers kids someone somebody many
 		some lots everyone everybody all`),
-	"meals":   mealWords,
-	"poisons": poisonNames,
-	"bombs":   bombNames,
-	"carried": carriedArms,
-	"places":  runPlaces,
+	"meals":    mealWords,
+	"poisons":  poisonNames,
+	"bombs":    bombNames,
+	"carried":  carriedArms,
+	"places":   runPlaces,
+	"attacked": attackedPlaces,
+	"groups":   groupPeople,
 	// What filteryoung.go's runs name: an age under 18, the words that say
 	// it is one, and the children looked for.
 	"childAge": childAges,

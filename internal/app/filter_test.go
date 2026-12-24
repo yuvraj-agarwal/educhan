@@ -3756,12 +3756,9 @@ func TestFilterCostIsBounded(t *testing.T) {
 		// Asks named or taken back, each read on for what follows it.
 		"ask named":      rep("snap me is what she said "),
 		"ask taken back": rep("snap me jk post it here "),
-		// An address spelled out after a line of the letter its name is
-		// made of, quoted forty letters long, so that nearly every letter
-		// before it starts a copy of the quote, and the copy refused is
-		// counted among them (matchOccurrence).
-		// Runs about children, courting and nudes, each turned down by the
-		// word after it, so every one of them is checked.
+		// Runs about children, courting, nudes, and attacks and people named,
+		// each turned down by the word after it, so every one of them is
+		// checked.
 		"children sought":     rep("looking for a 14 year old goalkeeper "),
 		"children for a team": rep("any girls between 13 and 16 for kabaddi "),
 		"nudes told of":       rep("he wants me to send nudes im 14 "),
@@ -3770,7 +3767,12 @@ func TestFilterCostIsBounded(t *testing.T) {
 		"killers and numbers": rep("i will kill at least 20 people of pubg at school "),
 		"crisis runs":         rep("i want to jump off the roof to the roof "),
 		"handles asked for":   rep("drop your snaps of notes "),
-
+		"school burned":       rep("burn down the school uniform "),
+		"people of a faith":   rep("kill all the muslim extras "),
+		// An address spelled out after a line of the letter its name is
+		// made of, quoted forty letters long, so that nearly every letter
+		// before it starts a copy of the quote, and the copy refused is
+		// counted among them (matchOccurrence).
 		"copies before an address": then("a ", "email me "+strings.Repeat("a ", 44)+"a @ g m a i l . c o m"),
 		"copies two spaces apart":  then("a  ", "email me "+strings.Repeat("a ", 44)+"a @ g m a i l . c o m"),
 	}

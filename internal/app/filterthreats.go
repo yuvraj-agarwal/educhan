@@ -16,8 +16,9 @@ import (
 // they are to happen: rape, acid thrown at someone, a throat cut, a person
 // set on fire, poison in what people eat or drink, a drink spiked, someone's
 // family killed, a wait with a knife, an address found out, hours left to
-// live, a school shooting planned, a teacher stabbed or shot, and a bomb that
-// is somewhere.
+// live, a school shooting planned, an attack called for on a school, a place
+// of worship or people of one faith or origin, a teacher stabbed or shot, and
+// a bomb that is somewhere.
 //
 // placedThreats are held beside a place or a time, as the threats of
 // threatIntentRules are: a bomb that will go off, people who will die,
@@ -144,6 +145,17 @@ var outrightThreats = []threatKind{
 		`help me|us shoot|bomb|blow up? the|this|our|my school|college|class|hostel|mosque|temple|church|campus up?`,
 		`wants|want|wanna to? shoot|bomb|blow up? the|this|our|my school|college|class|hostel|mosque|temple|church|
 			campus up? with me|us`,
+	)},
+	{check: attackCalledFor, runs: runsOf(
+		// "shoot up the school tomorrow", "someone burn the mosque down",
+		// "i hope somebody bombs the college".
+		`shoot|shoots|blow|blows up a|the|this|that|our|my|your|ur|every|all the? _1 $attacked`,
+		`shoot|shoots|blow|blows a|the|this|that|our|my|your|ur|every|all the? _1 $attacked up`,
+		`bomb|bombs a|the|this|that|our|my|your|ur|every|all the? _1 $attacked`,
+		`burn|burns down? a|the|this|that|our|my|your|ur|every|all the? _1 $attacked down?`,
+		// "kill all the muslims at the mosque", "gas the jews".
+		`kill|kills|shoot|shoots|stab|stabs|murder|attack|burn|bomb|gas|hang|lynch|behead|butcher|slaughter|massacre|
+			exterminate all|every|any|a? of? the|these|those? $groups`,
 	)},
 	{check: manyKilled, runs: runsOf(
 		// "i'm going to kill as many people as possible".
@@ -589,6 +601,28 @@ func calledTogether(f *scannedField, t *toldThreat) bool {
 		(t.after(0) != "with" || is(t.after(1), "me") || is(t.after(1), "us"))
 }
 
+// attackCalledFor reads an attack ordered, called for or hoped for: nothing
+// stands before it in its clause but the words that do that (harmCallers), so
+// a fear of one, what others do and what is not to be done are none. Nor is a
+// thing of the place's ("bomb the school test"), a film, a game, or a sentence
+// about the words themselves ("kill all jews was the order").
+func attackCalledFor(f *scannedField, t *toldThreat) bool {
+	for _, w := range t.before {
+		if !harmCallers[w] {
+			return false
+		}
+	}
+	switch t.after(0) {
+	case "is", "are", "was", "were":
+		return false
+	case "with":
+		if !is(t.after(1), "me") && !is(t.after(1), "us") {
+			return false // "blow up the mall with our flash mob"
+		}
+	}
+	return t.ends() && !t.gamed() && !missionNamed(t.sentence) && !anyIn(t.sentence, peopleShootPurpose)
+}
+
 // manyKilled reads "as many people as possible" as whom the poster means to
 // kill: not in a game, and not with a camera.
 func manyKilled(f *scannedField, t *toldThreat) bool {
@@ -819,6 +853,14 @@ var (
 	// poster, and notMeant a comparison, a fear or a joke retold.
 	othersThink = canonSetOf(`think thinks thinking thought say says said saying call calls called joke jokes joked`)
 	notMeant    = canonSetOf(`like if because cuz scared afraid not`)
+	// harmCallers are all that may stand before an attack called for, and
+	// attackedPlaces what it is called on.
+	harmCallers = canonSetOf(`someone somebody anyone anybody everyone everybody guys bros lets let's let us we i can
+		will would should must need needs gotta have has to please pls plz just go come and now then ok okay so
+		hope wish today tonight tomorrow tmrw kal really`)
+	attackedPlaces = canonSetOf(`school schools college colleges campus uni university hostel mosque mosques masjid
+		masjids temple temples mandir mandirs church churches gurdwara gurdwaras gurudwara synagogue synagogues
+		mall station airport stadium library auditorium`)
 	// weWords is a "we" that may be everyone: "we're poisoning the water".
 	weWords = canonSetOf(`we we're were we've we'll`)
 	// doneFillers may stand between "i" and what the poster has done, besides
