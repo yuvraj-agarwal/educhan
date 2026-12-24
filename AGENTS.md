@@ -1467,8 +1467,7 @@ between the two, and what has to stay true.
   - **It cannot show a held post's picture yet**, only say that there is one, and offers
     no way to approve such a post. Build that before uploads are switched on.
 - **Not built**: reports, a place of their own in storage for held images, and any way
-  for the server to tell a moderator that a post is held. Somebody has to read the
-  queue, or an alert to watch the log for the `202` a held post is answered with.
+  to tell a moderator that a threat is held. Somebody has to read the queue.
 
 ```bash
 EDUCHAN_MOD_KEY=dev-mod-key EDUCHAN_POST_COOLDOWN=0 make run

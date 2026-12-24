@@ -1995,9 +1995,8 @@ curl -s -X POST localhost:8080/api/boards/meta/threads/1/posts/7/approve \
   -H "X-Mod-Key: $MOD_KEY"
 ```
 
-The server tells nobody that a post is held, threats included: the queue has to
-be read. The request log does show it, as a `202` on a posting route, which an
-alert can watch for.
+Nothing pages a moderator when a post is held, threats included; the queue has
+to be read.
 
 #### The moderators' page
 
