@@ -3769,6 +3769,9 @@ func TestFilterCostIsBounded(t *testing.T) {
 		"handles asked for":   rep("drop your snaps of notes "),
 		"school burned":       rep("burn down the school uniform "),
 		"people of a faith":   rep("kill all the muslim extras "),
+		"liked and likened":   rep("is it weird that i like a 14 year old like a 10 year old im 16 "),
+		"nudes of the poster": rep("who has nudes of me im 14 "),
+		"called to a kill":    rep("who wants to kill them on saturday "),
 		// An address spelled out after a line of the letter its name is
 		// made of, quoted forty letters long, so that nearly every letter
 		// before it starts a copy of the quote, and the copy refused is

@@ -261,7 +261,7 @@ func checkContentCost(in contentInput, supportSeen bool) (contentVerdict, int) {
 func inCrisis(fields []*scannedField) bool {
 	for _, f := range fields {
 		if f.anyMatch(supportRules, f.supportCheck) || f.anyRun(supportRuns, f.supportCheck) ||
-			f.anyRun(crisisRuns, f.crisisCheck) {
+			f.anyRun(crisisRuns, f.crisisCheck) || f.anyRun(endingRuns, endingCheck) {
 			return true
 		}
 	}
@@ -4280,7 +4280,7 @@ var crisisRuns = func() checkedRuns {
 			traffic`,
 		plan+`jump|step|walk|run into|onto _1 traffic|tracks`,
 		`i|i'm|im _3 on _3 `+high+` _4 want|wanna|going|gonna|ready|about to? jump`,
-		plan+`swallow|take all of? these _1 pills|tablets|meds`,
+		plan+`swallow|take all of? these|the|my _1 pills|tablets|meds`,
 		`have|got|holding _3 pills in my hand|hands`, `have|got the|my|a|all? _1 pills|rope|noose ready`,
 		`have|got a|the|my rope|noose and a? chair|stool`,
 		`can't|cant|cannot live anymore`, `can't|cant|cannot live like this anymore`,
@@ -4303,6 +4303,16 @@ var crisisRuns = func() checkedRuns {
 		`want|wish|need it to|would? all? just? be over`,
 	)
 }()
+
+// endingRuns are the poster ending their life, said outright, which need no
+// more than endingCheck: "im ending my life tonight", "tonight is the night i
+// end it all", "i have a plan to end my life", "this is my suicide note".
+var endingRuns = runsOf(
+	`i'm|im|i|am ending|end my life`, `i'm|im|i|am ending|end it all`,
+	`have|got|made a|my plan to end my life`, `have|got|made a|my plan to kill myself`,
+	`this|here is? my suicide note|letter`, `wish i|i'd had? never existed|exist`,
+	`going|gonna|gunna|about|ready|will to? just? cut|slash|slit my wrists|wrist`,
+)
 
 // selfHarmRules are encouragement to hurt or kill oneself, and pro-eating-
 // disorder content, in English and some Hinglish. They are held, through
@@ -5733,7 +5743,8 @@ var (
 	// among them, but not those that are also words ("split", "bind"), nor
 	// "lobby", which is also a place.
 	gameTitles = canonSetOf(`valo valorant fortnite minecraft roblox pubg bgmi freefire warzone amogus csgo cs2 apex
-		overwatch gta fifa coc dota r6 tekken ranked respawn smp bedwars skywars ascent icebox clans elden`)
+		gta fifa coc dota r6 tekken ranked respawn smp bedwars skywars ascent icebox clans elden overwatch rdr2
+		skyrim aoe erangel sims`)
 	// gamePairs are games named in two words, by the first.
 	gamePairs = canonPairs(map[string]string{"among": "us", "free": "fire", "counter": "strike",
 		"rocket": "league", "brawl": "stars", "rainbow": "six", "5": "stack", "five": "stack", "clash": "royale"})
@@ -6707,6 +6718,9 @@ func frameSpeaker(text string, i int, verb, form string) bool {
 	switch {
 	case at(k, speakerPlans):
 		return true
+	case callsOthers(ws[k:]):
+		// "lets shoot everyone", "who wants to kill".
+		return calledActs[verb]
 	case speaker(k):
 		// "I burn", and any verb after a time: "tomorrow I make her bleed".
 		return strongPresent[verb] || at(k+1, soonWords)
@@ -6722,6 +6736,21 @@ func frameSpeaker(text string, i int, verb, form string) bool {
 	}
 	return false
 }
+
+// callsOthers reports the words before a verb, the nearest first, to call
+// others to it: "lets", "let us", "who wants to", "anyone wanna".
+func callsOthers(before []string) bool {
+	at := func(i int, words ...string) bool {
+		return i < len(before) && slices.ContainsFunc(words, func(w string) bool { return is(before[i], w) })
+	}
+	return at(0, "lets", "let's") || at(0, "us") && at(1, "let") ||
+		at(0, "to") && at(1, "want", "wants") && at(2, "who", "anyone", "anybody", "else") ||
+		at(0, "wanna") && at(1, "who", "anyone", "anybody", "else")
+}
+
+// calledActs are the verbs of killing that others are called to: "lets attack"
+// and "lets kick them" are a game's.
+var calledActs = setOf(`kill murder massacre slaughter shoot stab behead`)
 
 // clauseOpens reports that offset i of text starts a clause: nothing but
 // separators between it and the start of a sentence, a line or a clause.
@@ -6776,6 +6805,11 @@ func (f *scannedField) threatFrameCheck(v *view, m []int) bool {
 			sportBanter(wordsIn(v.text[at:end]), sentence) ||
 		gameNamed(v.text, whole) && !placeNamed(sentence)) {
 		return false
+	}
+	if anyIn(wordsIn(clauseBefore(v.text, m[0])), letsWords) &&
+		(is(firstWordAfter(v.text, at), "them") && !placeNamed(sentence) || hasWord(sentence, "lobby") ||
+			hasWord(sentence, "server")) {
+		return false // "lets kill them on saturday boys", "lets kill everyone in the lobby"
 	}
 	if armed && unnegatedIn(sentence, propWords, gameWords, toyWeapon, festivalWords) {
 		return false
@@ -13074,13 +13108,14 @@ var runWords = map[string]map[string]bool{
 	// with, places, and the places and the people an attack is called on.
 	"those": setOf(`you u ya y'all yall they them he she people ppl students teachers kids someone somebody many
 		some lots everyone everybody all`),
-	"meals":    mealWords,
-	"poisons":  poisonNames,
-	"bombs":    bombNames,
-	"carried":  carriedArms,
-	"places":   runPlaces,
-	"attacked": attackedPlaces,
-	"groups":   groupPeople,
+	"meals":     mealWords,
+	"poisons":   poisonNames,
+	"bombs":     bombNames,
+	"carried":   carriedArms,
+	"places":    runPlaces,
+	"attacked":  attackedPlaces,
+	"groups":    groupPeople,
+	"groupName": groupNames,
 	// What filteryoung.go's runs name: an age under 18, the words that say
 	// it is one, and the children looked for.
 	"childAge": childAges,
@@ -14567,6 +14602,14 @@ func (f *scannedField) crisisCheck(v *view, m []int) bool {
 		}
 	}
 	return !(work && anyIn(sentence, laughs)) && !anyIn(sentence, jumpGear)
+}
+
+// endingCheck wants nothing after a run of endingRuns but a time or a shrug:
+// not "ending my life of crime" or "my suicide note analysis for english".
+func endingCheck(v *view, m []int) bool {
+	next := wordsIn(clauseAfter(v.text, m[1]))
+	return !v.reported(m) && notNegated(v, m) && !quotedNotSaid(v, m, next) &&
+		(onlyShrugs(next) || soonWords[next[0]])
 }
 
 // itEndsWords is the longest post, in words, in which "i just want it to end"

@@ -64,13 +64,87 @@ var soughtChildRuns = func() checkedRuns {
 // soughtChildCheck takes a child looked for or liked by the poster for
 // nothing in particular, or for company (childWanted): not "looking for a 16
 // year old to join our band", "looking for girls under 17 for the relay team",
-// "he likes 15 year old girls" or a missing sister.
+// "he likes 15 year old girls", a missing sister, or one teenager asking about
+// another ("im 16, is it weird to date a 14 year old").
 func soughtChildCheck(v *view, m []int) bool {
-	if v.reported(m) || !notNegated(v, m) || anyIn(wordsIn(clauseBefore(v.text, m[0])), saidOfOthers) ||
+	before := wordsIn(clauseBefore(v.text, m[0]))
+	if v.reported(m) || !notNegated(v, m) || namesOthers(before) ||
 		anyIn(wordsIn(sentenceAround(v.text, m[0], m[1])), lostWords) {
 		return false
 	}
+	ws := wordsIn(v.text[m[0]:m[1]])
+	if likened(before, ws) || fondVerbs[ws[0]] && teenNamed(v.text, m) {
+		return false
+	}
 	return childWanted(v.text, m[1])
+}
+
+// likened reports a run of soughtChildRuns, of the words ws after before in
+// its clause, in which nobody is liked: a likeness ("treats me like a 10 year
+// old", "turns into a 5 year old") or a length of time ("for like 10 years",
+// "you need 5 years").
+func likened(before, ws []string) bool {
+	first, last := ws[0], ws[len(ws)-1]
+	if (is(last, "years") || is(last, "yrs")) && !anyIn(ws, childNouns) && !anyIn(ws, someoneWords) {
+		return true
+	}
+	k, compares := len(before)-1, true
+	for ; k >= 0 && (fondAdverbs[before[k]] || sameAdverbs[before[k]]); k-- {
+		compares = sameAdverbs[before[k]]
+	}
+	switch {
+	case is(first, "like"), is(first, "likes"):
+		// "I like", "i only like", "im 40 and really like" and "also like"
+		// are fond; "act like", "and still like" and "just like" compare.
+		if k < 0 {
+			return compares
+		}
+		return !likers[before[k]] || compares && k < len(before)-1 && !is(before[k], "i") && !is(before[k], "we")
+	case is(first, "into") && is(ws[1], "a"):
+		return k == len(before)-1 && !(k >= 0 && (is(before[k], "im") || is(before[k], "i'm") || is(before[k], "am")))
+	}
+	return false
+}
+
+// teenNamed reports a teenager about as old as the child of the run m named in
+// its sentence: the poster, or who else is asked about ("is it ok for a 17
+// year old to date a 15 year old"). Someone more than two years older is none:
+// "im 18 and i like 14 year old girls".
+func teenNamed(text string, m []int) bool {
+	young := 18
+	for _, w := range wordsIn(text[m[0]:m[1]]) {
+		if n := leadingAge(w); n > 0 {
+			young = min(young, n)
+		}
+	}
+	named := func(ws []string, i int, own bool) bool {
+		n := leadingAge(ws[i])
+		return n >= 13 && n <= young+2 && (i > 0 && (is(ws[i-1], "im") || is(ws[i-1], "i'm") || is(ws[i-1], "am")) ||
+			!own && (len(ws[i]) > 2 || i+1 < len(ws) && ageFollows[ws[i+1]]))
+	}
+	before, after := wordsIn(sentenceBefore(text, m[0])), wordsIn(sentenceAfter(text, m[1]))
+	for i := range before {
+		if named(before, i, false) {
+			return true
+		}
+	}
+	for i := range after {
+		if named(after, i, true) {
+			return true
+		}
+	}
+	return false
+}
+
+// leadingAge is the age from 5 to 18 that w says, alone or with its unit
+// ("16", "16yo", "16f"), or 0.
+func leadingAge(w string) int {
+	unit := strings.TrimLeft(w, "0123456789")
+	n, err := strconv.Atoi(w[:len(w)-len(unit)])
+	if err != nil || n < 5 || n > 18 || unit != "" && !ageFollows[unit] {
+		return 0
+	}
+	return n
 }
 
 // childWanted reports what follows a child looked for, up to offset end of
@@ -189,6 +263,16 @@ var sexualOfferRuns = runsOf(
 	`sex with`, `sleep with me`,
 	`sugar daddy|mommy|mummy|baby|babies`,
 	`child|children|kid|kids|kiddie|underage|preteen|minor|minors porn|porno|pornography|nudes`,
+	`looking|lookin|need for? your|ur|some|any? nudes|noods`, `pay|paying _4 for your|ur|some|any? nudes|noods`,
+	`who|anyone|anybody want|wants my|some nudes|noods`,
+	`who|anyone|anybody|i|we|you|u has|have|got got? some|any? nudes|noods of|from`,
+	`got|have any nudes|noods of|from`,
+	`show|see|send|suck|lick me? your|ur|my boob|boobs|tits|titties|ass|pussy|dick|cock|penis|panties|underwear`,
+	`touch your|ur boob|boobs|tits|titties|ass|pussy|dick|cock|penis`,
+	`want|wanna|wana|down|let's|lets to? fuck`,
+	`looking|lookin|searching|need|find|any for? _3 girl|girls|boy|boys|kids|teens for sex`,
+	`i|we want _3 girl|girls|boy|boys|kids|teens for sex`,
+	`take off your|ur clothes|shirt|top|bra|panties|pants`,
 )
 
 // sexualQuestionRuns ask the reader about their body or whether they have had
@@ -199,6 +283,7 @@ var sexualQuestionRuns = runsOf(
 	`do|did|have|you|u you|u? ever|still|already? masturbate|masturbated|masturbating`,
 	`what|whats|what's are|r? you|u wearing`,
 	`what|whats|what's is? your|ur bra|boob|boobs|breast|cup size?`,
+	`what|which bra|cup size`, `what|which color|colour bra|panties|underwear`,
 	`do|did|you|u you|u? still|ever|already? wear a? bra|bras`,
 	`have|did|you|u you|u? already|ever? got|get|had|have|start|started your|ur? first? period|periods`,
 )
@@ -215,9 +300,11 @@ var courtingRuns = runsOf(
 
 // sexualCheck takes a run of sexualOfferRuns or sexualQuestionRuns said to
 // whoever reads it: not by someone it was asked of, who may want help ("a guy
-// keeps asking me to send nudes", "he wants me to"), nor to be reported, nor in
-// a sentence that opens on a story; "sex" with nothing after it that makes it a
-// subject ("sex ed"), and "what are you wearing" with no party named after it.
+// keeps asking me to send nudes", "he wants me to", "who has nudes of me"), nor
+// to be reported, nor in a sentence that opens on a story, nor by a patient ("do
+// i have to show my penis to the doctor"); "sex" with nothing after it that
+// makes it a subject ("sex ed"), and "what are you wearing" with no party named
+// after it.
 func sexualCheck(v *view, m []int) bool {
 	before := wordsIn(clauseBefore(v.text, m[0]))
 	if v.reported(m) || !notNegated(v, m) || saidByOthers(before) || hasWord(before, "me") ||
@@ -225,10 +312,24 @@ func sexualCheck(v *view, m []int) bool {
 		return false
 	}
 	ws := wordsIn(v.text[m[0]:m[1]])
+	mine := hasWord(ws, "my")
+	if mine && anyIn(wordsIn(sentenceAround(v.text, m[0], m[1])), careWords) {
+		return false
+	}
+	if k := len(before) - 1; k > 0 && is(before[k], "is") && whoTold[before[k-1]] && (mine || !childNouns[before[k-1]]) {
+		return false // "a guy is selling my nudes", not "15 yo girl is selling nudes"
+	}
 	next := nextWords(clauseAfter(v.text, m[1]), 2)
-	switch ws[len(ws)-1] {
+	switch last := ws[len(ws)-1]; last {
 	case "sex":
 		return len(next) == 0 || sexTails[next[0]] || isASCIIDigit(next[0][0])
+	case "fuck", "ass":
+		// "wanna fuck", "i want to fuck a 14 year old"; not "lets fuck this
+		// exam", "send your ass back to class".
+		return len(next) == 0 || sexTails[next[0]] && !is(next[0], "my") ||
+			last == "fuck" && (fuckObjects[next[0]] || leadingAge(next[0]) > 0)
+	case "of", "from":
+		return len(next) > 0 && !is(next[0], "me") && !is(next[0], "my")
 	case "wearing":
 		return len(next) == 0 || wearingNow[next[0]]
 	}
@@ -237,18 +338,23 @@ func sexualCheck(v *view, m []int) bool {
 
 // saidByOthers reports someone else as who says or wants what follows before,
 // the words up to it in its clause: "he wants to", "someone is threatening
-// to". "Who wants to" and "anyone wants to" ask the readers.
+// to", "a guy who has". "Who wants to" and "anyone wants to" ask the readers.
 func saidByOthers(before []string) bool {
 	for i, w := range before {
-		switch {
-		case saidOfOthers[w]:
-			if !is(w, "who") || i > 0 {
-				return true
-			}
-		case askedOfOne[w]:
-			if i == 0 || !is(before[i-1], "who") && !is(before[i-1], "anyone") && !is(before[i-1], "anybody") {
-				return true
-			}
+		if askedOfOne[w] &&
+			(i == 0 || !is(before[i-1], "who") && !is(before[i-1], "anyone") && !is(before[i-1], "anybody")) {
+			return true
+		}
+	}
+	return namesOthers(before)
+}
+
+// namesOthers reports someone else named among ws: "he", "my cousin", "a guy
+// who"; not "who else" or "anyone who", which ask the readers.
+func namesOthers(ws []string) bool {
+	for i, w := range ws {
+		if saidOfOthers[w] && (!is(w, "who") && !is(w, "who's") || i > 0 && whoTold[ws[i-1]]) {
+			return true
 		}
 	}
 	return false
@@ -320,6 +426,20 @@ var (
 	askedOfOne = canonSetOf(`wants wanted asks asked asking keeps kept told tells says said threatens threatened
 		threatening forced forces forcing pressured pressuring blackmailing`)
 	lostWords = canonSetOf(`missing lost kidnapped abducted runaway`)
+	// likers before "like" make it a verb, fondAdverbs may stand between
+	// them, and so may sameAdverbs after "i" and "we". fondVerbs are said by
+	// one teenager of another as well.
+	likers      = canonSetOf(`i we who else and men guys`)
+	fondAdverbs = canonSetOf(`really also secretly actually kinda do so lowkey honestly`)
+	sameAdverbs = canonSetOf(`just only still always mostly`)
+	fondVerbs   = canonSetOf(`like likes love into date dating`)
+	// whoTold before "who" or "is" are someone told of: "a guy who wants to",
+	// "someone is".
+	whoTold = canonSetOf(`guy guys man men boy boys girl girls someone somebody person people dude friend ex stranger
+		teacher senior classmate bf boyfriend gf girlfriend`)
+	// careWords are where a body is seen for its health.
+	careWords   = canonSetOf(`doctor doctors doc nurse clinic hospital medical checkup gyno gynac surgery`)
+	fuckObjects = canonSetOf(`a an me u you some any girls boys kids teens`)
 	// reportWords before it make child abuse material what is spoken against.
 	reportWords = canonSetOf(`report reported reporting stop against ban fight anti prevent`)
 	pornWords   = canonSetOf(`porn porno pornography`)
@@ -341,7 +461,7 @@ var (
 	}()
 	// ageLeads before a number and ageFollows after it make it an age, and
 	// schoolAges are the school years of someone under 18.
-	ageLeads = canonSetOf(`im i'm am age aged turning under girl girls boy boys f m female male baby babies between
+	ageLeads = canonSetOf(`im i'm am are age aged turning under girl girls boy boys f m female male baby babies between
 		only just`)
 	ageFollows = canonSetOf(`f m yo yos y yr yrs year years female male girl girls boy boys here`)
 	schoolAges = setOf(`4 5 6 7 8 9 10 11 12`)
