@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/token"
 	"net/http"
 	"regexp"
 	"slices"
@@ -15,8 +16,8 @@ import (
 // is held (deploy/README.md section 2.11). The alert goes by the line that the
 // request leaves in the log. Were the app to log something else, the filter
 // would match nothing, and nobody would be told: not of the threat that is
-// waiting, and not that the alert is dead. So these two tests hold the filter
-// and the app together.
+// waiting, and not that the alert is dead. So these tests hold the filter and
+// the app together.
 
 // heldAlertTerm is one comparison of the alert's log filter.
 type heldAlertTerm struct{ field, op, value string }
@@ -144,8 +145,13 @@ func TestHeldPostAlertGoesOutForHeldPostsAlone(t *testing.T) {
 // a day.
 func TestHeldPostAlertKnowsEveryHandlerThatAnswers202(t *testing.T) {
 	got := funcsReferencing(t, func(n ast.Node) bool {
-		sel, ok := n.(*ast.SelectorExpr)
-		return ok && sel.Sel.Name == "StatusAccepted"
+		switch n := n.(type) {
+		case *ast.SelectorExpr:
+			return n.Sel.Name == "StatusAccepted"
+		case *ast.BasicLit:
+			return n.Kind == token.INT && n.Value == "202"
+		}
+		return false
 	})
 	want := []string{"createPost", "handleCreateThread", "handleVerifyRequest"}
 	if !slices.Equal(got, want) {
