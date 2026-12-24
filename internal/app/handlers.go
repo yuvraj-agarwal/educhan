@@ -419,17 +419,35 @@ func (a *App) createPost(w http.ResponseWriter, r *http.Request, board Board, no
 // refusal costs no cooldown and checking is the expensive part of turning a
 // post away. The budget is keyed on the client address for the reason the
 // cooldowns are (postCooldowns), and counts across every board.
+//
+// A post waits for a free reader before any of it is read (postReaders), and a
+// client that goes away while it waits gives up its place. The budget is asked
+// again when its turn comes, and a refusal is counted before its reader takes
+// another post, so posts sent all at once are not all checked: once the budget
+// is spent, the ones still waiting are turned away unread.
 func (a *App) refuseContent(w http.ResponseWriter, r *http.Request, clientKey string, in contentInput, supportSeen bool) (contentVerdict, bool) {
 	if wait := a.refusals.peek(clientKey); wait > 0 {
 		tooQuickly(w, "posting", wait)
 		return contentVerdict{}, false
 	}
-	verdict, ok := a.readContent(w, r, in, supportSeen)
+	release, ok := a.waitForReader(w, r)
 	if !ok {
 		return contentVerdict{}, false
 	}
-	if verdict.Outcome == contentBlock || verdict.Outcome == contentSupport {
-		a.refusals.record(clientKey)
+	verdict, wait := func() (contentVerdict, time.Duration) {
+		defer release()
+		if wait := a.refusals.peek(clientKey); wait > 0 {
+			return contentVerdict{}, wait
+		}
+		verdict := checkContent(in, supportSeen)
+		if verdict.Outcome == contentBlock || verdict.Outcome == contentSupport {
+			a.refusals.record(clientKey)
+		}
+		return verdict, 0
+	}()
+	if wait > 0 {
+		tooQuickly(w, "posting", wait)
+		return contentVerdict{}, false
 	}
 	switch verdict.Outcome {
 	case contentBlock:
@@ -452,19 +470,28 @@ func (a *App) refuseContent(w http.ResponseWriter, r *http.Request, clientKey st
 	return verdict, true
 }
 
-// readContent reads text by the content rules and reports the verdict,
-// answering only for a client that went away. A post waits for a free reader
-// before any of it is read (postReaders), and a client that goes away while it
-// waits gives up its place.
+// readContent reads the name typed into a mutual reveal by the same rules
+// (revealNameAllowed), waiting its turn among the posts, and reports the
+// verdict, answering only for a client that went away.
 func (a *App) readContent(w http.ResponseWriter, r *http.Request, in contentInput, supportSeen bool) (contentVerdict, bool) {
-	select {
-	case postReaders <- struct{}{}:
-	case <-r.Context().Done():
-		a.fail(w, r, r.Context().Err(), "could not check the post")
+	release, ok := a.waitForReader(w, r)
+	if !ok {
 		return contentVerdict{}, false
 	}
-	defer func() { <-postReaders }()
+	defer release()
 	return checkContent(in, supportSeen), true
+}
+
+// waitForReader waits for one of postReaders and returns what gives it back,
+// answering for a client that goes away while it waits.
+func (a *App) waitForReader(w http.ResponseWriter, r *http.Request) (release func(), ok bool) {
+	select {
+	case postReaders <- struct{}{}:
+		return func() { <-postReaders }, true
+	case <-r.Context().Done():
+		a.fail(w, r, r.Context().Err(), "could not check the post")
+		return nil, false
+	}
 }
 
 // postReaders is how many posts the content rules read at once. Reading is work

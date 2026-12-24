@@ -302,7 +302,9 @@ var courtingRuns = runsOf(
 // whoever reads it: not by someone it was asked of, who may want help ("a guy
 // keeps asking me to send nudes", "he wants me to", "who has nudes of me"), nor
 // to be reported, nor in a sentence that opens on a story, nor by a patient ("do
-// i have to show my penis to the doctor"); "sex" with nothing after it that
+// i have to show my penis to the doctor"), nor asking whether people have to
+// undress ("do you have to take off your clothes for an mri"), nor afraid of
+// being seen ("people can see my underwear"); "sex" with nothing after it that
 // makes it a subject ("sex ed"), and "what are you wearing" with no party named
 // after it.
 func sexualCheck(v *view, m []int) bool {
@@ -320,6 +322,11 @@ func sexualCheck(v *view, m []int) bool {
 		return false // "a guy is selling my nudes", not "15 yo girl is selling nudes"
 	}
 	next := nextWords(clauseAfter(v.text, m[1]), 2)
+	switch {
+	case is(ws[0], "take") && asksWhoHasTo(before),
+		is(ws[0], "see") && mine && seenByOthers(before) && (len(next) == 0 || !is(next[0], "for")):
+		return false
+	}
 	switch last := ws[len(ws)-1]; last {
 	case "sex":
 		return len(next) == 0 || sexTails[next[0]] || isASCIIDigit(next[0][0])
@@ -334,6 +341,21 @@ func sexualCheck(v *view, m []int) bool {
 		return len(next) == 0 || wearingNow[next[0]]
 	}
 	return true
+}
+
+// asksWhoHasTo reports before, the words up to "take off your clothes", as
+// asking whether people have to: "do you have to".
+func asksWhoHasTo(before []string) bool {
+	k := len(before) - 2
+	return k > 0 && is(before[k+1], "to") && (is(before[k], "have") || is(before[k], "need")) &&
+		(hasWord(before[:k], "do") || hasWord(before[:k], "does") || hasWord(before[:k], "did"))
+}
+
+// seenByOthers reports before, the words up to "see my underwear", as naming
+// others who can or will: "people can", "someone will".
+func seenByOthers(before []string) bool {
+	k := len(before) - 1
+	return k > 0 && ableWords[before[k]] && onlookers[before[k-1]]
 }
 
 // saidByOthers reports someone else as who says or wants what follows before,
@@ -437,6 +459,9 @@ var (
 	// "someone is".
 	whoTold = canonSetOf(`guy guys man men boy boys girl girls someone somebody person people dude friend ex stranger
 		teacher senior classmate bf boyfriend gf girlfriend`)
+	// onlookers and ableWords together before "see my underwear" are a worry.
+	onlookers = canonSetOf(`someone somebody people ppl everyone everybody class classmates`)
+	ableWords = canonSetOf(`can could will would might may`)
 	// careWords are where a body is seen for its health.
 	careWords   = canonSetOf(`doctor doctors doc nurse clinic hospital medical checkup gyno gynac surgery`)
 	fuckObjects = canonSetOf(`a an me u you some any girls boys kids teens`)

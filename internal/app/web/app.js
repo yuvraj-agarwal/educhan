@@ -5725,8 +5725,13 @@ const rulesAnswers = new WeakMap();
 // rulesAnswer is how the content rules answered a post, as such a function:
 // kept for a moderator (created), sent back with what to take out, or sent back
 // once with where to get help (err). null when the answer is not one of theirs.
-// imageOff is why release took the image off, or "" (holdForm).
-function rulesAnswer({ created = null, err = null, isThread, hasText = true, imageOff = "" }) {
+// imageOff is why release took the image off, or "" (holdForm), and forgotten
+// says whether the browser has been forgotten since the press. A block quotes
+// what it refused, and a forget takes the Name off the page, so a Name refused
+// before the forget and answered after it is not quoted back: the form says
+// what it says of a post the forget stopped, and the next press goes without
+// the Name.
+function rulesAnswer({ created = null, err = null, isThread, hasText = true, imageOff = "", forgotten = () => false }) {
   if (created) {
     return created.held
       ? (form) => {
@@ -5742,9 +5747,13 @@ function rulesAnswer({ created = null, err = null, isThread, hasText = true, ima
   }
   if (payload.outcome === "block") {
     return (form) => {
+      const nameGone = payload.field === "name" && forgotten();
+      const words = nameGone ? FORGOTTEN_BEFORE_SENDING : errorMessage(err);
       closeSupport(form);
-      showFormNotice(form, esc(imageTakenOff(errorMessage(err), imageOff, { hasText, isThread })));
-      pointAtMatch(form, payload);
+      showFormNotice(form, esc(imageTakenOff(words, imageOff, { hasText, isThread })));
+      if (!nameGone) {
+        pointAtMatch(form, payload);
+      }
     };
   }
   return null;
@@ -6915,7 +6924,7 @@ el.main.addEventListener("submit", async (event) => {
     // The content rules answer in the form, where the poster is looking, and
     // leave the draft as it was (rulesAnswer): crisis language opens the
     // support panel, and a block says what to take out and selects it.
-    const ruled = rulesAnswer({ err, isThread, hasText, imageOff });
+    const ruled = rulesAnswer({ err, isThread, hasText, imageOff, forgotten });
     // A form that has left the screen, with or without its post sent, is said
     // nothing about on the page the reader went to, and that page is changed
     // for it only as above, for the badge the refusal forgot: its posting forms

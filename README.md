@@ -1106,7 +1106,7 @@ maximum length about 12 ms, and the slowest of the 168 bodies built to be slow,
 which `TestFilterCostIsBounded` holds to a bound, about 40 ms
 (`go test -run - -bench CheckContent ./internal/app` times maximum-length
 posts). A server prepares the rules once, in the background as it starts, which
-takes about 4 seconds of one core. The process reaches about 270 MiB of memory
+takes 4 to 6 seconds of one core. The process reaches about 270 MiB of memory
 while it does, and holds about 130 MiB once it has. A post that arrives before
 that is done waits for it. No more posts are read at a time than the server has
 processors, and the rest wait their turn, so a crowd of long posts, even one
@@ -1452,7 +1452,7 @@ the build needs, and the rest of the walkthrough.
 | `PORT` | unset | Bare port number, honoured when `EDUCHAN_ADDR` is unset — the contract Cloud Run and similar runtimes inject |
 | `EDUCHAN_POSTER_ID_SALT` | random per process | Keys poster IDs and secure tripcodes; set it so they survive a restart |
 | `EDUCHAN_DB_MAX_CONNS` | `3` | Connection pool cap per instance, overriding any `pool_max_conns` in `DATABASE_URL`. Instances times this must fit the database's connection limit |
-| `EDUCHAN_TRUST_PROXY` | `0` | Number of reverse proxies in front of the server; see [Running behind a proxy](#running-behind-a-proxy) |
+| `EDUCHAN_TRUST_PROXY` | `0` | How many entries at the end of `X-Forwarded-For` the reverse proxies in front of the server wrote; see [Running behind a proxy](#running-behind-a-proxy) |
 | `EDUCHAN_THREAD_COOLDOWN` | `30` (seconds) | Minimum interval between new threads from one client, per board |
 | `EDUCHAN_POST_COOLDOWN` | `5` (seconds) | Minimum interval between replies from one client, per board |
 | `EDUCHAN_UPLOAD_COOLDOWN` | `15` (seconds) | Minimum interval between attachments from one client, across all boards |
@@ -1852,30 +1852,35 @@ educhan's own server.
 ### Running behind a proxy
 
 Flood control is keyed on the client address, and so is the poster ID of a
-client that sends no poster key, so the server has to know how to find it.
-`EDUCHAN_TRUST_PROXY` is the number of reverse proxies in front of it:
+client that sends no poster key, so the server has to know how to find it. Each
+reverse proxy in front of it adds what it saw to the end of `X-Forwarded-For`,
+and `EDUCHAN_TRUST_PROXY` is how many entries at the end were added that way.
+The count is of entries, not of machines: Google's load balancer is one proxy
+and appends two.
 
 - **`0` (default)** — `X-Forwarded-For` is ignored and the peer address is used.
   Correct whenever the server is reachable directly.
-- **`1`** — one load balancer or reverse proxy, the common case.
-- **`N`** — a longer chain, for example a CDN in front of a load balancer.
+- **`1`** — one reverse proxy that appends the address it saw: the common case,
+  and Cloud Run's own `run.app` address.
+- **`2`** — Google's external Application Load Balancer, which appends the
+  client's address and then its own.
+- **`N`** — a longer chain, for example a CDN in front of a load balancer: the
+  entries each of them appends, added up.
 
-Each proxy appends the address it saw, so with `N` trusted hops the client is
-the Nth entry counted from the right of the combined header; everything to its
-left was supplied by the client and is ignored. Reading the leftmost entry — the
-usual mistake — would let anyone pick their own rate-limit bucket by sending a
-header of their own.
+So the client is the Nth entry counted from the right of the combined header;
+everything to its left was supplied by the client and is ignored. Reading the
+leftmost entry — the usual mistake — would let anyone pick their own rate-limit
+bucket by sending a header of their own.
 
 Anything that does not match the declared shape falls back to the peer address:
-a chain shorter than the configured depth, or an entry that is not an IP
-address. **Set this to the real number of hops.** A value higher than the actual
-chain makes the server read an entry the client controls, which forfeits flood
-control entirely and lets a client start a fresh captcha challenge count
-whenever it likes; a value lower than the chain buckets every client behind the
-proxy together.
+fewer entries than the count, or an entry that is not an IP address. **Set this
+to the number your proxies really append.** A higher value makes the server read
+an entry the client controls, which forfeits flood control entirely and lets a
+client start a fresh captcha challenge count whenever it likes; a lower one
+buckets every client behind the proxy together.
 
 Both proxy styles work: one that appends (`proxy_add_x_forwarded_for`) and one
-that overwrites the header with just the peer address are each a single hop.
+that overwrites the header with just the peer address each count as one entry.
 
 ### HTTP API
 
