@@ -74,18 +74,19 @@ def table(rows):
 def add(answer):
     who = answer["name"]
     if answer["new"]:
-        print(f"{who} is now a moderator. Send them this link, where nobody else can read it:")
+        print(f"{who} is now a moderator.")
+        print("Send them this link, where nobody else can read it:")
     else:
-        print(f"{who} was a moderator already. This is a new link for them, and an older one that")
-        print("was never used no longer works:")
+        print(f"{who} was a moderator already.")
+        print("This is a new link for them. An older one that was never used no longer works:")
     print(f"\n  {answer['link']}\n")
-    print(f"It signs in one browser, once, until {when(answer['expires_at'], '%d %b %Y %H:%M %Z')}. Whoever uses it")
-    print(f"first is {who} to the site. It is not shown again: for another device, or once it")
-    print("has run out, run the same command again.")
+    print(f"It signs in one browser, once, and ends on {when(answer['expires_at'], '%d %b %Y at %H:%M %Z')}.")
+    print("Whoever uses it first is signed in as them. It is not shown again: for another")
+    print("device, or once it has ended, run the same command again.\n")
     if answer["new"]:
-        print("\ndeploy/README.md section 2.12 says what to tell a new moderator.")
+        print("deploy/README.md section 2.12 says what to tell a new moderator.")
     else:
-        print(f"\nIf you meant somebody else called {who}, add them under another name.")
+        print(f"If you meant somebody else called {who}, add them under another name.")
 
 
 def state(mod):
@@ -143,7 +144,7 @@ else:
     except (KeyError, TypeError, ValueError):
         sys.exit(f"{site} gave an answer that is not educhan's.")
 PY
-python() { python3 -I -c "$PROGRAM" "$1" "$SITE" "$NAME"; }
+program() { python3 -I -c "$PROGRAM" "$1" "$SITE" "$NAME"; }
 
 NO_ADDRESS="Could not find out the site's address (the error is above)."
 SITE=""
@@ -152,7 +153,9 @@ APIS="$(gcloud services list --enabled --project="$PROJECT_ID" --format='value(c
 if [[ $'\n'"$APIS"$'\n' == *$'\n'compute.googleapis.com$'\n'* ]]; then
   # Each certificate with the name it is for. While the site's own is being
   # replaced (section 2.10), the www. one still says which domain that is.
-  CERTIFICATES="$(gcloud compute ssl-certificates list --global --project="$PROJECT_ID" \
+  # Without the setting, gcloud takes a list that Google refuses for an empty one.
+  CERTIFICATES="$(CLOUDSDK_COMPUTE_ALLOW_PARTIAL_ERROR=false \
+    gcloud compute ssl-certificates list --global --project="$PROJECT_ID" \
     --format='value(name,managed.domains.list())' </dev/null)" || die "$NO_ADDRESS"
   SITE="$(awk '
     $1 == "educhan-cert" { split($2, names, ","); own = names[1] }
@@ -185,31 +188,34 @@ answered() {
   local reason
   case "$STATUS" in
     200 | 201) return ;;
-    403) die "The site did not take the moderation key. One that was changed in Secret Manager reaches" \
-      "the site with its next deployment, which deploy/first-deploy.sh makes." ;;
+    403) die "The site did not take the moderation key. If it was changed in Secret Manager, run" \
+      "deploy/first-deploy.sh again, which gives the site the new one." ;;
     404) die "${SITE} has no page for moderators: it runs an older release than this script." \
       "Ship the newest, and then try again:" "" \
       "  git pull && bash deploy/first-deploy.sh ${PROJECT_ID}" ;;
   esac
-  reason="$(printf '%s' "$ANSWER" | python error 2>/dev/null)" || reason="no reason given"
+  reason="$(printf '%s' "$ANSWER" | program error 2>/dev/null)" || reason="no reason given"
   die "${SITE} answered ${STATUS}: ${reason}"
 }
 
 case "$ACTION" in
-  add) ask /api/moderators -H 'Content-Type: application/json' -d "$(python request)" ;;
+  add)
+    REQUEST="$(program request)"
+    ask /api/moderators -H 'Content-Type: application/json' -d "$REQUEST"
+    ;;
   list) ask /api/moderators ;;
   log) ask /api/moderators/actions ;;
   remove)
     ask /api/moderators
     answered
-    FOUND="$(printf '%s' "$ANSWER" | python find)"
+    FOUND="$(printf '%s' "$ANSWER" | program find)"
     ask "/api/moderators/${FOUND%% *}" -X DELETE
     # 404 is somebody else having removed them since.
     [[ "$STATUS" == 404 ]] || answered
-    echo "${FOUND#* } is no longer a moderator, and is signed out everywhere. What they decided"
-    echo "stays in the log for 90 days."
+    echo "${FOUND#* } is no longer a moderator, and is signed out everywhere."
+    echo "What they decided stays in the log for 90 days."
     exit
     ;;
 esac
 answered
-printf '%s' "$ANSWER" | python "$ACTION"
+printf '%s' "$ANSWER" | program "$ACTION"

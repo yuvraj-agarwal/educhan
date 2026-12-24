@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // deploy/moderators.sh is how whoever runs a deployed site adds, lists and
@@ -34,16 +35,23 @@ type operator struct {
 
 // gcloudStandIn knows the commands the script may give gcloud, and no others,
 // so a misspelt one fails as it would with the real gcloud. One whose answer is
-// not in the folder fails too, as a read that Google refuses does.
+// not in the folder is a read that Google refuses. That fails, but for a compute
+// list: the real gcloud (570) warns, shows none and ends well, unless the setting
+// compute/allow_partial_error is false.
 const gcloudStandIn = `#!/bin/sh
 printf '%s\n' "gcloud $*" >>"$OPERATOR/programs"
 case "$*" in
 "services list --enabled --project=the-project --format=value(config.name)") answer=services ;;
 "compute ssl-certificates list --global --project=the-project --format=value(name,managed.domains.list())") answer=certificates ;;
-"run services describe educhan --region=asia-south1 --project=the-project --format=value(status.url)") answer=url ;;
+"run services describe educhan --region=${SITE_REGION:-asia-south1} --project=the-project --format=value(status.url)") answer=url ;;
 "secrets versions access latest --secret=educhan-mod-key --project=the-project") answer=key ;;
 *) echo "the stand-in for gcloud has no answer to: $*" >&2; exit 2 ;;
 esac
+if [ ! -e "$OPERATOR/gcloud/$answer" ]; then
+	echo "Google refuses to say: $answer" >&2
+	[ "$answer" != certificates ] || [ "$CLOUDSDK_COMPUTE_ALLOW_PARTIAL_ERROR" = false ] || exit 0
+	exit 1
+fi
 while IFS= read -r line || [ -n "$line" ]; do printf '%s\n' "$line"; done <"$OPERATOR/gcloud/$answer"
 `
 
@@ -57,6 +65,8 @@ func newOperator(t *testing.T, url string) *operator {
 		"HOME=" + filepath.Join(o.dir, "home"),
 		"TMPDIR=" + filepath.Join(o.dir, "tmp"),
 		"OPERATOR=" + o.dir,
+		// India's time, in the form that needs no list of the world's.
+		"TZ=IST-5:30",
 	}
 	for _, folder := range []string{"bin", "gcloud", "home", "tmp"} {
 		if err := os.Mkdir(filepath.Join(o.dir, folder), 0o755); err != nil {
@@ -152,6 +162,10 @@ func (o *operator) adds(name ...string) (page, secret, said string) {
 	return links[0][1], links[0][2], said
 }
 
+// scriptEnds is when the script says a link stops working, in the shell's own
+// time.
+var scriptEnds = regexp.MustCompile(`(\d\d \w{3} \d{4} at \d\d:\d\d) IST\b`)
+
 // lineWith is the one line of said that begins with a moderator's name.
 func lineWith(t *testing.T, said, name string) string {
 	t.Helper()
@@ -186,6 +200,14 @@ func TestTheModeratorsScriptTakesAVolunteerInAndOut(t *testing.T) {
 	if !strings.Contains(said, "Asha is now a moderator") {
 		t.Errorf("adding a moderator said:\n%s", said)
 	}
+	ends := scriptEnds.FindStringSubmatch(said)
+	if ends == nil {
+		t.Fatalf("no word of when the link stops working:\n%s", said)
+	}
+	until, err := time.ParseInLocation("02 Jan 2006 at 15:04", ends[1], time.FixedZone("IST", 19800))
+	if left := time.Until(until); err != nil || left < 24*time.Hour-2*time.Minute || left > 24*time.Hour {
+		t.Errorf("the link is said to stop working in %v (%v), want a day:\n%s", left, err, said)
+	}
 	if line := lineWith(t, o.does("list"), "Asha"); !strings.Contains(line, "has a link") {
 		t.Errorf("Asha with a link still to be used: %q", line)
 	}
@@ -193,7 +215,7 @@ func TestTheModeratorsScriptTakesAVolunteerInAndOut(t *testing.T) {
 	if status := asha.signIn(secret); status != http.StatusOK {
 		t.Fatalf("signing in with the link the script showed: status %d", status)
 	}
-	if line := lineWith(t, o.does("list"), "Asha"); !strings.Contains(line, "signed in on 1 browser") || strings.Contains(line, "link") {
+	if line := lineWith(t, o.does("list"), "Asha"); !strings.HasSuffix(line, "signed in on 1 browser") {
 		t.Errorf("Asha on one browser: %q", line)
 	}
 
@@ -231,6 +253,9 @@ func TestTheModeratorsScriptTakesAVolunteerInAndOut(t *testing.T) {
 	last := regexp.MustCompile(fmt.Sprintf(`(?m)^\d.* Asha +approve +%s/u/iitb/thread/%d#p%d$`, regexp.QuoteMeta(h.base), good.ThreadNo, good.No)).FindStringIndex(said)
 	if first == nil || last == nil || first[0] > last[0] {
 		t.Errorf("the log, want the key's reject and then Asha's approve, each with the post's address:\n%s", said)
+	}
+	if strings.Contains(said, "newest") {
+		t.Errorf("the log is whole, and says it is not:\n%s", said)
 	}
 
 	if said := o.does("remove", "ASHA"); !strings.Contains(said, "Asha is no longer a moderator") {
@@ -278,8 +303,10 @@ func TestTheModeratorsScriptUsesTheSitesOwnDomain(t *testing.T) {
 		})
 	}
 
-	// "Nothing there" is an answer, and the site is then at its run.app address.
+	// "Nothing there" is an answer, and the site is then at its run.app address,
+	// in whichever region it runs.
 	o := newOperator(t, h.base)
+	o.env = append(o.env, "SITE_REGION=europe-west1", "REGION=europe-west1")
 	o.write("gcloud/services", "compute.googleapis.com\nrun.googleapis.com\n")
 	o.write("gcloud/certificates", "another\tanother.example\n")
 	if page, _, _ := o.adds("Asha"); page != h.base+"/mod" {
@@ -287,17 +314,39 @@ func TestTheModeratorsScriptUsesTheSitesOwnDomain(t *testing.T) {
 	}
 
 	// "Could not read" is none.
-	for _, unread := range []string{"services", "certificates"} {
+	for unread, certificates := range map[string]string{
+		"services":     "educhan-cert\texample.com\n",
+		"certificates": "educhan-cert\texample.com\n",
+		"url":          "another\tanother.example\n",
+	} {
 		o := newOperator(t, h.base)
 		o.write("gcloud/services", "compute.googleapis.com\nrun.googleapis.com\n")
-		o.write("gcloud/certificates", "educhan-cert\texample.com\n")
+		o.write("gcloud/certificates", certificates)
 		if err := os.Remove(filepath.Join(o.dir, "gcloud", unread)); err != nil {
 			t.Fatal(err)
 		}
 		stdout, stderr, code := o.run("the-project", "list")
-		if ran := o.programs(); code != 1 || stdout != "" || !strings.Contains(stderr, "address") || strings.Contains(ran, "curl ") {
+		if ran := o.programs(); code != 1 || stdout != "" || !strings.Contains(stderr, "Google refuses to say: "+unread) || !strings.Contains(stderr, "Could not find out the site's address") || strings.Contains(ran, "curl ") {
 			t.Errorf("with %s unreadable the script ended with %d, having said:\n%s%s\nand run:\n%s", unread, code, stdout, stderr, ran)
 		}
+	}
+}
+
+// The log prints whatever was decided, in the site's own word for it, so a new
+// kind of decision needs no change here, and says when it is not the whole of it.
+func TestTheModeratorsScriptPrintsEveryKindOfDecision(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"actions":[
+			{"at":"2026-12-24T20:04:05.678901Z","by":"Asha","action":"take_down","board":"u-iitb","thread_no":106,"post_no":108},
+			{"at":"2026-12-24T03:00:00Z","by":"","action":"keep","board":"meta","thread_no":7,"post_no":7}
+		],"total":501}`))
+	}))
+	t.Cleanup(srv.Close)
+	want := "2026-12-25 01:34 IST  Asha     take down  " + srv.URL + "/u/iitb/thread/106#p108\n" +
+		"2026-12-24 08:30 IST  the key  keep       " + srv.URL + "/meta/thread/7#p7\n" +
+		"\nThese are the newest 2 of 501.\n"
+	if said := newOperator(t, srv.URL).does("log"); said != want {
+		t.Errorf("the log:\n%s\nwant:\n%s", said, want)
 	}
 }
 
@@ -311,8 +360,26 @@ func TestTheModeratorsScriptKeepsItsSecrets(t *testing.T) {
 	if n := strings.Count(said, secret); n != 1 {
 		t.Errorf("the link is shown %d times, want once:\n%s", n, said)
 	}
+	leavesNothing := func(after string) {
+		t.Helper()
+		err := filepath.WalkDir(o.dir, func(name string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() || name == filepath.Join(o.dir, "gcloud", "key") {
+				return err
+			}
+			body, err := os.ReadFile(name)
+			if err == nil && (strings.Contains(string(body), testModKey) || strings.Contains(string(body), secret)) {
+				t.Errorf("after %s the key or the link is in %s", after, name)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	leavesNothing("add")
 	for _, args := range [][]string{{"list"}, {"log"}, {"remove", "Asha"}} {
 		said += o.does(args...)
+		leavesNothing(args[0])
 	}
 	if strings.Contains(said, testModKey) {
 		t.Errorf("the script showed the key:\n%s", said)
@@ -325,19 +392,6 @@ func TestTheModeratorsScriptKeepsItsSecrets(t *testing.T) {
 		if strings.Contains(ran, value) {
 			t.Errorf("%s was an argument of a program the script ran:\n%s", what, ran)
 		}
-	}
-	err := filepath.WalkDir(o.dir, func(name string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || name == filepath.Join(o.dir, "gcloud", "key") {
-			return err
-		}
-		body, err := os.ReadFile(name)
-		if err == nil && (strings.Contains(string(body), testModKey) || strings.Contains(string(body), secret)) {
-			t.Errorf("the script left the key or the link in %s", name)
-		}
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -370,6 +424,28 @@ func TestTheModeratorsScriptTakesANameAsItIs(t *testing.T) {
 	}
 }
 
+// A database that knows no capitals but A to Z takes Zoë and ZOË for two people,
+// and the script removes the one it is told to, or neither.
+func TestTheModeratorsScriptRemovesTheOneItIsTold(t *testing.T) {
+	var removed []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			removed = append(removed, r.URL.Path)
+			_, _ = w.Write([]byte(`{"id":7,"name":"Zoë","removed":true}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"moderators":[{"id":3,"name":"ZOË","browsers":1},{"id":7,"name":"Zoë","browsers":1}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	o := newOperator(t, srv.URL)
+	if said := o.does("remove", "Zoë"); !strings.Contains(said, "Zoë is no longer a moderator") || !slices.Equal(removed, []string{"/api/moderators/7"}) {
+		t.Errorf("removing Zoë asked for %q and said:\n%s", removed, said)
+	}
+	if stdout, stderr, code := o.run("the-project", "remove", "zoë"); code != 1 || stdout != "" || !strings.Contains(stderr, "ZOË, Zoë") || len(removed) != 1 {
+		t.Errorf("removing zoë ended with %d, asked for %q and said:\n%s%s", code, removed, stdout, stderr)
+	}
+}
+
 // Whatever goes wrong, the script says what in words, and does nothing else.
 func TestTheModeratorsScriptSaysWhatIsWrong(t *testing.T) {
 	h := modServer(t)
@@ -383,6 +459,13 @@ func TestTheModeratorsScriptSaysWhatIsWrong(t *testing.T) {
 	}
 	gone := httptest.NewServer(nil)
 	gone.Close()
+	// Where a redirect leads to, the key must not go.
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the script followed a redirect to %s, with the key %q", r.URL, r.Header.Get("X-Mod-Key"))
+	}))
+	t.Cleanup(elsewhere.Close)
+	moved := httptest.NewServer(http.RedirectHandler(elsewhere.URL, http.StatusMovedPermanently))
+	t.Cleanup(moved.Close)
 	h.makeLink("Asha")
 	h.makeLink("Ben")
 
@@ -395,14 +478,15 @@ func TestTheModeratorsScriptSaysWhatIsWrong(t *testing.T) {
 		"a name too long":             {args: []string{"add", strings.Repeat("a", 41)}, reason: []string{"1 to 40 characters"}},
 		"nobody of that name":         {args: []string{"remove", "Ash"}, reason: []string{`"Ash"`, "Asha", "Ben"}},
 		"the wrong key":               {key: "wrong", args: []string{"list"}, reason: []string{"moderation key", "deploy/first-deploy.sh"}},
+		"the wrong key to remove":     {key: "wrong", args: []string{"remove", "Asha"}, reason: []string{"moderation key", "deploy/first-deploy.sh"}},
 		"no key to read":              {key: "none", args: []string{"list"}, reason: []string{"educhan-mod-key", "the-project"}},
-		"a site that is not there":    {url: gone.URL, args: []string{"list"}, reason: []string{gone.URL, "did not answer"}},
+		"a site that is not there":    {url: gone.URL, args: []string{"list"}, reason: []string{"curl: (", gone.URL + " did not answer"}},
 		"a release before the page":   {url: answers(404, `{"error":"unknown endpoint"}`), args: []string{"add", "Chitra"}, reason: []string{"older", "deploy/first-deploy.sh"}},
 		"a site that is not educhan":  {url: answers(200, "<!DOCTYPE html>"), args: []string{"list"}, reason: []string{"not educhan"}},
 		"a site in trouble":           {url: answers(500, `{"error":"could not list moderators"}`), args: []string{"list"}, reason: []string{"500", "could not list moderators"}},
 		"a load balancer in trouble":  {url: answers(502, "<html>Bad Gateway</html>"), args: []string{"log"}, reason: []string{"502"}},
 		"too many requests at once":   {url: answers(429, "Too Many Requests"), args: []string{"log"}, reason: []string{"429"}},
-		"an address that moved on":    {url: answers(301, ""), args: []string{"list"}, reason: []string{"301"}},
+		"an address that moved on":    {url: moved.URL, args: []string{"list"}, reason: []string{"301"}},
 		"half an answer":              {url: answers(200, `{"moderators":[`), args: []string{"list"}, reason: []string{"not educhan"}},
 		"an answer to something else": {url: answers(200, `{"threads":[]}`), args: []string{"add", "Chitra"}, reason: []string{"not educhan"}},
 	} {
@@ -443,18 +527,28 @@ func TestTheModeratorsScriptSaysWhatIsWrong(t *testing.T) {
 		t.Errorf("a run that failed added a moderator:\n%s", said)
 	}
 
+	// deleting is the site, but for what it answers a removal.
+	deleting := func(status int) *operator {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete {
+				writeError(w, status, "a reason")
+				return
+			}
+			h.app.Routes().ServeHTTP(w, r)
+		}))
+		t.Cleanup(srv.Close)
+		return newOperator(t, srv.URL)
+	}
 	// A moderator that somebody else removed a moment before is as removed as
 	// they were to be.
-	raced := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete {
-			writeError(w, http.StatusNotFound, "not found")
-			return
-		}
-		h.app.Routes().ServeHTTP(w, r)
-	}))
-	t.Cleanup(raced.Close)
-	if said := newOperator(t, raced.URL).does("remove", "Asha"); !strings.Contains(said, "Asha is no longer a moderator") {
+	if said := deleting(http.StatusNotFound).does("remove", "Asha"); !strings.Contains(said, "Asha is no longer a moderator") {
 		t.Errorf("removing a moderator who had just been removed said:\n%s", said)
+	}
+	// One that the site could not remove is still there, and must not be said to
+	// be gone.
+	stdout, stderr, code := deleting(http.StatusInternalServerError).run("the-project", "remove", "Asha")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "answered 500: a reason") {
+		t.Errorf("a removal that failed ended with %d, having said:\n%s%s", code, stdout, stderr)
 	}
 }
 
