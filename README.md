@@ -1255,16 +1255,18 @@ view.
   part selected. A post with crisis language opens a **Before you post** panel with the
   same helplines as the rules and the FAQ and two buttons: **Post anyway**, which sends
   the same post again with `support_seen` for that one request (never stored), and **Go
-  back**, which closes the panel. A post kept for a moderator empties the form as any post
-  does, stays on the thread or board, and says it is waiting for a moderator and will only
-  appear if they approve it; nothing navigates to it. A redraw that loads meanwhile and
-  draws the form again says the answer in the form it draws. If the reader has gone to
-  another page by the time the answer comes, that page's notice says that the post is
-  waiting for a moderator, or that it has not gone up and where help is (the second not in
-  a browser forgotten since the press); a post sent back for contact details is told only
-  if its form comes back, as other refusals are. Every other refusal is said in the page's
-  notice, after **Post anyway** too; it sits in the header, which stays at the top of the
-  screen, so it can be read from the form however long the thread.
+  back**, which closes the panel. The panel opens where the form's button was, so a press
+  on it in its first half second, the second click of a double click say, is let go. A
+  post kept for a moderator empties the form as any post does, stays on the thread or
+  board, and says it is waiting for a moderator and will only appear if they approve it;
+  nothing navigates to it. A redraw that loads meanwhile and draws the form again says the
+  answer in the form it draws. If the reader has gone to another page by the time the
+  answer comes, that page's notice says that the post is waiting for a moderator, or that
+  it has not gone up and where help is (neither in a browser forgotten since the press); a
+  post sent back for contact details is told only if its form comes back, as other
+  refusals are. Every other refusal is said in the page's notice, after **Post anyway**
+  too; it sits in the header, which stays at the top of the screen, so it can be read from
+  the form however long the thread.
 - **Image cap**: the index and catalog show how many images a thread has, and on a server
   that takes images the thread view shows the count against its board's cap. A thread at the cap keeps its reply form
   with the image picker switched off and the reason beside it; if the cap is reached

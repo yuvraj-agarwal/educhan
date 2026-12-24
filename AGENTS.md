@@ -703,7 +703,14 @@ properties and needs a browser check before the test changes.
     `supportSeen` is read from `event.submitter` and adds `support_seen` to that request
     only, as `true` in JSON or `"1"` in multipart. It is never stored, put in the draft
     or left on the form, so the next post with the same words is asked again
-    (`TestSupportSeenIsSentOnlyFromSubmitAndNeverKept`). Go back closes the panel
+    (`TestSupportSeenIsSentOnlyFromSubmitAndNeverKept`). Post anyway takes no press that
+    was not meant for it. The panel opens where the button just pressed was, and before,
+    the second click of a double click on Post reply landed on Post anyway, so the post
+    went up with the helplines unread. A press on the panel or on the form's notice
+    within `VERIFY_SETTLE_MS` of its opening is let go (`contentAnswerAt`,
+    `pressedTooSoon`), and Enter in the Subject or the Name, which presses the form's
+    first submit button, does nothing while the panel is open
+    (`TestPostAnywayIsNeverPressedByAccident`). Go back closes the panel
     (`closeSupport`) and puts the cursor in the message, clear of the header. The panel
     hides the badge's box, so `drawBadgeOption` closes it when it draws over a ticked
     one: Post anyway would otherwise send the post without the badge it was written to
@@ -717,9 +724,11 @@ properties and needs a browser check before the test changes.
     redraw that brings the form back says it again there (`render`, `restoreDraft`).
     Every press deletes it, and so does closing the panel. A poster who has gone to
     another page is told there, in the page's notice, that a post is held
-    (`HELD_ELSEWHERE`) or where to get help (`SUPPORT_ELSEWHERE`), the second not if the
-    browser has been forgotten since, because whoever sits at it then may be someone
-    else. A block waits for its form to come back
+    (`HELD_ELSEWHERE`) or where to get help (`SUPPORT_ELSEWHERE`). Whoever sits at a
+    browser after Forget this browser may be someone else, so neither is said there, the
+    forget takes either off, and what a form was told goes from it too, though an open
+    support panel stays beside its text (`forgetOnThisPage`, `forgetForm`,
+    `restoreDraft`). A block waits for its form to come back
     (`TestContentRulesAnswersReachTheFormOnScreen`).
   - The outcome names, the two block rules, `created.held`, `occurrence` and both
     `support_seen` encodings are held to the server by
@@ -935,9 +944,9 @@ properties and needs a browser check before the test changes.
   was pressed in: every other tab hears the forget, once, from storage or from a
   message, as set out below, and answers it with `forgottenElsewhere`, which runs the
   same `forgetOnThisPage` as the pressing tab (what is on its way, a redraw's draft
-  included, the badge and the poster key the page holds, the code step, the note, and
-  the Name and the badge option of every posting form on screen, whose note on the
-  anti-spam check then says what a form without the option says: `drawBadgeOption`,
+  included, the badge and the poster key the page holds, the code step, the note, what
+  the content rules said of a post, and the Name and the badge option of every posting
+  form on screen, whose note on the anti-spam check then matches: `drawBadgeOption`,
   without a word at its next press, which would say the browser held a badge) and draws
   `/verify` again if it is showing. A held form a redraw has taken off the screen, while
   a post link's lookup draws its skeleton say, is out of its reach: its draft carries
