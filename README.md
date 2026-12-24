@@ -935,7 +935,8 @@ box when they are younger. Anyone can write down or photograph the name they are
 knows from then on whose the other posts under that ID are, and can look a real name up
 elsewhere. A person can verify
 again and come back with a new ID, which can ask again; opening the door is per
-thread and can be closed. There is no report button yet, for this or for a post, and
+thread and can be closed, by the browser that opened it, whether or not it still holds
+the badge. There is no report button yet, for this or for a post, and
 there should be one before a public site switches this on.
 
 It is limited to 20 steps an hour for each credential, counted per process like the

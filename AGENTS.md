@@ -783,7 +783,10 @@ properties and needs a browser check before the test changes.
 - The verification credential lives in `localStorage` under `educhan:credential` and is
   attached in two places in the whole application: to the badged post, in `submit`, and,
   through `withBadge`, the one way `reveal.js` is given to send it, to the three steps
-  of a mutual reveal the other person relies on (open, ask, agree).
+  of a mutual reveal the other person relies on (open, ask, agree). The key made for the
+  first of them is stored before it goes and dropped only when the server refuses it,
+  never on a `404` or a failure, which a step still on its way or already taken can meet
+  (`TestRevealKeepsItsKeyUntilTheStepIsRefused`).
   `readBadge()` decodes its claims locally to decide what to show — the
   signature is the server's to check, and it re-derives the label from its own record on
   every badged post, so a forged local claim buys a 403 and nothing else. A posting
@@ -1236,7 +1239,9 @@ written on, not just the code. Section numbers are design-recommendations.md's.
     `TestRevealAgeBoxIsNeverTickedForTheReader`).
   - Nobody can be asked who has not said, in that thread, that they may be, and one ID
     asks another once, whatever became of it (`TestRevealAsksOnlyWhoIsOpen`,
-    `TestRevealTakesOneRequestBetweenTwoPeople`). A no is not told apart from silence
+    `TestRevealTakesOneRequestBetweenTwoPeople`). Whoever said so can take it back at
+    any time, with the badge or after it has run out
+    (`TestRevealDoorCanBeShutWithoutItsBadge`). A no is not told apart from silence
     (`TestDecliningIsNotToldApartFromSilence`).
   - Nobody hears of a request who is not looking at the thread: no mail, no
     notification, no count in the header, no page that lists them.

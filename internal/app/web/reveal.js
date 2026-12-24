@@ -268,12 +268,14 @@ async function refresh(p) {
   } catch (err) {
     if (gone()) return;
     if (err.status === 404) {
-      // The server has no such place: the step that would have made it never
-      // arrived, or a moderator took the thread down.
-      app.storageRemove(storageKey(p));
-      p.entry = null;
+      // The server knows no such place. The entry stays all the same: the step
+      // that makes the place can still be on its way, from another tab or from
+      // this one before the thread was drawn again, and the key in the entry is
+      // the only one that will open what comes of it. When the step never
+      // arrived, the next one takes the place with the same entry.
       p.state = null;
       p.current = false;
+      p.problem = "";
     } else {
       p.problem = "Couldn't load your reveals in this thread.";
     }
@@ -321,8 +323,12 @@ async function send(p, step, body, badge) {
     } catch (err) {
       if (at !== forgets) return null;
       // Refused for certain, so the place just made for it was never taken:
-      // what was here before, if anything, still stands.
-      if (fresh && err.status) {
+      // what was here before, if anything, still stands. A server that failed
+      // (5xx) is not certain, any more than no answer is: it can fail after it
+      // has taken the step.
+      const refused = err.status && err.status < 500;
+      const kept = readEntry(p);
+      if (fresh && refused && kept && kept.token === entry.token) {
         if (before) app.storageKeep(storageKey(p), JSON.stringify(before));
         else app.storageRemove(storageKey(p));
       }
@@ -343,6 +349,9 @@ const SAID = {
   agree: "You have both agreed. Each of you can now see the other's name.",
   decline: "Declined. They aren't told: to them it looks like no answer.",
 };
+
+// Said for a step the server failed at, once the page has looked again.
+const LOOKED_AGAIN = "Something went wrong on the server. This page now shows whether it went through.";
 
 // The field a refusal is about, by the server's word for the refusal.
 const REFUSED_FIELDS = { name: "name", support: "name" };
@@ -368,21 +377,33 @@ async function take(p, step, body, badge, where) {
   p.busy = false;
   if (at !== forgets) return;
   const reason = (failed && failed.payload) || {};
-  if (reason.credential === "expired" || reason.credential === "revoked") app.badgeRefused(badge, reason.credential);
-  if (!live(p)) return;
+  if (reason.credential === "expired" || reason.credential === "revoked") {
+    app.badgeRefused(badge, reason.credential);
+    p.current = false;
+  }
+  if (!live(p)) {
+    // The thread was drawn again while the step was on its way, and that page
+    // looked before the step was done.
+    if (page && page.path === p.path && !page.busy) {
+      page.entry = readEntry(page);
+      refresh(page);
+    }
+    return;
+  }
 
   if (failed) {
-    if (["asked_you", "gone", "agreed", "not_open"].includes(reason.reveal)) {
-      // The page is behind the server, and is brought up to date under the
-      // refusal that says so.
-      await catchUp(p);
-    }
-    // A step with no answer may have been taken all the same, with the place
-    // made for it: it is there to look with next time.
+    // A step with no certain answer may have been taken all the same, with the
+    // place made for it: it is there to look with, now or next time.
     p.entry = readEntry(p);
+    const behind = ["agreed", "asked", "asked_you", "gone", "not_open"].includes(reason.reveal);
+    // Either the page is behind the server, or the server failed and may have
+    // taken the step first. The page is brought up to date under the refusal
+    // that says so.
+    if (behind || failed.status >= 500) await catchUp(p);
     if (at !== forgets || !live(p)) return;
     draw(p);
-    refuse(p, where && where.id, refusal(failed), REFUSED_FIELDS[reason.reveal]);
+    const looked = failed.status >= 500 && !p.problem;
+    refuse(p, where && where.id, looked ? LOOKED_AGAIN : refusal(failed), REFUSED_FIELDS[reason.reveal]);
     if (reason.reveal === "support") {
       p.helped = body.name;
       offerHelp(p);
@@ -648,23 +669,22 @@ function sectionHTML(p) {
     parts.push(`<p class="muted">This thread takes no new replies, so it takes no new requests either.</p>`);
     return parts.join("");
   }
-  if (!badge) {
-    parts.push(othersHTML(p, null));
-    parts.push(`<p>To take part you need a badge, which is for people aged 18 and over with a college or
-      university email address. <a href="/verify">Verify an address</a></p>`);
-    return parts.join("");
-  }
   // Nobody whose badge says the same as this one's has posted with it here, so
   // this badge certainly hasn't. When somebody has, only the server can say
   // whether it was this badge, and it does when a step is taken.
-  if (!p.posts.some((post) => post.badge === badge.label)) {
-    parts.push(othersHTML(p, null));
+  const posted = badge && p.posts.some((post) => post.badge === badge.label);
+  const isOpen = Boolean(state && state.open);
+  parts.push(othersHTML(p, posted ? badge : null));
+  if (isOpen) parts.push(openDoorHTML(p));
+  if (!badge) {
+    parts.push(`<p>To take part you need a badge, which is for people aged 18 and over with a college or
+      university email address. <a href="/verify">Verify an address</a></p>`);
+  } else if (!posted) {
     parts.push(`<p>To take part, first post in this thread with your ${app.badgeHTML(badge.label)} badge.
       People should know what they're answering.</p>`);
-    return parts.join("");
+  } else if (!isOpen || !p.current) {
+    parts.push(doorHTML(badge));
   }
-  parts.push(othersHTML(p, badge));
-  parts.push(doorHTML(p, badge));
   return parts.join("");
 }
 
@@ -804,12 +824,24 @@ function othersHTML(p, badge) {
   return `<ul class="reveal-list">${items.join("")}</ul>`;
 }
 
-// doorHTML is the reader's own door: opening it, and what it says once open.
-function doorHTML(p, badge) {
-  if (p.current && p.state && p.state.open) {
-    return `<div class="reveal-door"><p>You are open to swapping names here, as ${who({ poster_id: ownID(p) })}.
-        <button class="link" type="button" data-reveal="close">Stop taking requests</button></p></div>`;
+// openDoorHTML is the reader's own door once open, with the way to shut it.
+// That takes the token alone, so it is offered whatever badge is held now: an ID
+// whose badge has run out is still open for everybody to see.
+function openDoorHTML(p) {
+  const id = who({ poster_id: ownID(p) });
+  const stop = `<button class="link" type="button" data-reveal="close">Stop taking requests</button>`;
+  if (p.current) {
+    return `<div class="reveal-door"><p>You are open to swapping names here, as ${id}. ${stop}</p></div>`;
   }
+  // An entry goes when another badge makes its own, and the way to shut this
+  // door with it.
+  return `<div class="reveal-door"><p>You are still open to swapping names here, as ${id}, from a badge this
+      browser doesn't hold now. ${stop}</p>
+    <p class="muted">Do that before you take part here with another badge: you can't once you have.</p></div>`;
+}
+
+// doorHTML is the reader's own door while it is shut.
+function doorHTML(badge) {
   return `<details class="reveal-door"><summary>Let people here ask you</summary>
     <p>Nobody can ask you until you say they may. Your posts in this thread get a mark, and anyone with a badge who
       has posted here can ask to swap names, once. You decide each time.</p>${stepFormHTML({

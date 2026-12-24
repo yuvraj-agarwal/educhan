@@ -117,6 +117,45 @@ func TestRevealSendsTheCredentialOnlyWithAStep(t *testing.T) {
 	}
 }
 
+// The key a step was taken with is the only one that opens what comes of it, so
+// the page lets go of it only when the server has refused the step: not when it
+// is not known there yet, which is what another tab hears while the step is on
+// its way, and not when the server failed, which it can do after taking it.
+func TestRevealKeepsItsKeyUntilTheStepIsRefused(t *testing.T) {
+	script := withoutComments(revealScript(t))
+	if n := strings.Count(script, "storageRemove("); n != 1 {
+		t.Errorf("reveal.js removes something stored in %d places; want a refused step's alone", n)
+	}
+	want := `const refused = err.status && err.status < 500; const kept = readEntry(p); ` +
+		`if (fresh && refused && kept && kept.token === entry.token) { ` +
+		`if (before) app.storageKeep(storageKey(p), JSON.stringify(before)); ` +
+		`else app.storageRemove(storageKey(p)); }`
+	if !strings.Contains(squash(jsFunction(t, script, "send")), want) {
+		t.Error("a step's key is dropped by something besides the server's refusal of it")
+	}
+	if strings.Contains(jsFunction(t, script, "refresh"), "p.entry = ") {
+		t.Error("a look at the thread's reveals lets go of the entry it was made with")
+	}
+	// After a server's failure the page looks at what became of the step.
+	if !strings.Contains(squash(jsFunction(t, script, "take")), `if (behind || failed.status >= 500) await catchUp(p);`) {
+		t.Error("the page no longer looks again after the server failed")
+	}
+}
+
+// An ID stays open for everybody to see when its badge has run out or been
+// replaced, so the way to shut the door is offered whatever badge is held.
+func TestRevealDoorCanBeShutWithoutItsBadge(t *testing.T) {
+	script := withoutComments(revealScript(t))
+	if !strings.Contains(squash(jsFunction(t, script, "sectionHTML")),
+		`const isOpen = Boolean(state && state.open); parts.push(othersHTML(p, posted ? badge : null)); `+
+			`if (isOpen) parts.push(openDoorHTML(p)); if (!badge) {`) {
+		t.Error("whether an open door can be shut depends on the badge held now")
+	}
+	if n := strings.Count(jsFunction(t, script, "openDoorHTML"), "${stop}"); n != 2 {
+		t.Errorf("an open door is drawn with a way to shut it in %d of its 2 forms", n)
+	}
+}
+
 // Everything the server says is somebody's words by the time it is on the
 // page, so every one of them goes through esc or a function that does.
 func TestRevealEscapesWhatItIsTold(t *testing.T) {
@@ -198,7 +237,7 @@ func TestRevealPageKnowsTheServersRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := revealScript(t)
-	list := regexp.MustCompile(`if \(\[([^\]]*)\]\.includes\(reason\.reveal\)\)`).FindStringSubmatch(script)
+	list := regexp.MustCompile(`const behind = \[([^\]]*)\]\.includes\(reason\.reveal\);`).FindStringSubmatch(script)
 	if list == nil {
 		t.Fatal("the page no longer lists the refusals it catches up on")
 	}
@@ -207,7 +246,7 @@ func TestRevealPageKnowsTheServersRefusals(t *testing.T) {
 		reasons = append(reasons, m[1])
 	}
 	slices.Sort(reasons)
-	if want := []string{"agreed", "asked_you", "gone", "not_open"}; !slices.Equal(reasons, want) {
+	if want := []string{"agreed", "asked", "asked_you", "gone", "not_open"}; !slices.Equal(reasons, want) {
 		t.Errorf("the page catches up on %v; want %v", reasons, want)
 	}
 	// The refusals about a field put the reader back in it.
