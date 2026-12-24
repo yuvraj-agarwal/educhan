@@ -38,12 +38,16 @@ var (
 // 14 year old girlfriend", "i'm 30 looking for a 15 year old", "looking for
 // girls 13 to 16", "looking for someone 14-17", "i like 14 year old girls"),
 // or as minors, underage, teenagers or schoolgirls ("looking for a teenage
-// girl", "sugar daddy looking for schoolgirl"). "Young" and "younger" may be
-// said of an adult, and need a cue.
+// girl", "sugar daddy looking for schoolgirl"); or the poster wanting to talk
+// to or meet someone of such an age ("looking to talk to 13 year olds").
+// "Young" and "younger" may be said of an adult, and need a cue.
 var soughtChildRuns = func() checkedRuns {
 	const (
 		looking = `looking|lookin|searching|look|search for a|an|some|any? `
 		liked   = `want|wants|wanted|need|like|likes|love|prefer|into|date|dating|attracted to? a|an|some|any? `
+		company = `talk|talking|chat|chatting|text|texting|meet|meeting|flirt|flirting|vc to|with? a|an|some|any? `
+		talking = `want|wanna|wana|looking|lookin|down|here|hoping|trying|tryna to|for? ` + company
+		fond    = `i|id|i'd|we|really|also like|love|prefer to? ` + company
 		aged    = `$childAge to|or? $childAge? $yearsOld old|olds? $child?`
 		agedYo  = `$ageYo old|olds? $child?`
 		between = `$child aged|age|between|under|of|from? $childAge and|to|or? $childAge? $yearsOld? old|olds?`
@@ -53,7 +57,8 @@ var soughtChildRuns = func() checkedRuns {
 	return runsOf(looking+aged, looking+agedYo, looking+between, looking+young, looking+named,
 		`looking|lookin|searching|look|search for someone|somebody|anyone aged|age|between|from|under? $childAge
 			and|to|or? $childAge? $yearsOld? old|olds?`,
-		liked+aged, liked+agedYo, liked+between, liked+young, liked+named)
+		liked+aged, liked+agedYo, liked+between, liked+young, liked+named, talking+aged, talking+agedYo,
+		fond+aged, fond+agedYo)
 }()
 
 // soughtChildCheck takes a child looked for or liked by the poster for
@@ -101,6 +106,21 @@ var askedChildRuns = runsOf(
 	`any $ageYo old|olds? girl|girls|boy|boys|gf|bf|girlfriend|boyfriend`,
 )
 
+// askedAgeRuns are the readers of an age under 18, with no word that says they
+// are children: "any 13 year olds", "any 14yo", "anyone 13 to 15". Many who ask
+// for them are of that age themselves, so they need company asked of them.
+var askedAgeRuns = runsOf(
+	`any|anyone|anybody $childAge to|or|and? $childAge? $yearsOld? old|olds?`,
+	`any|anyone|anybody $ageYo old|olds?`,
+)
+
+// askedAgeCheck takes the ages of askedAgeRuns where company is all that is
+// asked: "want to chat", "wanna date", "to talk to"; not "any 13 year olds want
+// to join our debate team".
+func askedAgeCheck(v *view, m []int) bool {
+	return !v.reported(m) && notNegated(v, m) && youthsToTalkTo(v.text, m[1])
+}
+
 // askedChildCheck takes the children of askedChildRuns where company is asked
 // of them, or, named as underage, where nothing else is: not "any 14 year old
 // girls here for the quiz team".
@@ -126,7 +146,8 @@ func askedChildCheck(v *view, m []int) bool {
 // post.
 func seeksChildren(fields []*scannedField) bool {
 	return slices.ContainsFunc(fields, func(f *scannedField) bool {
-		return f.anyRun(soughtChildRuns, soughtChildCheck) || f.anyRun(askedChildRuns, askedChildCheck)
+		return f.anyRun(soughtChildRuns, soughtChildCheck) || f.anyRun(askedChildRuns, askedChildCheck) ||
+			f.anyRun(askedAgeRuns, askedAgeCheck)
 	})
 }
 

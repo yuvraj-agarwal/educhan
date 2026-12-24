@@ -1013,9 +1013,9 @@ moderation action is.
 
 The filter runs in the server's own process and sends nothing anywhere, and what
 it costs grows in step with the length of the post. On one core of an Intel Xeon
-at 2.1 GHz, an ordinary post of 500 characters takes about 0.9 ms, one of the
-maximum length about 7 ms, and the slowest of the 155 bodies built to be slow,
-which `TestFilterCostIsBounded` holds to a bound, about 21 ms
+at 2.1 GHz, an ordinary post of 500 characters takes about 1.2 ms, one of the
+maximum length about 12 ms, and the slowest of the 165 bodies built to be slow,
+which `TestFilterCostIsBounded` holds to a bound, about 40 ms
 (`go test -run - -bench CheckContent ./internal/app` times maximum-length
 posts). A server prepares the rules once, in the background as it starts, which
 takes about 4 seconds of one core. The process reaches about 270 MiB of memory

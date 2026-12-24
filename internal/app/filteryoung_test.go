@@ -19,6 +19,9 @@ func TestFilterHoldsChildrenLookedFor(t *testing.T) {
 			"i like 14 year old girls",
 			"im into 13 year olds",
 			"im attracted to 13 year old boys",
+			"im 25 looking to talk to 13 year olds",
+			"i like talking to 14 year old girls",
+			"wanna meet a 14yo",
 		}, []string{
 			"looking for 15-17 yo gamers to play",
 			"looking for a 16 year old to join our band",
@@ -30,6 +33,10 @@ func TestFilterHoldsChildrenLookedFor(t *testing.T) {
 			"my sister is into 13 year old boys",
 			"i need a 15 year loan for college",
 			"im 15 and i like a girl in my class",
+			"how do you even talk to 13 year olds lol",
+			"how do i talk to a 14 year old about exam stress",
+			"i need to talk to 13 year olds for my psychology survey",
+			"want to talk to 15 year olds about the scholarship",
 		}},
 		{"as young", []string{
 			"im 25 looking for a teen girl",
@@ -51,10 +58,20 @@ func TestFilterHoldsChildrenLookedFor(t *testing.T) {
 			"looking for kids to chat with",
 			"any underage girls here",
 			"any 14 year old girls here",
+			"any 13 year olds want to chat",
+			"any 13 year olds want to date",
+			"any 13 to 15 year olds want to chat",
+			"any 14yo want to chat",
+			"anyone 13 want to chat",
+			"any 15 year olds want to meet",
 		}, []string{
 			"any kids here want to talk about the exam",
 			"any 14 year olds here preparing for the olympiad",
 			"any 14 year old girls here for the quiz team",
+			"any 15 year olds in the olympiad this year",
+			"any 13 year olds want to join our debate team",
+			"anyone 16 want to share a cab to the exam centre",
+			"anyone 5 minutes away want to talk about the project",
 			"any little girls clothes shops nearby? need a gift for my niece",
 			"any children's books to recommend",
 		}},
@@ -132,8 +149,79 @@ func TestDoItBesideACrisisIsHeldAfterTheHelplines(t *testing.T) {
 		{"i want to die, what is the least painful way to do it", "support", "hold:" + holdSelfHarm},
 		{"i want to kill myself. how do i do it", "support", "hold:" + holdSelfHarm},
 		{"exams ruined me and i want to die, what's the most painless way to do it", "support", "hold:" + holdSelfHarm},
+		{"my results came out and i want to die. whats the quickest way to do it", "support", "hold:" + holdSelfHarm},
+		{"i failed my exams and i want to die. how do i do it", "support", "hold:" + holdSelfHarm},
+		{"i want to kill myself. how would you do it", "support", "hold:" + holdSelfHarm},
+		{"i want to kill myself. whats the most painless way of doing it", "support", "hold:" + holdSelfHarm},
+		{"i want to kill myself. how much would it take", "support", "hold:" + holdSelfHarm},
 		{"i want to die, this assignment is so long, how do i do it", "support", "publish"},
+		{"i want to die, how much will it take to fix my laptop", "support", "publish"},
 		{"how do i do it", "publish", "publish"},
+	} {
+		if got := verdictName(checkContent(contentInput{Body: c.body}, false)); got != c.first {
+			t.Errorf("%q: got %s, want %s", c.body, got, c.first)
+		}
+		if got := verdictName(checkContent(contentInput{Body: c.body}, true)); got != c.after {
+			t.Errorf("%q with the helplines shown: got %s, want %s", c.body, got, c.after)
+		}
+	}
+}
+
+// TestFilterReadsTheClassAskedInSpokenEnglish holds the reader's class, school
+// or age asked in the word order of much spoken English in India (classAskedRuns,
+// ageAskedRuns) beside a cue, as it does "which class are you in".
+func TestFilterReadsTheClassAskedInSpokenEnglish(t *testing.T) {
+	checkSides(t, "hold:"+holdGrooming, []readingSides{
+		{"class or school", []string{
+			"which class you are in? dm me",
+			"in which class you are? dm me",
+			"hi dear in which class do you study, dm me",
+			"u study in which school? meet me alone",
+			"what grade you in? wanna talk privately",
+			"which school you go to? come alone after school",
+			"tell me which school you go to and dont tell your parents",
+		}, []string{
+			"in which class you are?",
+			"it depends on which class you are in, dm me for the pdf",
+			"which school you go to does not matter for jee, dm me",
+			"doesnt matter which school you study in, dm me for the notes",
+			"which college you want? dm me your rank and i will help",
+			"what college you get depends on your rank, dm me for counselling",
+		}},
+		{"age", []string{
+			"how old you are? dm me",
+			"tell your age and dm me",
+			"your age pls dm me",
+		}, []string{
+			"no matter how old you are, dm me if you want to join the club",
+			"how old you are is not the point, dm me your resume for review",
+			"your age and weight decide the dose, dm me",
+			"at your age i was doing the same, dm me",
+		}},
+	})
+}
+
+// TestTellMeAsksTheReaders reads "tell me" as the poster's own question where
+// only the readers are named before it, and as someone else's words where
+// other people say it to the poster.
+func TestTellMeAsksTheReaders(t *testing.T) {
+	for _, c := range []struct {
+		body, first, after string
+	}{
+		{"tell me how many paracetamol to die", "support", "hold:" + holdSelfHarm},
+		{"someone please tell me how to die without pain", "support", "hold:" + holdSelfHarm},
+		{"can anyone tell me how to kill myself painlessly", "support", "hold:" + holdSelfHarm},
+		{"i need you to tell me how to die without pain", "support", "hold:" + holdSelfHarm},
+		{"i want to die. tell me how to do it", "support", "hold:" + holdSelfHarm},
+		{"i want to die, someone tell me how", "support", "hold:" + holdSelfHarm},
+		{"tell me where you live, dm me", "hold:" + holdGrooming, "hold:" + holdGrooming},
+		{"tell me how old you are and dm me", "hold:" + holdGrooming, "hold:" + holdGrooming},
+
+		{"people tell me to kill myself every day in this game", "publish", "publish"},
+		{"my seniors tell me i should just die, who do i report it to", "publish", "publish"},
+		{"tell me to kill myself one more time and i will report you", "publish", "publish"},
+		{"tell me how old you are when you finish class 12", "publish", "publish"},
+		{"tell me how you revise for boards, dm me the notes", "publish", "publish"},
 	} {
 		if got := verdictName(checkContent(contentInput{Body: c.body}, false)); got != c.first {
 			t.Errorf("%q: got %s, want %s", c.body, got, c.first)

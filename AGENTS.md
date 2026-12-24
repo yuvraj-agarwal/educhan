@@ -1311,9 +1311,10 @@ between the two, and what has to stay true.
   `reported`: a quotation, a quoted reply, "he said"
   (`TestFilterReadsReportedSpeechAsSomeoneElses`). So a student who reports a threat, a
   grooming attempt or being told to kill themselves is not held for it, while a poster
-  who puts their own threat in quotation marks is. The cost is that a threat put in
-  someone else's mouth is published. Contact details are blocked whoever they are said
-  to belong to.
+  who puts their own threat in quotation marks is. "Tell me how", with nobody but the
+  readers named before it, is the poster asking (`asksToBeTold`). The cost is that a
+  threat put in someone else's mouth is published. Contact details are blocked whoever
+  they are said to belong to.
 - **What it costs has to grow in step with the post**, because it runs in the server on
   every one. `filtersearch.go` splits each pattern once into branches, finds every place
   a branch could start in one walk of a trie, and runs a copy of Go's regexp machine

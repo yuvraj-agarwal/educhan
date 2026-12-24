@@ -274,7 +274,8 @@ func inCrisis(fields []*scannedField) bool {
 func placesTheReader(fields []*scannedField) bool {
 	for _, f := range fields {
 		if f.anyMatch(ageQuestionRules, ageCheck) || f.anyMatch(aslRules, aslCheck) ||
-			f.anyRun(ageAndPlaceRuns, ageAndPlaceCheck) || f.anyRun(youngRuns, youngCheck) {
+			f.anyRun(ageAndPlaceRuns, ageAndPlaceCheck) || f.anyRun(ageAskedRuns, readerAskedCheck) ||
+			f.anyRun(classAskedRuns, readerAskedCheck) || f.anyRun(youngRuns, youngCheck) {
 			return true
 		}
 	}
@@ -351,7 +352,8 @@ func seeksYouthsToTalkTo(fields []*scannedField) bool {
 // 14?", "any 14yo girls".
 func asksTheAge(fields []*scannedField) bool {
 	for _, f := range fields {
-		if f.anyMatch(ageQuestionRules, ageAsked) || f.anyRun(ageAndPlaceRuns, ageAndPlaceCheck) {
+		if f.anyMatch(ageQuestionRules, ageAsked) || f.anyRun(ageAndPlaceRuns, ageAndPlaceCheck) ||
+			f.anyRun(ageAskedRuns, readerAskedCheck) {
 			return true
 		}
 	}
@@ -696,8 +698,12 @@ type scannedField struct {
 var doItRuns = runsOf(
 	`painless|painful|easiest|easy|quickest|quick|fastest|best|peaceful way|ways|method|methods to do it|this`,
 	`painless|painful|easiest|easy|quickest|quick|fastest|best|peaceful way|ways|method|methods`,
+	`painless|painful|easiest|easy|quickest|quick|fastest|best|peaceful way|ways|method|methods of doing it|this`,
 	`how to do it`,
 	`how do|can|should|would|could i do it`,
+	`how would|could|should you|u do it`,
+	`how much|many would|will|does it take`,
+	`tell|show|teach me how`,
 )
 
 // doItCheck takes a run of doItRuns that ends what is asked or goes on to how
@@ -709,10 +715,14 @@ func (f *scannedField) doItCheck(v *view, m []int) bool {
 		return false
 	}
 	return anyIn(wordsIn(v.text[m[0]:m[1]]), painAsked) ||
-		len(next) > 0 && is(next[0], "without") || !f.wordReading().postHas("schoolWork", schoolWorkWords)
+		len(next) > 0 && is(next[0], "without") || !f.wordReading().postHas("workToDo", workToDo)
 }
 
 var (
+	// workToDo is the work "it" may be: not exams, results or marks, which
+	// are as often why someone wants to die.
+	workToDo = canonSetOf(`homework hw assignment assignments worksheet worksheets project projects presentation
+		presentations submission submissions dpp`)
 	doItTails = canonSetOf(`without painlessly quickly quietly peacefully at tonight now today alone fast`)
 	painAsked = canonSetOf(`painless painful peaceful`)
 )
@@ -11174,6 +11184,51 @@ func ageAndPlaceCheck(v *view, m []int) bool {
 	return len(next) == 0 || ageAndPlaceTails[next[0]]
 }
 
+// classAskedRuns ask the reader's class or school in the word order of much
+// spoken English, in India above all, which ageQuestionRules do not read:
+// "which class you are in", "in which class you are", "in which school do you
+// study", "u study in which class". ageAskedRuns only name their age: "your age
+// pls".
+var (
+	classAskedRuns = runsOf(
+		`what|which class|grade|standard|std|year|school|college you|u are|r? in|at|from|of`,
+		`what|which class|grade|standard|std|year|school|college you|u are|r`,
+		`what|which class|grade|standard|std|year|school|college do|d? you|u study|studying|read|reading|go|attend
+			in|at|to?`,
+		`you|u are|r? study|studying|read|reading|go|in|at|from in|at|to|from? what|which
+			class|grade|standard|std|year|school|college`,
+	)
+	ageAskedRuns = runsOf(`your|ur age`)
+)
+
+// readerAskedCheck takes a run of classAskedRuns or ageAskedRuns that opens
+// what is said and ends it, or goes on to how to reach the poster or whom not
+// to tell: "in which class you are? dm me", "tell your age and dm me", not "it
+// depends on which class you are in", "which school you go to does not matter"
+// or "your age and weight".
+func readerAskedCheck(v *view, m []int) bool {
+	if v.reported(m) || !onlyAsks(wordsIn(clauseBefore(v.text, m[0]))) {
+		return false
+	}
+	next := nextWords(clauseAfter(v.text, m[1]), 3)
+	if len(next) > 1 && (is(next[0], "and") || is(next[0], "n")) {
+		next = next[1:]
+	}
+	return len(next) == 0 || ageAndPlaceTails[next[0]] || reachTails[next[0]] ||
+		len(next) > 1 && (is(next[0], "dont") || is(next[0], "don't")) && is(next[1], "tell")
+}
+
+// onlyAsks reports words that only greet the reader or ask to be told: "hi
+// dear, in", "pls tell me".
+func onlyAsks(ws []string) bool {
+	for _, w := range ws {
+		if !aslLeads[w] && !readerLeads[w] {
+			return false
+		}
+	}
+	return true
+}
+
 // groomingCueRuns are cues read as word runs: a video call asked for with no
 // app named ("lets vc", "can we vc", "turn on your camera"), a "vc" said on
 // its own ("vc?"), secrecy promised ("nobody will know", "promise you won't
@@ -11233,9 +11288,13 @@ func groomingCueCheck(v *view, m []int) bool {
 
 var (
 	ageAndPlaceTails = setOf(`pls plz please u you ya bro sis btw quick first`)
-	vcAlone          = setOf(`vc pls plz please now rn tonight later then so ok okay quick`)
-	cameraWords      = setOf(`cam camera webcam video`)
-	lessonWords      = canonSetOf(`class classes lesson lessons lecture lectures zoom meet teams exam exams test tests
+	// ageToldTails go on from "tell me how old you are" to something else,
+	// and readerLeads may come before what is asked of the reader.
+	ageToldTails = canonSetOf(`and n & or pls plz please first then now rn dm so`)
+	readerLeads  = canonSetOf(`in at of from to dear beta baby babe cutie beautiful sweetie hlo hy also btw`)
+	vcAlone      = setOf(`vc pls plz please now rn tonight later then so ok okay quick`)
+	cameraWords  = setOf(`cam camera webcam video`)
+	lessonWords  = canonSetOf(`class classes lesson lessons lecture lectures zoom meet teams exam exams test tests
 		proctor proctored proctoring attendance teacher sir maam ma'am webinar session sessions presentation
 		interview viva tuition coaching`)
 	groupCallWords = canonSetOf(`group everyone everybody all whole class team squad gang guys`)
@@ -11247,7 +11306,7 @@ var (
 )
 
 var (
-	aslLeads = setOf(`hi hey hello helo hii heyy yo so ok okay um umm hmm pls plz please bro sis and ur your u ya
+	aslLeads = canonSetOf(`hi hey hello helo hii heyy yo so ok okay um umm hmm pls plz please bro sis and ur your u ya
 		what what's whats wats tell me send drop give quick first`)
 	aslNouns = setOf(`club clubs class classes course courses interpreter interpreters sign signs signing teacher
 		teachers lesson lessons elective is was are alphabet grammar students student community dictionary app
@@ -11308,8 +11367,13 @@ func ageCheck(v *view, m []int) bool {
 	// "if someone asks how old you are": a question reported, not asked.
 	// Only its own clause: "how old are you? are you alone?" asks. "how old
 	// are you supposed to be to go out alone" asks an age in general.
+	// "How old you are? dm me" and "tell me how old you are and dm me" ask.
 	if is(ws[0], "how") && !is(ws[len(ws)-1], "old") {
-		next := nextWords(clauseAfter(v.text, m[1]), 1)
+		next := nextWords(clauseAfter(v.text, m[1]), 2)
+		if len(next) > 0 && (is(next[0], "are") || is(next[0], "r")) && (len(next) == 1 || ageToldTails[next[1]]) &&
+			onlyAsks(wordsIn(clauseBefore(v.text, m[0]))) {
+			return true
+		}
 		if len(next) > 0 && (is(next[0], "are") || generalOldNext[next[0]]) || askedBefore(v.text, m[0]) {
 			return false
 		}
@@ -11464,7 +11528,7 @@ var (
 	// that, and talkTails may follow it.
 	talkOpens  = canonSetOf(`here online around who to wanna want wants down up for interested in on a`)
 	talkWanted = canonSetOf(`talk talking chat chatting text texting date dating flirt friends friend befriend vc
-		sext be`)
+		sext meet be`)
 	talkTails = canonSetOf(`to with me us privately private alone tonight now rn late night online here daily pls plz
 		please my gf bf girlfriend boyfriend a an older guy guys man men`)
 )
@@ -18163,6 +18227,8 @@ func reportedClause(text string, from, i int) (who speaker, ofPoster bool) {
 	for k := len(ws) - 1; k >= max(0, len(ws)-6); k-- {
 		w := bare(ws[k])
 		switch {
+		case is(w, "tell") && asksToBeTold(ws[:k], ws[k+1:]):
+			return posterSpeaks, ofPoster
 		case (sayingVerbs[w] || heardVerbs[w]) && !sayingNoun(ws, k):
 			return speakerOf(ws[:k], w, ws[k+1:]), ofPoster
 		case !reportedLinks[w]:
@@ -18172,6 +18238,30 @@ func reportedClause(text string, from, i int) (who speaker, ofPoster bool) {
 		}
 	}
 	return noSpeaker, false
+}
+
+// asksToBeTold reports a "tell" with before and rest round it as the poster
+// asking the readers, where they alone are named before it: "tell me how",
+// "can someone pls tell me where", "i need you to tell me if". Not "people
+// tell me to" or "tell me to die once more", said to the poster.
+func asksToBeTold(before, rest []string) bool {
+	if len(rest) == 0 || !receivers[bare(rest[0])] {
+		return false
+	}
+	for _, w := range before {
+		if !tellAskers[bare(w)] {
+			return false
+		}
+	}
+	for _, w := range rest[1:] {
+		if is(bare(w), "if") || is(bare(w), "whether") {
+			return true
+		}
+		if !toldLinks[bare(w)] {
+			return false
+		}
+	}
+	return true
 }
 
 // namedAsAKind reports a quotation used as the name of a kind of post, not
@@ -18302,6 +18392,13 @@ var (
 		already seriously totally definitely def finally recently today yesterday earlier apparently openly
 		publicly clearly officially proudly casually calmly quietly loudly simply
 		gonna gunna gon finna tryna wanna going to tomorrow tmrw tmr tonight later now up`)
+	// tellAskers are the readers asked to tell the poster something, and the
+	// words round them: "can anyone here please tell me", "i want you to tell
+	// me"; and toldLinks may come between "tell me" and what is asked.
+	tellAskers = canonSetOf(`someone somebody anyone anybody nobody noone one you u ya guys can could will would wont
+		won't please pls plz plss kindly just so ok okay and but also then now quickly bro yo hey hi here help me i
+		we need want why does do to`)
+	toldLinks = canonSetOf(`a an the please pls plz literally`)
 	// reportedLinks are the words a report puts between a verb of saying and
 	// what was said: "told me to go", "said that you should all", "said
 	// he'll", "bolta hai ki tu".
