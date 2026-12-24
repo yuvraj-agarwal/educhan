@@ -183,17 +183,34 @@ func TestHeldPostAlertLinksToTheGuide(t *testing.T) {
 
 // Both the script and the guide give a command that logs a line like a held
 // post's, to see an email arrive. A line that the filter does not match would
-// have the operator take an alert that works for a broken one.
+// have the operator take an alert that works for a broken one. So would one that
+// Cloud Logging refuses: it asks for every label that the resource's type has.
 func TestHeldPostAlertAnswersToItsTestLine(t *testing.T) {
 	filter := heldAlertFilter(t)
+	command := regexp.MustCompile(`gcloud logging write educhan-alert-test '([^']+)' \\+\n` +
+		` +--payload-type=json --monitored-resource-type=cloud_run_revision \\+\n` +
+		` +--monitored-resource-labels=(\S+)\n`)
+	labels := []string{"configuration_name", "location", "project_id", "revision_name", "service_name"}
 	for _, name := range []string{"deploy/first-deploy.sh", "deploy/README.md"} {
-		line := regexp.MustCompile(`gcloud logging write educhan-alert-test '([^']+)'`).FindStringSubmatch(repositoryFile(t, name))
-		if line == nil {
-			t.Errorf("%s has no command to try the held-post alert with", name)
+		m := command.FindStringSubmatch(repositoryFile(t, name))
+		if m == nil {
+			t.Errorf("%s has no command that this test can read to try the held-post alert with", name)
 			continue
 		}
-		if !heldAlertGoesOut(t, filter, line[1]) {
-			t.Errorf("%s tries the held-post alert with a line that its filter does not match: %s", name, line[1])
+		if !heldAlertGoesOut(t, filter, m[1]) {
+			t.Errorf("%s tries the held-post alert with a line that its filter does not match: %s", name, m[1])
+		}
+		var given []string
+		for _, label := range strings.Split(m[2], ",") {
+			key, value, _ := strings.Cut(label, "=")
+			given = append(given, key)
+			if key == "service_name" && value != "educhan" && value != "${SERVICE}" {
+				t.Errorf("%s tries the held-post alert for the service %s", name, value)
+			}
+		}
+		slices.Sort(given)
+		if !slices.Equal(given, labels) {
+			t.Errorf("%s tries the held-post alert with the labels %v, want all of a Cloud Run revision's: %v", name, given, labels)
 		}
 	}
 }

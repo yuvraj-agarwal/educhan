@@ -1833,7 +1833,7 @@ minutes, then log a line like the one that a held post leaves:
 
   gcloud logging write educhan-alert-test '{"msg":"request","method":"POST","path":"/alert-test","status":202}' \\
     --payload-type=json --monitored-resource-type=cloud_run_revision \\
-    --monitored-resource-labels=service_name=${SERVICE},location=${REGION}
+    --monitored-resource-labels=project_id=${PROJECT_ID},service_name=${SERVICE},configuration_name=${SERVICE},revision_name=alert-test,location=${REGION}
 
 The email comes from alerting-noreply@google.com within a few minutes; look in
 the spam folder too. deploy/README.md section 2.11 says how to read the held

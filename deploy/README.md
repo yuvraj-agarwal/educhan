@@ -1300,7 +1300,7 @@ the one that a held post leaves, in a log of its own, and makes no post:
 ```bash
 gcloud logging write educhan-alert-test '{"msg":"request","method":"POST","path":"/alert-test","status":202}' \
   --payload-type=json --monitored-resource-type=cloud_run_revision \
-  --monitored-resource-labels=service_name=educhan,location=asia-south1
+  --monitored-resource-labels=project_id=YOUR_PROJECT_ID,service_name=educhan,configuration_name=educhan,revision_name=alert-test,location=asia-south1
 ```
 
 Put a volunteer's address on the list only if they agree to it. The script keeps
