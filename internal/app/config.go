@@ -40,6 +40,9 @@ type Config struct {
 	ThreadCooldown time.Duration
 	PostCooldown   time.Duration
 	UploadCooldown time.Duration
+	// ReportCooldown is the minimum interval between two reports of posts from
+	// the same client, whatever they are about. Zero disables the check.
+	ReportCooldown time.Duration
 	// RefusalLimit is how many posts the content rules may send back to one
 	// client in a minute before its posts are answered 429 without being
 	// checked, until the minute is up. Zero disables the check.
@@ -186,6 +189,9 @@ func ConfigFromEnv() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.UploadCooldown, err = envDuration("EDUCHAN_UPLOAD_COOLDOWN", 15*time.Second); err != nil {
+		return Config{}, err
+	}
+	if cfg.ReportCooldown, err = envDuration("EDUCHAN_REPORT_COOLDOWN", 5*time.Second); err != nil {
 		return Config{}, err
 	}
 	if cfg.RefusalLimit, err = envCount("EDUCHAN_REFUSAL_LIMIT", defaultRefusalLimit); err != nil {

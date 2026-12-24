@@ -26,17 +26,28 @@ var reportCategories = []string{
 	"personal_info", "harassment", "spam", "other",
 }
 
+// urgentReports are the reasons somebody should look at as soon as they can,
+// whatever the hour: a child, a threat, a life.
+var urgentReports = []string{"sexual", "threat", "self_harm"}
+
 // heldReported is posts.held_reason for a post that a moderator took down after
 // a report. It is not one of holdReasons, which are the content filter's own.
 const heldReported = "reported"
 
 // handleReport takes a reader's report of a post. The post is named in the
 // body, so that the record of requests does not say which one it was.
+//
+// What the report names is checked first, then the captcha, then flood control,
+// in the two halves a post goes through, so that a report refused for one of
+// them costs its sender as little as a refused post does. Its cooldown is one of
+// its own: whoever has just answered a post can report it. A badge lets nobody
+// past the captcha, and none is looked for, because a report is nobody's.
 func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Board    string `json:"board"`
 		Post     int64  `json:"post"`
 		Category string `json:"category"`
+		Captcha  string `json:"captcha"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -50,9 +61,34 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err, "could not look up board")
 		return
 	}
-	if err := a.store.ReportPost(r.Context(), board, req.Post, req.Category); err != nil {
+	if _, err := a.store.PostThreadNo(r.Context(), board, req.Post); err != nil {
+		a.fail(w, r, err, "could not look up post")
+		return
+	}
+	ticket, ok := a.checkCaptcha(w, r, req.Captcha, false)
+	if !ok {
+		return
+	}
+	cooldowns := []cooldown{{limiter: a.reportLimiter, key: clientIP(r, a.cfg.TrustedProxyHops)}}
+	if !a.waitedOut(w, "reporting", cooldowns) {
+		return
+	}
+	if !a.spendCaptcha(w, r, ticket) {
+		return
+	}
+	if !a.allowAction(w, "reporting", cooldowns) {
+		return
+	}
+	opened, err := a.store.ReportPost(r.Context(), board, req.Post, req.Category)
+	if err != nil {
 		a.fail(w, r, err, "could not store the report")
 		return
+	}
+	// For whoever has to look, who can have this line sent on as it is written.
+	// It says that something waits and no more: which post, and for what, is on
+	// the moderators' list.
+	if opened {
+		a.log.Info("report waiting", "urgent", slices.Contains(urgentReports, req.Category))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"received": true})
 }

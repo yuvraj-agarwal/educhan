@@ -805,6 +805,7 @@ func TestFloodControlForgetsAddressesOnAQuietServer(t *testing.T) {
 		cfg.PostCooldown = time.Minute
 		cfg.UploadCooldown = time.Minute
 		cfg.VerifyCooldown = time.Minute
+		cfg.ReportCooldown = time.Minute
 		cfg.RefusalLimit = 10
 		cfg.cooldownSweepEvery = time.Millisecond
 	})
@@ -820,6 +821,10 @@ func TestFloodControlForgetsAddressesOnAQuietServer(t *testing.T) {
 		map[string]any{"body": "and replied"}, &createdPost{}); status != http.StatusCreated {
 		t.Fatalf("reply: status %d", status)
 	}
+	if status := h.postFrom(address, "/api/reports",
+		map[string]any{"board": "general", "post": thread.No, "category": "other"}, nil); status != http.StatusOK {
+		t.Fatalf("report: status %d", status)
+	}
 	// Verification is off here, so its limiter is fed the way a code
 	// request would feed it.
 	h.app.verifyLimiter.record("ip|" + address)
@@ -827,6 +832,7 @@ func TestFloodControlForgetsAddressesOnAQuietServer(t *testing.T) {
 	limiters := map[string]*cooldownLimiter{
 		"thread": h.app.threadLimiter, "post": h.app.postLimiter,
 		"upload": h.app.uploadLimiter, "verify": h.app.verifyLimiter,
+		"report": h.app.reportLimiter,
 	}
 	holding := func() []string {
 		var held []string
@@ -840,8 +846,8 @@ func TestFloodControlForgetsAddressesOnAQuietServer(t *testing.T) {
 		slices.Sort(held)
 		return held
 	}
-	if got := holding(); len(got) != 4 {
-		t.Fatalf("the limiters hold %v, want the address in all four", got)
+	if got := holding(); len(got) != 5 {
+		t.Fatalf("the limiters hold %v, want the address in all five", got)
 	}
 	// A post the content rules send back is counted against the address too.
 	// It goes to another board: one the address is in a cooldown on answers

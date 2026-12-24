@@ -1196,8 +1196,11 @@ func (s *Store) HeldCounts(ctx context.Context) (byReason map[string]int, takenD
 }
 
 // ApprovePost publishes a held post for the moderator by, or for the moderation
-// key when by is nil. It returns errNotFound when the board has no such post in
-// that thread, and errNotHeld when the post is already published.
+// key when by is nil: one the content filter held, or one a moderator took down
+// (TakeDown), which it puts back. It says which it did, by the action it
+// recorded, modApprove or modPutBack. It returns errNotFound when the board has
+// no such post in that thread, and errNotHeld when the post is already
+// published.
 //
 // An approved reply takes its place in the thread by number, and the thread's
 // counters and last_post_at are recounted to include it. The thread is not
@@ -1208,11 +1211,16 @@ func (s *Store) HeldCounts(ctx context.Context) (byReason map[string]int, takenD
 // is pruned back to its thread limit as a new thread prunes it, in the same
 // transaction.
 //
+// One that was taken down had its turn at the top when it was posted, so it goes
+// back to the place it would have had. Into a thread whose days are over nothing
+// is put back (errNotFound): no reader would see it, and it would be deleted
+// with the thread, as it is once its own days are out (SweepTakenDown).
+//
 // The board's row is taken first, for a reply too, because that is the order
 // posting takes them in (nextPostNo, then the thread): approving a thread
 // archives others, and taking a thread before the board here could deadlock
 // with a new thread doing the same.
-func (s *Store) ApprovePost(ctx context.Context, board Board, threadNo, postNo int64, by *int64) (isOP bool, err error) {
+func (s *Store) ApprovePost(ctx context.Context, board Board, threadNo, postNo int64, by *int64) (action string, isOP bool, err error) {
 	err = s.inTx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM boards WHERE id = $1 FOR NO KEY UPDATE`, board.ID); err != nil {
 			return fmt.Errorf("lock board: %w", err)
@@ -1224,8 +1232,8 @@ func (s *Store) ApprovePost(ctx context.Context, board Board, threadNo, postNo i
 		if post.heldReason == "" {
 			return errNotHeld
 		}
-		isOP = post.isOP
-		takenDown, action := post.heldReason == heldReported, modApprove
+		isOP, action = post.isOP, modApprove
+		takenDown := post.heldReason == heldReported
 		if takenDown {
 			if post.threadExpired {
 				return errNotFound
@@ -1255,7 +1263,7 @@ func (s *Store) ApprovePost(ctx context.Context, board Board, threadNo, postNo i
 		}
 		return pruneThreads(ctx, tx, board)
 	})
-	return isOP, err
+	return action, isOP, err
 }
 
 /* Reports ------------------------------------------------------------------ */
@@ -1267,15 +1275,15 @@ func (s *Store) ApprovePost(ctx context.Context, board Board, threadNo, postNo i
 // and proves nothing about how many people complained.
 const reportsToReopen = 3
 
-// ReportPost counts one more report of a post for category. It returns
+// ReportPost counts one more report of a post for category, and says whether
+// that is what made the post wait for a moderator for that reason. It returns
 // errNotFound when the board has no such post that a reader can see.
 //
 // It holds the post as it is until the report is in, so that one arriving while
 // a moderator decides waits for the decision (lockPost) and is then counted, or
 // not, by what became of the post.
-func (s *Store) ReportPost(ctx context.Context, board Board, postNo int64, category string) error {
-	var counted int
-	err := s.pool.QueryRow(ctx, `
+func (s *Store) ReportPost(ctx context.Context, board Board, postNo int64, category string) (opened bool, err error) {
+	err = s.pool.QueryRow(ctx, `
 		INSERT INTO reports AS r (post_id, category, count, opened_at)
 		SELECT p.id, $3, 1, now()
 		FROM posts p
@@ -1285,11 +1293,11 @@ func (s *Store) ReportPost(ctx context.Context, board Board, postNo int64, categ
 		FOR SHARE OF p
 		ON CONFLICT (post_id, category) DO UPDATE SET count = r.count + 1,
 		    opened_at = CASE WHEN r.opened_at IS NULL AND r.count + 1 >= $4 THEN now() ELSE r.opened_at END
-		RETURNING r.count`, board.ID, postNo, category, reportsToReopen).Scan(&counted)
+		RETURNING r.opened_at IS NOT DISTINCT FROM now()`, board.ID, postNo, category, reportsToReopen).Scan(&opened)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return errNotFound
+		return false, errNotFound
 	}
-	return err
+	return opened, err
 }
 
 // KeepReported leaves a reported post up, for the moderator by.

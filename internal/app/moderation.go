@@ -204,8 +204,9 @@ func (a *App) handleApprovePost(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// approvePost publishes the held post a request names, for the moderator by or,
-// when by is nil, for the moderation key.
+// approvePost publishes the held post a request names, or puts back the one a
+// moderator took down, for the moderator by or, when by is nil, for the
+// moderation key.
 func (a *App) approvePost(w http.ResponseWriter, r *http.Request, by *int64) {
 	board, no, ok := a.threadTarget(w, r)
 	if !ok {
@@ -215,7 +216,7 @@ func (a *App) approvePost(w http.ResponseWriter, r *http.Request, by *int64) {
 	if !ok {
 		return
 	}
-	isOP, err := a.store.ApprovePost(r.Context(), board, no, post, by)
+	action, isOP, err := a.store.ApprovePost(r.Context(), board, no, post, by)
 	if err != nil {
 		a.fail(w, r, err, "could not approve post")
 		return
@@ -223,7 +224,7 @@ func (a *App) approvePost(w http.ResponseWriter, r *http.Request, by *int64) {
 	// Where, as every moderation record says, and never what: the reason it
 	// was held and the post's text stay out of the log. Who is in the
 	// moderators' own record (mod_actions), and not here.
-	a.log.Info("moderation", "action", "approve", "board", board.Slug, "thread", no, "post", post, "op", isOP)
+	a.log.Info("moderation", "action", action, "board", board.Slug, "thread", no, "post", post, "op", isOP)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"board":     board.Slug,
 		"thread_no": no,

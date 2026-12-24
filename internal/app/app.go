@@ -31,6 +31,7 @@ type App struct {
 	postLimiter   *cooldownLimiter
 	uploadLimiter *cooldownLimiter
 	verifyLimiter *cooldownLimiter
+	reportLimiter *cooldownLimiter
 	// refusals counts the posts the content rules sent back to each client.
 	refusals *refusalBudget
 	// captcha issues and checks the captcha's puzzles; nil when the captcha is
@@ -130,6 +131,7 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 		postLimiter:   newCooldownLimiter(cfg.PostCooldown),
 		uploadLimiter: newCooldownLimiter(cfg.UploadCooldown),
 		verifyLimiter: newCooldownLimiter(cfg.VerifyCooldown),
+		reportLimiter: newCooldownLimiter(cfg.ReportCooldown),
 		refusals:      newRefusalBudget(cfg.RefusalLimit, refusalWindow),
 		captcha:       newCaptcha(cfg),
 		captchaMeter:  newCaptchaMeter(),
@@ -140,7 +142,8 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 		every = cooldownSweepInterval
 	}
 	a.cooldownSweep = newCooldownSweep(every,
-		a.threadLimiter, a.postLimiter, a.uploadLimiter, a.verifyLimiter, a.refusals, a.captchaMeter)
+		a.threadLimiter, a.postLimiter, a.uploadLimiter, a.verifyLimiter, a.reportLimiter,
+		a.refusals, a.captchaMeter)
 	a.stopCooldownSweep = a.cooldownSweep.start()
 	return a, nil
 }

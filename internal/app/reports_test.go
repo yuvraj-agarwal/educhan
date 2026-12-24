@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -227,6 +228,235 @@ func TestOnlyAPostReadersCanSeeCanBeReported(t *testing.T) {
 	h.reported("days", archived.No, "spam")
 	if got, want := h.volunteer("Asha").reportLines(), []string{fmt.Sprintf("/days/%d/%d spam:1", archived.ThreadNo, archived.No)}; !slices.Equal(got, want) {
 		t.Errorf("the list is %q, want %q", got, want)
+	}
+}
+
+// A report costs a solved puzzle, as a post does, and nobody is let off, a
+// badge or not: a report that said whose badge came with it would say who sent
+// it. A report refused for what it names, or before its answer was spent, keeps
+// its answer.
+func TestReportsNeedTheCaptcha(t *testing.T) {
+	h := verifyServer(t, withCaptcha(func(cfg *Config) { cfg.ReportCooldown = time.Hour }))
+	h.addBoard("cap")
+	thread := h.createThreadWithCaptcha("cap", "op")
+	if status := h.post("/api/verify/request", map[string]any{
+		"email": "madeup.ana@iitb.ac.in", "adult": true, "captcha": h.solveCaptcha(),
+	}, nil); status != http.StatusAccepted {
+		t.Fatalf("request code: status %d", status)
+	}
+	_, confirmed := h.confirmCode(h.mail.last(t).Code)
+	report := func(board string, postNo int64, category, answer string) (int, captchaRefusal) {
+		t.Helper()
+		return h.attempt("/api/reports", map[string]any{"board": board, "post": postNo, "category": category, "captcha": answer})
+	}
+
+	status, refused := report("cap", thread.No, "spam", "")
+	expectCaptchaRefusal(t, "a report without an answer", status, refused, captchaMissing)
+	badged := h.jsonRequest("/api/reports", map[string]any{"board": "cap", "post": thread.No, "category": "spam"})
+	badged.Header.Set(credentialHeader, confirmed.Credential)
+	refused = captchaRefusal{}
+	status = h.send(badged, &refused)
+	expectCaptchaRefusal(t, "a report with a badge and no answer", status, refused, captchaMissing)
+
+	answer := h.solveCaptcha()
+	for what, r := range map[string]struct {
+		board    string
+		post     int64
+		category string
+		want     int
+	}{
+		"no such reason": {"cap", thread.No, "boring", http.StatusBadRequest},
+		"no such board":  {"nowhere", thread.No, "spam", http.StatusNotFound},
+		"no such post":   {"cap", 999, "spam", http.StatusNotFound},
+	} {
+		if status, refused := report(r.board, r.post, r.category, answer); status != r.want || refused.Captcha != "" || h.lastHeader.Get(captchaSpentHeader) != "" {
+			t.Errorf("%s: status %d (%+v), want %d and the answer kept", what, status, refused, r.want)
+		}
+	}
+	if status, refused := report("cap", thread.No, "spam", answer); status != http.StatusOK || h.lastHeader.Get(captchaSpentHeader) != "spent" {
+		t.Fatalf("a report with that answer: status %d (%+v), want 200 and the answer spent", status, refused)
+	}
+	status, refused = report("cap", thread.No, "threat", answer)
+	expectCaptchaRefusal(t, "a second report with the same answer", status, refused, captchaUsed)
+	// The cooldown's first check comes before the spend.
+	if status, _ := report("cap", thread.No, "threat", h.solveCaptcha()); status != http.StatusTooManyRequests || h.lastHeader.Get(captchaSpentHeader) != "" {
+		t.Errorf("a report in the cooldown: status %d, answer %q; want 429 and the answer kept", status, h.lastHeader.Get(captchaSpentHeader))
+	}
+	if n := h.countRows("reports"); n != 1 {
+		t.Errorf("%d reports are stored, want the one that was received", n)
+	}
+}
+
+// Reports have a cooldown of their own, for each client: a reader who has just
+// posted can report at once, and one who has just reported can post. A report
+// that was refused starts none.
+func TestReportsHaveACooldownOfTheirOwn(t *testing.T) {
+	h := testServer(t, func(cfg *Config) {
+		cfg.TrustedProxyHops = 1
+		cfg.ThreadCooldown = time.Minute
+		cfg.PostCooldown = time.Minute
+		cfg.UploadCooldown = time.Minute
+		cfg.ReportCooldown = time.Minute
+	})
+	h.addBoard("wait", "other")
+	thread := h.createThread("wait", "", "", "op")
+	elsewhere := h.createThread("other", "", "", "op")
+	report := func(address, board string, postNo int64, category string) (int, map[string]any) {
+		t.Helper()
+		var out map[string]any
+		return h.postFrom(address, "/api/reports", map[string]any{"board": board, "post": postNo, "category": category}, &out), out
+	}
+	reply := func(address, body string) int {
+		t.Helper()
+		return h.postFrom(address, repliesPath("wait", thread.ThreadNo), map[string]any{"body": body}, nil)
+	}
+
+	if status := reply(sameNetworkFirst, "posted first"); status != http.StatusCreated {
+		t.Fatalf("reply: status %d", status)
+	}
+	if status, out := report(sameNetworkFirst, "wait", 999, "spam"); status != http.StatusNotFound {
+		t.Fatalf("a report of no post: status %d (%v), want 404", status, out)
+	}
+	if status, out := report(sameNetworkFirst, "wait", thread.No, "spam"); status != http.StatusOK {
+		t.Fatalf("a report straight after a reply and a refused report: status %d (%v), want 200", status, out)
+	}
+	// The next is refused whatever it names, and from another address of the
+	// same network.
+	status, out := report(sameNetworkLast, "other", elsewhere.No, "threat")
+	refusedForFlooding(t, h.client, "a second report from the same /64", status)
+	if out["error"] != "reporting too quickly, wait 60s" || out["retry_after"] != 60.0 {
+		t.Errorf("the refusal says %v, want how long to wait", out)
+	}
+	if status, out := report(nextNetwork, "wait", thread.No, "spam"); status != http.StatusOK {
+		t.Errorf("a report from the neighbouring /64: status %d (%v), want 200", status, out)
+	}
+	if status := reply(nextNetwork, "posted after reporting"); status != http.StatusCreated {
+		t.Errorf("a reply straight after a report: status %d, want 201", status)
+	}
+	var counted int
+	if err := h.app.pool.QueryRow(context.Background(), `SELECT sum(count) FROM reports`).Scan(&counted); err != nil || counted != 2 {
+		t.Errorf("%d reports are counted (%v), want the 2 that were received", counted, err)
+	}
+}
+
+// A burst of reports from one address, each with an answer of its own, sends
+// one: the cooldown is checked again as it starts, as a post's is.
+func TestABurstOfReportsFromOneAddressSendsOne(t *testing.T) {
+	h := captchaServer(t, func(cfg *Config) {
+		cfg.ReportCooldown = time.Hour
+		cfg.TrustedProxyHops = 1
+		roomForABurst(cfg)
+	})
+	h.addBoard("burst")
+	thread := h.createThreadWithCaptcha("burst", "op")
+	body := func(answer string) map[string]any {
+		return map[string]any{"board": "burst", "post": thread.No, "category": "spam", "captcha": answer}
+	}
+	outcomes := h.spendingBurst(h.solveCaptchas(burstSize), func(_ int, answer string) *http.Request {
+		req := h.jsonRequest("/api/reports", body(answer))
+		req.Header.Set("X-Forwarded-For", "203.0.113.1")
+		return req
+	})
+	var counted int
+	if err := h.app.pool.QueryRow(context.Background(), `SELECT count FROM reports`).Scan(&counted); err != nil || counted != 1 {
+		t.Errorf("%d reports are counted (%v), want 1", counted, err)
+	}
+	expectOneThrough(t, "racing reports", outcomes, http.StatusOK, func(i int, answer string) (int, captchaRefusal) {
+		// From another client, whose cooldown nothing has started.
+		var refused captchaRefusal
+		return h.postFrom(fmt.Sprintf("198.51.100.%d", i+1), "/api/reports", body(answer), &refused), refused
+	})
+}
+
+// When a post begins to wait for a reason, the log gets one line for whoever
+// has to look: that something waits, and whether it is about a child, a threat
+// or self-harm. It names no post and no reason. Of the reports themselves it
+// has the request, as it has every request, and nowhere is there anything about
+// who sent one.
+func TestTheLogSaysThatAReportWaitsAndNothingMore(t *testing.T) {
+	var logs syncBuffer
+	h := testServerLogging(t, func(cfg *Config) {
+		cfg.ModKey = testModKey
+		cfg.TrustedProxyHops = 1
+		cfg.PosterIDSalt = "a salt"
+	}, &logs)
+	h.addBoard("quietboard")
+	thread := h.createThread("quietboard", "", "", "op")
+	reply := h.reply("quietboard", thread.ThreadNo, "", "markerreply", false)
+	asha := h.volunteer("Asha")
+
+	const address, key = "203.0.113.77", "marker-poster-key"
+	report := func(postNo int64, category string) string {
+		t.Helper()
+		before := len(logs.String())
+		req := h.jsonRequest("/api/reports", map[string]any{"board": "quietboard", "post": postNo, "category": category})
+		req.Header.Set("X-Forwarded-For", address)
+		req.Header.Set(posterKeyHeader, key)
+		if status := h.send(req, nil); status != http.StatusOK {
+			t.Fatalf("report for %s: status %d", category, status)
+		}
+		// The request's own line comes after its answer.
+		waitUntil(t, "the request is logged", func() bool { return strings.Contains(logs.String()[before:], `"msg":"request"`) })
+		waiting := ""
+		for _, line := range strings.Split(strings.TrimSpace(logs.String()[before:]), "\n") {
+			var record map[string]any
+			if err := json.Unmarshal([]byte(line), &record); err != nil {
+				t.Fatalf("log line %q: %v", line, err)
+			}
+			switch record["msg"] {
+			case "request":
+				requireKeys(t, record, "duration_ms", "level", "method", "msg", "path", "status", "time")
+				if record["path"] != "/api/reports" {
+					t.Errorf("the request is logged as %v", record)
+				}
+			case "report waiting":
+				requireKeys(t, record, "level", "msg", "time", "urgent")
+				waiting += fmt.Sprintf("urgent %v", record["urgent"])
+			default:
+				t.Errorf("a report left this in the log: %v", record)
+			}
+		}
+		return waiting
+	}
+	expect := func(postNo int64, category, want string) {
+		t.Helper()
+		if got := report(postNo, category); got != want {
+			t.Errorf("a report of No. %d for %s logged %q, want %q", postNo, category, got, want)
+		}
+	}
+
+	for _, category := range reportCategories {
+		urgent := category == "sexual" || category == "threat" || category == "self_harm"
+		expect(reply.No, category, fmt.Sprintf("urgent %v", urgent))
+	}
+	// It is said once, until a moderator has settled it and enough new reports
+	// put the post back on the list.
+	expect(reply.No, "threat", "")
+	if status, out := asha.judge("keep", "quietboard", thread.ThreadNo, reply.No); status != http.StatusOK {
+		t.Fatalf("keep: status %d (%v)", status, out)
+	}
+	expect(reply.No, "threat", "")
+	expect(reply.No, "threat", "")
+	expect(reply.No, "threat", "urgent true")
+	expect(reply.No, "threat", "")
+
+	var stored strings.Builder
+	rows, err := h.app.pool.Query(context.Background(), `SELECT r::text FROM reports r UNION ALL SELECT p::text FROM posts p`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored.WriteString(strings.Join(lines, "\n"))
+	if !strings.Contains(stored.String(), "markerreply") {
+		t.Fatalf("the tables do not hold the reply, so this test looked in the wrong place: %s", stored.String())
+	}
+	for _, secret := range []string{address, key} {
+		if strings.Contains(logs.String(), secret) || strings.Contains(stored.String(), secret) {
+			t.Errorf("%q is in the log or in a table", secret)
+		}
 	}
 }
 
@@ -848,6 +1078,49 @@ func TestAReportFindsWhatATakeDownJustDid(t *testing.T) {
 	}
 	if counts != "harassment:1" {
 		t.Errorf("the post's reports are %q, want the one from before", counts)
+	}
+}
+
+// The log has a line for each thing a moderator does about a report, as it has
+// for the rest of moderation: what was done and where, and neither who did it
+// nor what the post was reported for.
+func TestTheLogSaysWhatWasDoneAboutAReport(t *testing.T) {
+	var logs syncBuffer
+	h := testServerLogging(t, func(cfg *Config) { cfg.ModKey = testModKey }, &logs)
+	h.addBoard("lines")
+	thread := h.createThread("lines", "", "", "op")
+	reply := h.reply("lines", thread.ThreadNo, "", "a reply", false)
+	asha := h.volunteer("Ashalata")
+	start := len(logs.String())
+
+	h.reported("lines", reply.No, "harassment")
+	asha.judge("keep", "lines", thread.ThreadNo, reply.No)
+	h.takenDown(asha, "lines", thread.ThreadNo, reply.No, "personal_info")
+	asha.decide("approve", "lines", thread.ThreadNo, reply.No)
+	h.takenDown(asha, "lines", thread.ThreadNo, thread.No, "personal_info")
+	h.approve("lines", thread.ThreadNo, thread.No) // with the key
+
+	var got []string
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()[start:]), "\n") {
+		if !strings.Contains(line, `"msg":"moderation"`) {
+			continue
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		requireKeys(t, record, "action", "board", "level", "msg", "op", "post", "thread", "time")
+		got = append(got, fmt.Sprintf("%v /%v/%v/%v %v", record["action"], record["board"], record["thread"], record["post"], record["op"]))
+	}
+	want := []string{"keep /lines/1/2 false", "take_down /lines/1/2 false", "put_back /lines/1/2 false",
+		"take_down /lines/1/1 true", "put_back /lines/1/1 true"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the log has\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, word := range []string{"Ashalata", "harassment", "personal_info"} {
+		if strings.Contains(logs.String(), word) {
+			t.Errorf("the log says %q", word)
+		}
 	}
 }
 
