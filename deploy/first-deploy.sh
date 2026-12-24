@@ -120,6 +120,9 @@ EDGE_HTTP=educhan-http
 CLOSED=internal-and-cloud-load-balancing
 
 step() { printf '\n==> %s\n' "$*"; }
+# gcloud takes a compute list that Google refuses for an empty one: it prints a
+# warning and ends well. This has it fail, as every other read here does.
+export CLOUDSDK_COMPUTE_ALLOW_PARTIAL_ERROR=false
 # Is it there? The answer is thrown away, so the command gets no terminal to
 # ask a question on either: gcloud would otherwise wait, unseen, for a reply
 # (it offers to enable an API that has only just been enabled).
