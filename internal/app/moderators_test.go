@@ -209,8 +209,9 @@ func TestAModeratorsLinkSignsInOnce(t *testing.T) {
 	}
 	cookie := (&http.Response{Header: asha.lastHeader}).Cookies()
 	if len(cookie) != 1 || cookie[0].Name != modCookie || !cookie[0].HttpOnly || cookie[0].Secure ||
-		cookie[0].SameSite != http.SameSiteStrictMode || cookie[0].Path != "/api/mod" || cookie[0].MaxAge < 30*24*60*60 {
-		t.Errorf("signing in set %+v; want one cookie, HttpOnly, Strict, for /api/mod, a month at least", cookie)
+		cookie[0].SameSite != http.SameSiteStrictMode || cookie[0].Path != "/api/mod" ||
+		cookie[0].MaxAge < 30*24*60*60 || cookie[0].MaxAge > 31*24*60*60 {
+		t.Errorf("signing in set %+v; want one cookie, HttpOnly, Strict, for /api/mod, for 30 days or 31", cookie)
 	}
 	if status, q := asha.queue(""); status != http.StatusOK || q.Moderator != "Asha" {
 		t.Errorf("the queue once signed in: status %d, for %q", status, q.Moderator)
@@ -335,9 +336,14 @@ func TestOnlyALinkSignsIn(t *testing.T) {
 	}
 
 	v := h.browser()
-	v.http.Jar.SetCookies(home, []*http.Cookie{{Name: modCookie, Value: unused, Path: "/api/mod"}})
+	asCookie := []*http.Cookie{{Name: modCookie, Value: unused, Path: "/api/mod"}}
+	v.http.Jar.SetCookies(home, asCookie)
 	if status, _ := v.queue(""); status != http.StatusUnauthorized {
 		t.Errorf("an unused link's secret as a cookie: status %d, want 401", status)
+	}
+	v.http.Jar.SetCookies(home, asCookie)
+	if status := v.ask(http.MethodDelete, "/api/mod/session", nil, nil); status != http.StatusOK {
+		t.Errorf("signing out with an unused link's secret as the cookie: status %d, want 200", status)
 	}
 	if status := h.browser().signIn(unused); status != http.StatusOK {
 		t.Errorf("the link after all that: status %d, want it still unused", status)
@@ -494,6 +500,9 @@ func TestARemovedModeratorIsOutAtTheirNextRequest(t *testing.T) {
 	var out map[string]any
 	if status := h.withKey(http.MethodDelete, remove, nil, &out); status != http.StatusOK || out["name"] != "Asha" || out["removed"] != true {
 		t.Fatalf("remove: status %d (%v)", status, out)
+	}
+	if left := h.countRows("mod_sessions"); left != 1 {
+		t.Errorf("after the removal the table has %d sessions and links, want only the other moderator's", left)
 	}
 	for name, v := range map[string]volunteer{"laptop": laptop, "phone": phone} {
 		if status, _ := v.decide("approve", "out", held.ThreadNo, held.No); status != http.StatusUnauthorized {
@@ -659,6 +668,19 @@ func TestTheKeyAndTheSignInOpenOnlyTheirOwnRoutes(t *testing.T) {
 		if status := try(pattern, map[string]string{"Cookie": signedIn}); status != http.StatusForbidden {
 			t.Errorf("%s without the page's header: status %d, want 403", pattern, status)
 		}
+	}
+	// Signing in answers anything that is not a link with that status too, so
+	// ask with a real one, which has to be left unused.
+	unused := h.makeLink("Asha").secret()
+	req, err := http.NewRequest(http.MethodPost, h.base+"/api/mod/session", strings.NewReader(`{"link":"`+unused+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := h.browser().send(req, nil); status != http.StatusForbidden {
+		t.Errorf("a link without the page's header: status %d, want 403", status)
+	}
+	if status := h.browser().signIn(unused); status != http.StatusOK {
+		t.Errorf("that link with the header: status %d, want it still unused", status)
 	}
 	if queue := h.heldQueue(); len(queue) != 1 {
 		t.Fatalf("after all that %d posts are waiting, want the one", len(queue))
