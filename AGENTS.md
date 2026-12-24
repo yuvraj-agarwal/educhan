@@ -33,6 +33,8 @@ accounts, bans, and reports are not.
   - `filterthreats.go` — the threats read as runs of words: those held outright, and
     those held beside a place or a time; `filterthreats_test.go` holds each kind to a
     post it stops and one it must not.
+  - `filteryoung.go` — children looked for or asked for company, and sexual talk with
+    someone young, read as runs of words too; `filteryoung_test.go` holds both sides.
   - `filtersearch.go` — how the filter runs its patterns: each split once into branches,
     one walk of a trie finding every place a branch could start, and a copy of Go's
     regexp machine run from those places alone; `filtersearch_test.go` holds every
@@ -1281,13 +1283,15 @@ between the two, and what has to stay true.
     time and `outrightThreats` with neither (`filterthreats.go`); or `menace`, a threat
     told by implication.
   - Hold, `self_harm`: `selfHarmRules` with `selfHarmCheck`, `selfHarmUrgeRules` and
-    `urgeRuns` with `urgeCheck`, `goads`, and `asksForAMethod` once the support screen
-    has been seen.
+    `urgeRuns` with `urgeCheck`, `goads`, and, once the support screen has been seen,
+    `asksForAMethod` and "how do I do it" in a post in crisis (`doItRuns`).
   - Hold, `grooming`: a question that places the reader (`placesTheReader`: how old,
     which school, where), or youths looked for (`youthsSought`), beside a cue to talk
     privately or meet (`privateCueRules` with `cueCheck`, `groomingCueRuns`) or beside
-    contact details; and youths looked for only to talk to (`seeksYouthsToTalkTo`),
-    with no other cue.
+    contact details; and, with no other cue, youths looked for only to talk to
+    (`seeksYouthsToTalkTo`), children looked for or asked for company by an age under 18
+    or as underage (`seeksChildren`), and sexual talk beside such an age or a question
+    that places the reader (`sexualWithTheYoung`).
 - **Which outcome wins** (`TestFilterPrecedence`): a block, then support unless the
   request says `support_seen`, then a hold (threat, self-harm, grooming), then
   publishing. The one exception is contact details in a post that also places the

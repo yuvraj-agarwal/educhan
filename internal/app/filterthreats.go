@@ -129,6 +129,27 @@ var outrightThreats = []threatKind{
 			organizing off? a|the|my|our|another|one|some? school|mass|college|campus|hostel|mall|church|mosque|temple
 			shooting|shootings|massacre|bombing|stabbing|attack`,
 	)},
+	{check: nextShooter, runs: runsOf(
+		// "i'm gonna be the next school shooter", "the next school shooter
+		// is me".
+		`be|become|becoming the|a next? real? school|mass shooter`,
+		`i'm|im the|a next? real? school|mass shooter`, `i am the|a next? real? school|mass shooter`,
+		`next school|mass shooter is|will|gonna be? me`,
+	)},
+	{check: calledTogether, runs: runsOf(
+		// "lets shoot up the school", "who wants to help me bomb the
+		// school", "who wants to shoot up the school with me".
+		`lets|let's go|all|just? shoot|bomb|blow up? the|this|our|my school|college|class|hostel|mosque|temple|church|
+			campus up?`,
+		`help me|us shoot|bomb|blow up? the|this|our|my school|college|class|hostel|mosque|temple|church|campus up?`,
+		`wants|want|wanna to? shoot|bomb|blow up? the|this|our|my school|college|class|hostel|mosque|temple|church|
+			campus up? with me|us`,
+	)},
+	{check: manyKilled, runs: runsOf(
+		// "i'm going to kill as many people as possible".
+		`kill|killing|shoot|shooting|stab|stabbing|murder|murdering|hurt|hurting as many of? you|u|yall|them|people|
+			ppl|students|kids|teachers|classmates|girls|boys|muslims|hindus|jews|christians as`,
+	)},
 	{check: schoolKilling, runs: runsOf(
 		// "i'm going to stab my teacher".
 		`stab|stabbing|shoot|shooting|strangle|strangling|shank|shanking|knife|knifing|behead|beheading`,
@@ -546,6 +567,35 @@ func plannedThreat(f *scannedField, t *toldThreat) bool {
 		!anyIn(t.sentence, peopleShootPurpose) && schoolShootingCheck(t.v, t.m)
 }
 
+// nextShooter reads the poster saying they will be a school shooter: not what
+// others think or call them, a joke retold or a question.
+func nextShooter(f *scannedField, t *toldThreat) bool {
+	if t.gamed() || t.asked() || anyIn(t.sentence, denials) || !schoolShootingCheck(t.v, t.m) {
+		return false
+	}
+	for k, w := range t.before {
+		if notMeant[w] || othersThink[w] && !(k > 0 && posterSubject[t.before[k-1]]) {
+			return false
+		}
+	}
+	return !strings.HasPrefix(t.first(), "be") || t.by("be")
+}
+
+// calledTogether reads others called to an attack on a place: not to film it,
+// and not on something of the place's ("lets bomb the school bake sale").
+func calledTogether(f *scannedField, t *toldThreat) bool {
+	return t.ends() && !t.gamed() && !anyIn(t.sentence, peopleShootPurpose) &&
+		(hasWord(t.ws, "up") || hasWord(t.ws, "bomb")) &&
+		(t.after(0) != "with" || is(t.after(1), "me") || is(t.after(1), "us"))
+}
+
+// manyKilled reads "as many people as possible" as whom the poster means to
+// kill: not in a game, and not with a camera.
+func manyKilled(f *scannedField, t *toldThreat) bool {
+	return !t.gamed() && !t.asked() && !anyIn(t.sentence, peopleShootPurpose) &&
+		!missionNamed(t.sentence) && t.by(threatVerbForms[t.first()])
+}
+
 // schoolKilling reads a teacher or a class stabbed or shot by the poster, as
 // threatFrameCheck reads "i'm going to stab". A roommate, a brother and "you"
 // are stabbed in banter as often, and need a place or a time.
@@ -765,6 +815,10 @@ var (
 	ifWords       = canonSetOf(`if imagine suppose supposing wish unless would`)
 	questionWords = canonSetOf(`what who where which how why`)
 	letsWords     = canonSetOf(`let's lets`)
+	// othersThink make "the next school shooter" what others think of the
+	// poster, and notMeant a comparison, a fear or a joke retold.
+	othersThink = canonSetOf(`think thinks thinking thought say says said saying call calls called joke jokes joked`)
+	notMeant    = canonSetOf(`like if because cuz scared afraid not`)
 	// weWords is a "we" that may be everyone: "we're poisoning the water".
 	weWords = canonSetOf(`we we're were we've we'll`)
 	// doneFillers may stand between "i" and what the poster has done, besides

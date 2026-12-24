@@ -3423,10 +3423,11 @@ function renderRules() {
           another app, or an ID number such as an Aadhaar number is sent back to you, showing
           the part to take out. Take it out and post again.</li>
         <li>A post that might be a threat, that might hurt someone who is struggling (by
-          telling them to hurt or kill themselves, say, or by talking about ways to do it), or
-          that asks someone's age or where they live and also asks to talk privately, or that
-          looks for someone young to talk to, waits until a moderator has checked it, and so
-          does one that asks their age or where they live and has contact details in it,
+          telling them to hurt or kill themselves, say, or by talking about ways to do
+          it), that asks someone's age or where they live and also asks to talk
+          privately, that looks for someone young to talk to or date, or that has sexual
+          talk along with someone's age, waits until a moderator has checked it. So does
+          one that asks someone's age or where they live and has contact details in it,
           instead of being sent back. It only appears if they approve it.</li>
         <li>If your post talks about wanting to hurt yourself or to die, you'll see
           <a href="#help">where to get help</a> first. You can still post it.</li>
@@ -3516,20 +3517,22 @@ const FAQ_SECTIONS = [
           email address, a username or link for another app, a video call's link or meeting
           ID, a request to talk on another app, or an ID number such as an Aadhaar number is
           sent back to you, showing the part to take out. Take it out and post again.</li>
-        <li><strong>Posts that wait for a moderator.</strong> A post that might be a threat,
-          that might hurt someone who is struggling (by telling them to hurt or kill
-          themselves, say, or by talking about ways to do it), or that asks someone's age or
-          where they live and also asks to talk privately or meet, or that looks for someone
-          young to talk to or meet, is kept back until a moderator has checked it. So is one
-          that asks someone's age or where they live and has contact details in it, instead of
-          being sent back to you. It only appears if they approve it. Words you say someone else
-          said or sent you, like a threat you were sent or being told to hurt yourself, aren't
-          read as yours when you say who sent or left them ("got this from an unknown
-          number", "someone left this in my locker") or that you keep getting them ("i keep
-          getting texts like this"), so you can ask for advice about them. Said in other
-          ways, such as only where you found them ("this was scratched into my desk"), they
-          may wait for a moderator. They are read as yours if you also say they're yours, or
-          that you'll bring, use or carry out what they say.</li>
+        <li><strong>Posts that wait for a moderator.</strong> A post that might be a
+          threat, that might hurt someone who is struggling (by telling them to hurt or
+          kill themselves, say, or by talking about ways to do it), that asks someone's
+          age or where they live and also asks to talk privately or meet, that looks for
+          someone young to talk to, meet or date, or that has sexual talk along with
+          someone's age, is kept back until a moderator has checked it. So is one that
+          asks someone's age or where they live and has contact details in it, instead
+          of being sent back to you. It only appears if they approve it. Words you say
+          someone else said or sent you, like a threat you were sent or being told to
+          hurt yourself, aren't read as yours when you say who sent or left them ("got
+          this from an unknown number", "someone left this in my locker") or that you
+          keep getting them ("i keep getting texts like this"), so you can ask for
+          advice about them. Said in other ways, such as only where you found them
+          ("this was scratched into my desk"), they may wait for a moderator. They are
+          read as yours if you also say they're yours, or that you'll bring, use or
+          carry out what they say.</li>
         <li><strong>If you're having a hard time.</strong> If your post talks about wanting to
           hurt yourself or to die, you'll see <a href="#faq-help">where to get help</a> before
           it goes up. You can still post it.</li>
