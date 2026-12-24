@@ -1018,7 +1018,7 @@ maximum length about 12 ms, and the slowest of the 168 bodies built to be slow,
 which `TestFilterCostIsBounded` holds to a bound, about 40 ms
 (`go test -run - -bench CheckContent ./internal/app` times maximum-length
 posts). A server prepares the rules once, in the background as it starts, which
-takes about 4 seconds of one core. The process reaches about 270 MiB of memory
+takes 4 to 6 seconds of one core. The process reaches about 270 MiB of memory
 while it does, and holds about 130 MiB once it has. A post that arrives before
 that is done waits for it. No more posts are read at a time than the server has
 processors, and the rest wait their turn, so a crowd of long posts, even one
