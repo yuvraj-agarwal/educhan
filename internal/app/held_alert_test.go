@@ -155,3 +155,39 @@ func TestHeldPostAlertKnowsEveryHandlerThatAnswers202(t *testing.T) {
 			"add its request to TestHeldPostAlertGoesOutForHeldPostsAlone, and only then name it here.", got, want)
 	}
 }
+
+// The email has none of the post's words, so its link is what a moderator has to
+// go on: it has to lead to the section that says how to read the held posts.
+func TestHeldPostAlertLinksToTheGuide(t *testing.T) {
+	script := repositoryFile(t, "deploy/first-deploy.sh")
+	link := regexp.MustCompile(`https://github\.com/yuvraj-agarwal/educhan/blob/main/(\S+)#(\S+)`).FindStringSubmatch(script)
+	if link == nil {
+		t.Fatal("deploy/first-deploy.sh has no link in the held-post alert's email that this test can read")
+	}
+	// A heading's anchor on GitHub: lower case, punctuation gone, a hyphen for a space.
+	var anchors []string
+	for _, heading := range regexp.MustCompile(`(?m)^#+ (.+)$`).FindAllStringSubmatch(repositoryFile(t, link[1]), -1) {
+		anchor := regexp.MustCompile(`[^a-z0-9 _-]`).ReplaceAllString(strings.ToLower(heading[1]), "")
+		anchors = append(anchors, strings.ReplaceAll(anchor, " ", "-"))
+	}
+	if !slices.Contains(anchors, link[2]) {
+		t.Errorf("the held-post alert's email links to %s#%s, and no heading there has that anchor", link[1], link[2])
+	}
+}
+
+// Both the script and the guide give a command that logs a line like a held
+// post's, to see an email arrive. A line that the filter does not match would
+// have the operator take an alert that works for a broken one.
+func TestHeldPostAlertAnswersToItsTestLine(t *testing.T) {
+	filter := heldAlertFilter(t)
+	for _, name := range []string{"deploy/first-deploy.sh", "deploy/README.md"} {
+		line := regexp.MustCompile(`gcloud logging write educhan-alert-test '([^']+)'`).FindStringSubmatch(repositoryFile(t, name))
+		if line == nil {
+			t.Errorf("%s has no command to try the held-post alert with", name)
+			continue
+		}
+		if !heldAlertGoesOut(t, filter, line[1]) {
+			t.Errorf("%s tries the held-post alert with a line that its filter does not match: %s", name, line[1])
+		}
+	}
+}
