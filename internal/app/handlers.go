@@ -408,7 +408,10 @@ func (a *App) createPost(w http.ResponseWriter, r *http.Request, board Board, no
 // cooldowns are (postCooldowns), and counts across every board.
 //
 // A post waits for a free reader before any of it is read (postReaders), and a
-// client that goes away while it waits gives up its place.
+// client that goes away while it waits gives up its place. The budget is asked
+// again when its turn comes, and a refusal is counted before its reader takes
+// another post, so posts sent all at once are not all checked: once the budget
+// is spent, the ones still waiting are turned away unread.
 func (a *App) refuseContent(w http.ResponseWriter, r *http.Request, clientKey string, in contentInput, supportSeen bool) (contentVerdict, bool) {
 	if wait := a.refusals.peek(clientKey); wait > 0 {
 		tooQuickly(w, "posting", wait)
@@ -420,12 +423,20 @@ func (a *App) refuseContent(w http.ResponseWriter, r *http.Request, clientKey st
 		a.fail(w, r, r.Context().Err(), "could not check the post")
 		return contentVerdict{}, false
 	}
-	verdict := func() contentVerdict {
+	verdict, wait := func() (contentVerdict, time.Duration) {
 		defer func() { <-postReaders }()
-		return checkContent(in, supportSeen)
+		if wait := a.refusals.peek(clientKey); wait > 0 {
+			return contentVerdict{}, wait
+		}
+		verdict := checkContent(in, supportSeen)
+		if verdict.Outcome == contentBlock || verdict.Outcome == contentSupport {
+			a.refusals.record(clientKey)
+		}
+		return verdict, 0
 	}()
-	if verdict.Outcome == contentBlock || verdict.Outcome == contentSupport {
-		a.refusals.record(clientKey)
+	if wait > 0 {
+		tooQuickly(w, "posting", wait)
+		return contentVerdict{}, false
 	}
 	switch verdict.Outcome {
 	case contentBlock:

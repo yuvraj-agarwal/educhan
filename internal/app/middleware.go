@@ -111,17 +111,18 @@ func securityHeaders(next http.Handler) http.Handler {
 // campus subnet, shares a key, as everyone behind one IPv4 NAT address always
 // has.
 //
-// X-Forwarded-For is read only when the deployment declares how many reverse
-// proxies stand in front of the server (EDUCHAN_TRUST_PROXY). Each of those
-// proxies appends the address it saw, so with N trusted hops the real peer is
-// the Nth entry counted from the right; every entry to its left was supplied by
-// the client and is ignored. Taking the leftmost entry instead — the usual
-// mistake — would let any client pick its own rate-limit bucket and poster ID
-// by sending a header of its own.
+// X-Forwarded-For is read only when the deployment declares how many entries
+// at its end the reverse proxies in front of the server wrote
+// (EDUCHAN_TRUST_PROXY). Proxies append what they saw, most of them one entry
+// and Google's load balancer two, the client's address and then its own; so
+// with N trusted entries the real peer is the Nth counted from the right, and
+// every entry to its left was supplied by the client and is ignored. Taking the
+// leftmost entry instead — the usual mistake — would let any client pick its
+// own rate-limit bucket and poster ID by sending a header of its own.
 //
 // Anything that does not match the declared shape falls back to the peer
-// address: a chain shorter than the configured depth, or an entry that is not
-// an IP address. Both mean the request did not arrive the way the operator
+// address: fewer entries than the count, or an entry that is not an IP
+// address. Both mean the request did not arrive the way the operator
 // described, and the peer is the only thing left that a client cannot forge.
 func clientIP(r *http.Request, trustedHops int) string {
 	peer := peerIP(r)
