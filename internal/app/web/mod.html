@@ -42,8 +42,8 @@
         own browser first, because the chat app may not keep you signed in.</p>
       <p><button type="button" class="btn primary" id="sign-in">Sign in on this device</button></p>
       <p class="muted">You stay signed in until you sign out, or until you haven't opened this
-        page for 30 days. What you approve and reject is recorded with your name, and kept
-        for 90 days.</p>
+        page for 30 days. What you decide is recorded with your name, and kept for 90
+        days.</p>
     </section>
 
     <section class="page" id="view-signed-out" aria-labelledby="signed-out-title" hidden>
@@ -55,20 +55,29 @@
     </section>
 
     <section id="view-queue" aria-labelledby="queue-title" hidden>
-      <div class="filters" id="filters" role="group" aria-label="Which posts to show"></div>
+      <div class="filters" role="group" aria-label="Which posts to show">
+        <button type="button" class="btn subtle" id="show-waiting"></button>
+        <button type="button" class="btn subtle" id="show-down"></button>
+      </div>
+      <p class="muted" id="kept" hidden>These are hidden from everyone. Each is kept for 14
+        days, in case it has to be put back, and is then deleted for good. If one could be a
+        real threat, or from an adult who is after a child, make sure that whoever sent you
+        your link knows about it before then.</p>
       <div class="cards" id="cards"></div>
       <p class="empty" id="nothing" hidden></p>
       <p class="muted" id="rest" hidden></p>
-      <p class="muted">Reading these can be hard. Stop whenever you need to: a post stays
-        hidden for as long as it waits here.</p>
+      <p class="muted">Not sure about a post? The <a href="/rules" target="_blank"
+        rel="noopener">rules<span class="sr-only"> (opens in a new tab)</span></a> say what
+        isn't allowed on the site. Reading these can be hard, so stop whenever you need to:
+        what you leave stays on the list.</p>
     </section>
   </main>
 
-  <!-- One waiting post. mod.js fills in a copy as plain text. -->
+  <!-- One post. mod.js fills in a copy as plain text. -->
   <template id="card">
     <article class="card">
-      <h2><span class="reason"></span> <span class="where"></span> <a class="context"
-        target="_blank" rel="noopener">thread <span class="thread-no"></span><span
+      <h2><span class="state"></span> <span class="reason"></span> <span class="where"></span>
+        <a class="context" target="_blank" rel="noopener"><span class="in-thread"></span><span
         class="sr-only"> (opens in a new tab)</span></a></h2>
       <p class="by">
         <bdi class="name"></bdi> <span class="trip"></span> <span class="badge verified"></span>
@@ -76,13 +85,12 @@
       </p>
       <p class="subject" dir="auto"></p>
       <p class="words" dir="auto"></p>
-      <p class="picture" hidden>This post has a picture, which this page can't show yet. You
-        can reject the post, but only whoever sent you your link can approve it.</p>
+      <p class="note"></p>
       <p class="help"></p>
       <p class="failed" role="alert" hidden></p>
       <div class="choose">
-        <button type="button" class="btn secondary" data-do="approve">Approve</button>
-        <button type="button" class="btn secondary" data-do="reject">Reject</button>
+        <button type="button" class="btn secondary" data-do="up"></button>
+        <button type="button" class="btn secondary" data-do="away"></button>
       </div>
       <div class="ask" hidden>
         <p class="question" tabindex="-1"></p>
