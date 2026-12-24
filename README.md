@@ -7,7 +7,7 @@ educhan is a fast, high-signal imageboard designed for students, researchers, an
 ## Core Features
 
 - **Verified Anonymity** — Students aged 18 and over can optionally verify institutional email domains (`.ac.in`, `.edu`, etc.) to receive a badge naming the institution, never the person. No mail is sent yet: the only mail sender in the repository is a development one, which prints the code and the address to the server's stdout and needs `EDUCHAN_MAIL_DEV=1`, and the deploy script leaves verification switched off
-- **Mutual reveal** — Two badge holders in a thread can agree to show each other a name, the institutional address their badge was issued to, or both, and show them to nobody else. It is off unless a server switches it on, and it needs verification, so it waits for a real mail sender too (see [The mutual reveal](#the-mutual-reveal))
+- **Mutual reveal** — Two badge holders in a thread can agree to show each other, and nobody else, the name they go by, beside the institution on their badges. No contact details are shown. It is off unless a server switches it on, and it needs verification, so it waits for a real mail sender too (see [The mutual reveal](#the-mutual-reveal))
 - **Imageboard-native experience** — Fast, ephemeral threads on topic boards, with no accounts
 - **One image per post** — JPEG, PNG, WebP or GIF; uploads are off unless a server switches them on
 - **Archive** — Threads that fall off a board stay readable in its archive for a while, then are deleted
@@ -408,7 +408,7 @@ leaves all of these off by default; leave them off.
   again since, to those of them valid on the day you posted.**
 
 The [mutual reveal](#the-mutual-reveal) adds tables of its own, which hold
-poster IDs and what each person chose to show the other, sealed; that section
+poster IDs and the names people chose to show each other, sealed; that section
 says what they give away.
 
 Rotating `EDUCHAN_VERIFY_SECRET` invalidates every credential and orphans every
@@ -874,28 +874,35 @@ students gather (`/adm/`, `/exam/` and `/adv/`) leave it off, and a new board do
 until a moderator sets `reveals`.
 
 1. **Somebody opens the door.** They say, in one thread, that badge holders may ask
-   them, and what each would show: a name, the institutional address, or both. Their
-   badged posts there get a mark everyone can see. Nobody else can be asked.
-2. **Somebody else asks.** They must have posted in the thread with their badge. What
-   they would show goes with the request, sealed, and is held back. There is no
-   message, and one ID can ask another once, whatever becomes of it.
+   them for a reveal. Their badged posts there get a mark everyone can see. Nobody else
+   can be asked.
+2. **Somebody else asks.** They must have posted in the thread with their badge. Their
+   name goes with the request, sealed, and is held back. There is no message, and one ID
+   can ask another once, whatever becomes of it.
 3. **The first person decides.** Agreeing sends theirs, and the one statement that
    records it releases both. A no looks to the person who asked like no answer.
+
+What each then sees is a name, beside the institution the other's badge already names on
+their posts, and nothing else. No email address is shown, asked for or taken, though the
+badge was issued to one, because an address is a way to go on talking where nobody else
+can see, and educhan has no private channel and should not hand one out.
 
 Every step that shows somebody something needs the credential, a badged post of its
 own in the thread, and `"adult": true`, the sender's own word that they are 18 or
 over: a tick-box, like the badge's, and no check of age. Nothing is sent to anybody
 who is not looking at the thread: no mail, no notification and no list of requests
 elsewhere. A request lapses after three days and what was shown is served for seven
-days after both agree, each run on to the next midnight, UTC. An address is checked
-against the one the badge was issued to, so it proves what the badge does and names
-it: an address at the institution, not that its holder is a student. A name is
-whatever its owner typed, up to 40 letters, and the page says so beside it. It is
-read by the [content rules](#content-rules) as a post is, and refused with `422`
-for what would have a post sent back or held: it cannot be a way to be reached
-somewhere else, as far as those rules can tell. Crisis language is answered with
-where to get help and goes on if it is sent again with `"support_seen": true`, as a
-post does, because K.M.S. can be somebody's initials.
+days after both agree, each run on to the next midnight, UTC.
+
+A name is whatever its owner typed, and educhan cannot check it: the badge proves an
+address at the institution, not whose it is, and the page says so beside the name. It is
+up to 40 characters, letters of any script and the marks names are written with, which
+leaves no room for a number in figures, an `@` or a link. It is also read by the
+[content rules](#content-rules) as a post is, and refused with `422` for what would have
+a post sent back or held; like those rules, that misses things, a username typed as if
+it were a surname among them. Crisis language is answered with where to get help and goes
+on if it is sent again with `"support_seen": true`, as a post does, because K.M.S. can be
+somebody's initials.
 
 A post that is [held for a moderator](#held-posts) gives its author no part in a
 reveal until it is approved, and a thread that is in no public view answers `404`
@@ -912,27 +919,26 @@ page opens it with Web Crypto, and looks at its own requests with the token, so 
 credential does not travel for that.
 
 **What an operator can and cannot see.** With the database: which IDs in a thread
-opened to a reveal, which asked which, what kind of thing they would show, and
-whether they agreed. Those are IDs the thread already shows, tied to no credential,
-address or account, and dated only to the day they run out, though, as everywhere,
-the transaction id on a row places it among the posts. Not what was shown: that
-takes the other person's browser, and an operator who changes the page can take it
-from there. The sealing is done by the server, not the sender's browser, because the
-address has to be checked, so **what is typed does reach the server**, over TLS, and
-one that has been changed, or that records its requests, reads it. The request log
-never carries it. Once a reveal's day has passed the server stops serving it, the
+opened to a reveal, which asked which, and whether they agreed. Those are IDs the
+thread already shows, tied to no credential, address or account, and dated only to the
+day they run out, though, as everywhere, the transaction id on a row places it among the
+posts. Not the names: those take the other person's browser, and an operator who changes
+the page can take them from there. The sealing is done by the server, not the sender's browser, because the content rules
+have to read the name, so **a name does reach the server**, over TLS, and a server that
+has been changed, or that records its requests, reads it. The request log never carries it. Once a reveal's day has passed the server stops serving it, the
 next [sweep](#the-archive-sweeper) deletes the sealed copies, and what is left of
 them in the table's dead rows, the write-ahead log and backups still needs a key only
 the other browser held.
 
-**What it cannot prevent.** Anyone can write down or photograph what they are shown,
-and knows from then on whose the other posts under that ID are. A person can verify
+**What it cannot prevent.** Anyone can type a name that is not theirs, or tick the 18+
+box when they are younger. Anyone can write down or photograph the name they are shown,
+knows from then on whose the other posts under that ID are, and can look a real name up
+elsewhere. A person can verify
 again and come back with a new ID, which can ask again; opening the door is per
 thread and can be closed. There is no report button yet, for this or for a post, and
 there should be one before a public site switches this on.
 
-It is limited to 20 steps an hour for each credential and five wrong addresses, so a
-borrowed badge is no way to guess whose it is. Both counts are per process, like the
+It is limited to 20 steps an hour for each credential, counted per process like the
 [cooldowns](#flood-control).
 
 ## Posting identity
@@ -1892,12 +1898,12 @@ that overwrites the header with just the peer address are each a single hop.
 | `GET` | `/api/verify` | Whether verification is configured — `{"enabled"}`. It does not read your credential |
 | `POST` | `/api/verify/request` | Ask for a code — `{"email","adult","captcha"}`; `"adult"` must be `true` |
 | `POST` | `/api/verify/confirm` | Exchange a code for a credential — `{"code"}`; returns `{"enabled","verified","credential","label","expires_at"}` |
-| `GET` | `/api/boards/{slug}/threads/{no}/reveal` | How the caller's own [reveals](#the-mutual-reveal) in a thread stand — `{"poster_id","shows","incoming","outgoing","revealed"}` |
-| `POST` | `/api/boards/{slug}/threads/{no}/reveal/open` | Let badge holders in the thread ask — `{"adult","shows","key"}` |
+| `GET` | `/api/boards/{slug}/threads/{no}/reveal` | How the caller's own [reveals](#the-mutual-reveal) in a thread stand — `{"poster_id","open","incoming","outgoing","revealed"}` |
+| `POST` | `/api/boards/{slug}/threads/{no}/reveal/open` | Let badge holders in the thread ask — `{"adult","key"}` |
 | `POST` | `/api/boards/{slug}/threads/{no}/reveal/close` | Take no more requests; no body |
-| `POST` | `/api/boards/{slug}/threads/{no}/reveal/ask` | Ask somebody who is open — `{"adult","shows","to","key","name","address","support_seen"}` |
+| `POST` | `/api/boards/{slug}/threads/{no}/reveal/ask` | Ask somebody who is open — `{"adult","to","key","name","support_seen"}` |
 | `POST` | `/api/boards/{slug}/threads/{no}/reveal/withdraw` | Take a request back — `{"to"}` |
-| `POST` | `/api/boards/{slug}/threads/{no}/reveal/agree` | Agree to a request, showing both — `{"adult","shows","to","name","address","support_seen"}` |
+| `POST` | `/api/boards/{slug}/threads/{no}/reveal/agree` | Agree to a request, which shows each the other's name — `{"adult","to","name","support_seen"}` |
 | `POST` | `/api/boards/{slug}/threads/{no}/reveal/decline` | Turn one down — `{"to"}` |
 | `GET` | `/media/original/{path}` | Full-size attachment |
 | `GET` | `/media/thumb/{path}` | Thumbnail |
@@ -1920,15 +1926,13 @@ is read, so the refusal costs no cooldown.
 Every reveal route takes the thread's token in `X-Educhan-Reveal` (22 base64url
 characters, no padding), and answers with the caller's state as the `GET` does.
 `open`, `ask` and `agree` also need the credential in `X-Educhan-Credential`, and
-answer `403` without a usable one as a badged post does. `"shows"` is `"name"`,
-`"address"` or `"both"`, and has to match what the person asked is open to, or what
-the request says; `"name"` and `"address"` are sent exactly as `"shows"` says.
-`"key"` is the browser's public key for the thread, an uncompressed P-256 point in
+answer `403` without a usable one as a badged post does. A field that is not listed is
+refused with `400`, as everywhere, so an address cannot be sent by mistake. `"key"` is the browser's public key for the thread, an uncompressed P-256 point in
 base64. Where the reveal is off, for the site or the board, all of them answer `403`.
 A refusal the page has to act on carries a word for it in `"reveal"`, beside
 `"error"`. A thread on a board that offers the reveal carries
-`"reveal": {"open": [{"poster_id","shows"}]}`, who is open to one; no other response
-has the field, and what anybody asked or agreed to is in no response but their own.
+`"reveal": {"open": [...]}`, the poster IDs that are open to one; no other response has
+the field, and what anybody asked or agreed to is in no response but their own.
 
 `/api/verify/request` without `"adult": true` answers `400` with
 `{"error":"the badge is for students aged 18 and over; you can still read and post anonymously"}`
@@ -2251,8 +2255,9 @@ fixed, the next sweep removes them. A file that really is gone for good (lost
 with a container's disk, or removed by hand) fails every sweep until its row is
 deleted from `media_deletions` by hand.
 
-Next it deletes the sealed details of every [mutual reveal](#the-mutual-reveal)
-whose day has passed, whether or not the site still has the reveal on.
+Before the threads, it deletes the sealed names of every [mutual
+reveal](#the-mutual-reveal) whose day has passed, whether or not the site still has
+the reveal on. If that fails the rest goes ahead, and the sweep reports it at the end.
 
 Then, whatever became of the files, it deletes the verification codes that
 expired unconfirmed, rewrites the verification credentials, and runs
@@ -2427,8 +2432,8 @@ Three things remain per instance:
   challenges in process memory too, so behind N instances an address gets N
   times the challenges before they grow harder or are refused. Spent answers are
   not per instance: they are in `captcha_spent`.
-- **The mutual reveal's two counts**, of steps and of wrong addresses for each
-  credential (`actionMeter`), so N instances allow N times as many.
+- **The mutual reveal's count** of each credential's steps (`actionMeter`), so N
+  instances allow N times as many.
 
 ## Development
 

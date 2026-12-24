@@ -3427,8 +3427,8 @@ function renderRules() {
             ? `
         <li><strong>Don't push anyone to say who they are, and keep what you're shown to
           yourself.</strong> Never pester or pressure anyone into a
-          <a href="/faq#faq-reveal">mutual reveal</a>, and never pass on a name or address that
-          someone showed you in one, here or anywhere else.</li>`
+          <a href="/faq#faq-reveal">mutual reveal</a>, and never pass on a name that someone
+          showed you in one, here or anywhere else.</li>`
             : ""
         }
         <li><strong>Nothing illegal.</strong> Don't post or link to anything that breaks the
@@ -3450,9 +3450,9 @@ function renderRules() {
             ? `
       <p>The one thing two people can do out of everyone's sight is a
         <a href="/faq#faq-reveal">mutual reveal</a>, where a site has it switched on: two people
-        aged 18 or over, each with the verified badge, agree to show each other who they are. It
-        carries no messages,
-        nobody can ask you for one unless you say they may, and you can always say no.</p>`
+        aged 18 or over, each with the verified badge, agree to show each other their names. It
+        carries no messages and never shows your email address, nobody can ask you for one
+        unless you say they may, and you can always say no.</p>`
             : ""
         }
       <h2>When a post breaks the rules</h2>
@@ -3563,8 +3563,9 @@ const FAQ_SECTIONS = [
           revealsPossible()
             ? `
       <p>${revealWhereText()}, two people aged 18 or over, each with the verified badge, can
-        agree to show each other who they are. That's a <a href="#faq-reveal">mutual reveal</a>. It carries no messages,
-        and nobody can ask you for one unless you say they may.</p>`
+        agree to show each other their names. That's a
+        <a href="#faq-reveal">mutual reveal</a>. It carries no messages and never shows your
+        email address, and nobody can ask you for one unless you say they may.</p>`
             : ""
         }`,
   },
@@ -3626,13 +3627,14 @@ const FAQ_SECTIONS = [
           it tidies up.</li>
         <li>educhan never asks for your email address unless you want a badge, and even then
           it keeps a scrambled fingerprint of it and the name of your university or college,
-          never the address itself (<a href="#faq-badge">more about the badge</a>).${
+          never the address itself (<a href="#faq-badge">more about the badge</a>).</li>${
             revealsPossible()
-              ? ` If you
-          choose to show it to somebody in a <a href="#faq-reveal">mutual reveal</a>, it keeps
-          a copy for them, encrypted so that only their browser can read it.`
+              ? `
+        <li>If you swap names with someone in a <a href="#faq-reveal">mutual reveal</a>, it
+          keeps both names for about a week, each encrypted so that only the other person's
+          browser can read it.</li>`
               : ""
-          }</li>
+          }
         <li>Each post has an ID that's the same for all your posts in one thread and different
           in every other, so people can follow a conversation without following you around
           the site (<a href="#faq-ids">more about IDs</a>).</li>
@@ -3712,40 +3714,41 @@ const FAQ_SECTIONS = [
     answer: () => `
       <p>A way for two people to stop being anonymous to each other, and to nobody else.
         ${revealWhereText()}, two people who have both posted in a thread with the
-        <a href="#faq-badge">verified badge</a> can show each other a name, the college email
-        address their badge was issued to, or both. It needs both of you to agree, and both of
-        you to be 18 or over.</p>
+        <a href="#faq-badge">verified badge</a> can show each other their names, beside the
+        university or college their badges already show. It never shows your email address. It
+        needs both of you to agree, and both of you to be 18 or over.</p>
       <ol>
         <li><strong>Someone opens the door.</strong> Under the thread, they say that people
-          with a badge may ask them, and what each would show. Their posts in that thread get a
-          mark that everyone can see. Nobody can ask you unless you've done this.</li>
+          with a badge may ask them. Their posts in that thread get a mark that everyone can
+          see. Nobody can ask you unless you've done this.</li>
         <li><strong>Someone else asks.</strong> The request shows their ID and their badge. It
           can't carry a message, and each ID can ask another only once.</li>
-        <li><strong>The first person decides.</strong> If they agree, each of you sees what the
-          other showed, at the same moment. If they decline or do nothing, the person who asked
+        <li><strong>The first person decides.</strong> If they agree, each of you sees the
+          other's name, at the same moment. If they decline or do nothing, the person who asked
           isn't told which.</li>
       </ol>
-      <p><strong>What it proves.</strong> An address shown this way is the one that person's
-        badge was issued to, because educhan checks. A name is whatever its owner typed.
-        educhan can't check whose it is, only <a href="#faq-checks">look through it</a> for
-        things like contact details, as it does with a post. Neither proves that someone is a
-        student, or that they are who you think.</p>
-      <p><strong>What is kept.</strong> What you type is sent to the server, which checks it,
-        encrypts it for the other person's browser, and stores only the encrypted copy, beside
-        the IDs you both have in that thread. Only that browser holds the key. A request ends
-        after about three days without an answer, and what two people showed each other can be
-        opened for about a week after they agree. The encrypted copies are deleted the next
+      <p><strong>What it proves.</strong> The badge proves an email address at that university or
+        college. The name is whatever its owner typed. educhan can't check whose it is, only
+        <a href="#faq-checks">look through it</a> for things like contact details, as it does
+        with a post. Neither proves that someone is a student, or that they are who you
+        think.</p>
+      <p><strong>What is kept.</strong> The name you type is sent to the server, which looks
+        through it, encrypts it for the other person's browser, and stores only the encrypted
+        copy, beside the IDs you both have in that thread. Only that browser holds the key. A
+        request ends after about three days without an answer, and the names can be opened for
+        about a week after both people agree. The encrypted copies are deleted the next
         time the site tidies up after that, and backups can hold them for a while longer. As
         with everything here, someone who changes the server, or records what is sent to it,
         could read what you type.</p>
       <p><strong>Before you agree.</strong> It can't be taken back. The other person can write
-        down or photograph what they see, and will know that your other posts under that ID are
-        yours. You never have to say yes, and asking someone again and again in the thread
+        down or photograph your name, and will know that your other posts under that ID are
+        yours. A first name is enough: a full name and your college can be looked up on other
+        sites. You never have to say yes, and asking someone again and again in the thread
         breaks the <a href="/rules">rules</a>. If you decide to meet, choose somewhere public
         and tell someone you trust where you'll be.</p>
-      <p>Your browser keeps the key that opens what you were shown. On a shared computer, use
+      <p>Your browser keeps the key that opens the names you were shown. On a shared computer, use
         <strong>Forget this browser</strong> on the <a href="/verify#forget-browser">Verify</a>
-        page before you leave, or the next person can read it.</p>`,
+        page before you leave, or the next person can read them.</p>`,
   },
   {
     id: "faq-check",

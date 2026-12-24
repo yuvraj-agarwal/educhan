@@ -16,7 +16,6 @@ var (
 	errRevealNoPost     = errors.New("no badged post in this thread")
 	errRevealTokenTaken = errors.New("reveal token already used in this thread")
 	errRevealNotOpen    = errors.New("not open to a reveal")
-	errRevealChanged    = errors.New("what would be shown has changed")
 	errRevealAsked      = errors.New("already asked")
 	errRevealAskedYou   = errors.New("already asked by them")
 	errRevealGone       = errors.New("no such request")
@@ -77,26 +76,12 @@ func (s *Store) RevealThread(ctx context.Context, board Board, no int64) (reveal
 	return t, err
 }
 
-// CredentialHasAddress reports whether the credential was issued for the
-// address with this hash: the check that makes a college address in a reveal
-// one its owner was sent a code at. It reads the one row that holds both and
-// writes nothing, here or beside the reveal.
-func (s *Store) CredentialHasAddress(ctx context.Context, credentialIDHash, emailHash []byte) (bool, error) {
-	var match bool
-	err := s.pool.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM verification_credentials
-			WHERE credential_id_hash = $1 AND email_hash = $2 AND expires_at > now())`,
-		credentialIDHash, emailHash).Scan(&match)
-	return match, err
-}
-
-// OpenReveals lists who in a thread may be asked for a reveal, and what each
-// would show. It is public: being open is something its owner tells the thread.
-func (s *Store) OpenReveals(ctx context.Context, threadID int64) ([]OpenReveal, error) {
+// OpenReveals lists the poster IDs in a thread that may be asked for a reveal.
+// It is public: being open is something its owner tells the thread.
+func (s *Store) OpenReveals(ctx context.Context, threadID int64) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT rp.poster_id, rp.offers FROM reveal_parties rp
-		WHERE rp.thread_id = $1 AND rp.offers IS NOT NULL
+		SELECT rp.poster_id FROM reveal_parties rp
+		WHERE rp.thread_id = $1 AND rp.open
 		  AND `+hasBadgedPost("rp.thread_id", "rp.poster_id")+`
 		ORDER BY rp.poster_id`, threadID)
 	if err != nil {
@@ -104,13 +89,13 @@ func (s *Store) OpenReveals(ctx context.Context, threadID int64) ([]OpenReveal, 
 	}
 	defer rows.Close()
 
-	open := []OpenReveal{}
+	open := []string{}
 	for rows.Next() {
-		var o OpenReveal
-		if err := rows.Scan(&o.PosterID, &o.Shows); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		open = append(open, o)
+		open = append(open, id)
 	}
 	return open, rows.Err()
 }
@@ -124,15 +109,14 @@ type revealParty struct {
 	PublicKey []byte
 }
 
-// OpenReveal lets badge holders in the thread ask party for a reveal, or
-// changes what they would be shown.
-func (s *Store) OpenReveal(ctx context.Context, party revealParty, offers string) error {
+// OpenReveal lets badge holders in the thread ask party for a reveal.
+func (s *Store) OpenReveal(ctx context.Context, party revealParty) error {
 	return s.inTx(ctx, func(tx pgx.Tx) error {
 		id, err := joinReveal(ctx, tx, party)
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE reveal_parties SET offers = $2 WHERE id = $1`, id, offers)
+		_, err = tx.Exec(ctx, `UPDATE reveal_parties SET open = true WHERE id = $1`, id)
 		return err
 	})
 }
@@ -200,7 +184,7 @@ func tokenTaken(err error) error {
 // Requests already waiting for them stay until they answer or the day runs out.
 func (s *Store) CloseReveal(ctx context.Context, threadID int64, tokenHash []byte) error {
 	tag, err := s.pool.Exec(ctx, `
-		UPDATE reveal_parties SET offers = NULL WHERE thread_id = $1 AND token_hash = $2`,
+		UPDATE reveal_parties SET open = false WHERE thread_id = $1 AND token_hash = $2`,
 		threadID, tokenHash)
 	if err != nil {
 		return err
@@ -214,24 +198,22 @@ func (s *Store) CloseReveal(ctx context.Context, threadID int64, tokenHash []byt
 // revealAsk is one person's request to another.
 type revealAsk struct {
 	Asker revealParty
-	// To is the poster ID of the person asked, and Shows what the asker was
-	// told both would show.
+	// To is the poster ID of the person asked.
 	To        string
-	Shows     string
 	ExpiresAt time.Time
-	// Seal seals the asker's details to the key it is given: the asked
+	// Seal seals the asker's name to the key it is given: the asked
 	// person's.
 	Seal func(publicKey []byte) ([]byte, error)
 }
 
-// AskReveal records a request, with the asker's details sealed inside it. The
-// person asked must be open to one, for exactly what the asker was shown.
+// AskReveal records a request, with the asker's name sealed inside it. The
+// person asked must be open to one.
 func (s *Store) AskReveal(ctx context.Context, in revealAsk) error {
 	return s.inTx(ctx, func(tx pgx.Tx) error {
 		// Both people's rows are held first, in one order whoever is asking, so
-		// two people asking each other at once wait rather than deadlock. What
-		// the person asked offers, and the key the details are sealed to, are
-		// then still theirs when this commits.
+		// two people asking each other at once wait rather than deadlock. The
+		// person asked is then still open, and the key the name is sealed to
+		// still theirs, when this commits.
 		if _, err := tx.Exec(ctx, `
 			SELECT id FROM reveal_parties
 			WHERE thread_id = $1 AND poster_id IN ($2, $3) ORDER BY id FOR UPDATE`,
@@ -240,23 +222,18 @@ func (s *Store) AskReveal(ctx context.Context, in revealAsk) error {
 		}
 		var (
 			askedID   int64
-			offers    *string
 			publicKey []byte
 		)
 		err := tx.QueryRow(ctx, `
-			SELECT rp.id, rp.offers, rp.public_key FROM reveal_parties rp
-			WHERE rp.thread_id = $1 AND rp.poster_id = $2
+			SELECT rp.id, rp.public_key FROM reveal_parties rp
+			WHERE rp.thread_id = $1 AND rp.poster_id = $2 AND rp.open
 			  AND `+hasBadgedPost("rp.thread_id", "rp.poster_id"),
-			in.Asker.ThreadID, in.To).Scan(&askedID, &offers, &publicKey)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
+			in.Asker.ThreadID, in.To).Scan(&askedID, &publicKey)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return errRevealNotOpen
-		case err != nil:
+		}
+		if err != nil {
 			return err
-		case offers == nil:
-			return errRevealNotOpen
-		case *offers != in.Shows:
-			return errRevealChanged
 		}
 
 		askerID, err := joinReveal(ctx, tx, in.Asker)
@@ -288,10 +265,10 @@ func (s *Store) AskReveal(ctx context.Context, in revealAsk) error {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `
-			INSERT INTO reveal_requests (asker_id, asked_id, shows, sealed_for_asked, expires_at)
-			VALUES ($1, $2, $3, $4, $5)
+			INSERT INTO reveal_requests (asker_id, asked_id, sealed_for_asked, expires_at)
+			VALUES ($1, $2, $3, $4)
 			ON CONFLICT (asker_id, asked_id) DO NOTHING`,
-			askerID, askedID, in.Shows, sealed, in.ExpiresAt)
+			askerID, askedID, sealed, in.ExpiresAt)
 		if err != nil {
 			return err
 		}
@@ -302,40 +279,38 @@ func (s *Store) AskReveal(ctx context.Context, in revealAsk) error {
 	})
 }
 
-// revealAgreement is the asked person's yes, which carries their own details.
+// revealAgreement is the asked person's yes, which carries their own name.
 type revealAgreement struct {
 	ThreadID int64
 	// Asked is the poster ID of the person agreeing, and TokenHash the token of
-	// the browser they are agreeing in: the one the asker's details are sealed
-	// to, or they would be giving theirs for something they cannot open.
+	// the browser they are agreeing in: the one the asker's name is sealed to,
+	// or they would be giving theirs for something they cannot open.
 	Asked     string
 	TokenHash []byte
 	// From is the asker's poster ID.
-	From string
-	// Shows is what the person agreeing was told both would show.
-	Shows     string
+	From      string
 	Now       time.Time
 	ExpiresAt time.Time
-	// Seal seals the agreeing person's details to the key it is given: the
+	// Seal seals the agreeing person's name to the key it is given: the
 	// asker's.
 	Seal func(publicKey []byte) ([]byte, error)
 }
 
 // AgreeReveal releases both halves of a reveal in one statement: the asker's
-// details, sealed since they asked, and the other person's, sealed now. Until
+// name, sealed since they asked, and the other person's, sealed now. Until
 // it commits neither side can read anything, and there is no state in which
 // one of them can and the other cannot.
 func (s *Store) AgreeReveal(ctx context.Context, in revealAgreement) error {
 	return s.inTx(ctx, func(tx pgx.Tx) error {
 		var (
 			askerID, askedID int64
-			state, shows     string
+			state            string
 			publicKey        []byte
 		)
 		// The request is held against a withdrawal arriving at the same moment,
 		// and the asker's row against their browser changing its key.
 		err := tx.QueryRow(ctx, `
-			SELECT r.asker_id, r.asked_id, r.state, r.shows, asker.public_key
+			SELECT r.asker_id, r.asked_id, r.state, asker.public_key
 			FROM reveal_requests r
 			JOIN reveal_parties asker ON asker.id = r.asker_id
 			JOIN reveal_parties asked ON asked.id = r.asked_id
@@ -345,7 +320,7 @@ func (s *Store) AgreeReveal(ctx context.Context, in revealAgreement) error {
 			  AND `+hasBadgedPost("asker.thread_id", "asker.poster_id")+`
 			  AND `+hasBadgedPost("asked.thread_id", "asked.poster_id")+`
 			FOR UPDATE OF r FOR SHARE OF asker`,
-			in.ThreadID, in.From, in.Asked, in.Now, in.TokenHash).Scan(&askerID, &askedID, &state, &shows, &publicKey)
+			in.ThreadID, in.From, in.Asked, in.Now, in.TokenHash).Scan(&askerID, &askedID, &state, &publicKey)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return errRevealGone
@@ -355,8 +330,6 @@ func (s *Store) AgreeReveal(ctx context.Context, in revealAgreement) error {
 			return errRevealAgreed
 		case state != "asked":
 			return errRevealGone
-		case shows != in.Shows:
-			return errRevealChanged
 		}
 
 		sealed, err := in.Seal(publicKey)
@@ -371,7 +344,7 @@ func (s *Store) AgreeReveal(ctx context.Context, in revealAgreement) error {
 }
 
 // DeclineReveal turns down the request from the poster ID from, and drops the
-// asker's sealed details. Nothing the asker can read says that it happened:
+// asker's sealed name. Nothing the asker can read says that it happened:
 // RevealState shows them a declined request as one still waiting.
 func (s *Store) DeclineReveal(ctx context.Context, threadID int64, tokenHash []byte, from string) error {
 	tag, err := s.pool.Exec(ctx, `
@@ -391,7 +364,7 @@ func (s *Store) DeclineReveal(ctx context.Context, threadID int64, tokenHash []b
 }
 
 // WithdrawReveal takes back a request to the poster ID to, and drops the
-// asker's sealed details. A request that was turned down is withdrawn like one
+// asker's sealed name. A request that was turned down is withdrawn like one
 // still waiting, because answering the two differently would tell the asker
 // which it was.
 func (s *Store) WithdrawReveal(ctx context.Context, threadID int64, tokenHash []byte, to string) error {
@@ -428,25 +401,21 @@ func (s *Store) WithdrawReveal(ctx context.Context, threadID int64, tokenHash []
 // for their answer, what they asked for, and what has been revealed to them.
 func (s *Store) RevealState(ctx context.Context, threadID int64, tokenHash []byte, now time.Time) (RevealState, error) {
 	state := RevealState{Incoming: []RevealRequest{}, Outgoing: []RevealRequest{}, Revealed: []Revealed{}}
-	var (
-		id     int64
-		offers *string
-	)
+	var id int64
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, poster_id, offers FROM reveal_parties WHERE thread_id = $1 AND token_hash = $2`,
-		threadID, tokenHash).Scan(&id, &state.PosterID, &offers)
+		SELECT id, poster_id, open FROM reveal_parties WHERE thread_id = $1 AND token_hash = $2`,
+		threadID, tokenHash).Scan(&id, &state.PosterID, &state.Open)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RevealState{}, errNotFound
 	}
 	if err != nil {
 		return RevealState{}, err
 	}
-	deref(&state.Shows, offers)
 
 	rows, err := s.pool.Query(ctx, `
 		SELECT r.asker_id = $1, other.poster_id,
 		       COALESCE(`+badgeInThread("other.thread_id", "other.poster_id")+`, ''),
-		       r.shows, r.state, r.expires_at,
+		       r.state, r.expires_at,
 		       CASE WHEN r.state = 'agreed' AND r.expires_at > $2 THEN
 		           CASE WHEN r.asker_id = $1 THEN r.sealed_for_asker ELSE r.sealed_for_asked END
 		       END
@@ -466,7 +435,7 @@ func (s *Store) RevealState(ctx context.Context, threadID int64, tokenHash []byt
 			stored string
 			sealed []byte
 		)
-		if err := rows.Scan(&mine, &req.PosterID, &req.Badge, &req.Shows, &stored, &req.Until, &sealed); err != nil {
+		if err := rows.Scan(&mine, &req.PosterID, &req.Badge, &stored, &req.Until, &sealed); err != nil {
 			return RevealState{}, err
 		}
 		req.Until = req.Until.UTC()
@@ -494,7 +463,7 @@ func (s *Store) RevealState(ctx context.Context, threadID int64, tokenHash []byt
 	return state, rows.Err()
 }
 
-// WipeExpiredReveals drops the sealed details of every reveal past its day,
+// WipeExpiredReveals drops the sealed names of every reveal past its day,
 // agreed or not, reporting how many it dropped. The rows stay until their
 // thread goes, so an ID that has asked once still cannot ask again.
 func (s *Store) WipeExpiredReveals(ctx context.Context, now time.Time) (int, error) {

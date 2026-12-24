@@ -31,10 +31,8 @@ type App struct {
 	postLimiter   *cooldownLimiter
 	uploadLimiter *cooldownLimiter
 	verifyLimiter *cooldownLimiter
-	// revealSteps and revealAddresses count what each credential does with the
-	// mutual reveal: the steps it takes, and the addresses it is tried with.
-	revealSteps     *actionMeter
-	revealAddresses *actionMeter
+	// revealSteps counts the steps each credential takes in mutual reveals.
+	revealSteps *actionMeter
 	// refusals counts the posts the content rules sent back to each client.
 	refusals *refusalBudget
 	// captcha issues and checks the captcha's puzzles; nil when the captcha is
@@ -43,7 +41,7 @@ type App struct {
 	captcha      captchaVerifier
 	captchaMeter *captchaMeter
 	// cooldownSweep drops the expired entries of the limiters, the refusal
-	// budget and the meters, which are client addresses and, for the reveal's,
+	// budget and the meters, which are client addresses and, for revealSteps,
 	// hashes of credentials' ids: on a timer, and before a request when the
 	// timer has fallen behind. stopCooldownSweep stops the timer; Close calls
 	// it.
@@ -135,14 +133,11 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 		postLimiter:   newCooldownLimiter(cfg.PostCooldown),
 		uploadLimiter: newCooldownLimiter(cfg.UploadCooldown),
 		verifyLimiter: newCooldownLimiter(cfg.VerifyCooldown),
-
-		revealSteps:     newActionMeter(revealStepLimit, revealMeterWindow),
-		revealAddresses: newActionMeter(revealAddressLimit, revealMeterWindow),
-
-		refusals:     newRefusalBudget(cfg.RefusalLimit, refusalWindow),
-		captcha:      newCaptcha(cfg),
-		captchaMeter: newCaptchaMeter(),
-		schemaAhead:  schemaAhead,
+		revealSteps:   newActionMeter(revealStepLimit, revealMeterWindow),
+		refusals:      newRefusalBudget(cfg.RefusalLimit, refusalWindow),
+		captcha:       newCaptcha(cfg),
+		captchaMeter:  newCaptchaMeter(),
+		schemaAhead:   schemaAhead,
 	}
 	every := cfg.cooldownSweepEvery
 	if every <= 0 {
@@ -150,7 +145,7 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 	}
 	a.cooldownSweep = newCooldownSweep(every,
 		a.threadLimiter, a.postLimiter, a.uploadLimiter, a.verifyLimiter,
-		a.revealSteps, a.revealAddresses, a.refusals, a.captchaMeter)
+		a.revealSteps, a.refusals, a.captchaMeter)
 	a.stopCooldownSweep = a.cooldownSweep.start()
 	return a, nil
 }
@@ -302,7 +297,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /api/verify/confirm", a.handleVerifyConfirm)
 
 	// The mutual reveal: two badge holders in a thread, each agreeing to show
-	// the other who they are.
+	// the other their name.
 	mux.HandleFunc("GET /api/boards/{slug}/threads/{no}/reveal", a.handleRevealState)
 	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/reveal/open", a.handleRevealOpen)
 	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/reveal/close", a.handleRevealClose)

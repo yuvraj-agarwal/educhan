@@ -6,7 +6,7 @@ import (
 	"crypto/ecdh"
 	"fmt"
 	"net/http"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -138,22 +138,22 @@ func (p *revealer) state() revealAnswer {
 	return out
 }
 
-func (p *revealer) openBody(shows string) map[string]any {
-	return map[string]any{"adult": true, "shows": shows, "key": p.key.PublicKey().Bytes()}
+func (p *revealer) openBody() map[string]any {
+	return map[string]any{"adult": true, "key": p.key.PublicKey().Bytes()}
 }
 
-func (p *revealer) askBody(to *revealer, shows string, details map[string]any) map[string]any {
-	body := p.openBody(shows)
+func (p *revealer) askBody(to *revealer, typed map[string]any) map[string]any {
+	body := p.openBody()
 	body["to"] = to.id
-	for k, v := range details {
+	for k, v := range typed {
 		body[k] = v
 	}
 	return body
 }
 
-func agreeBody(to *revealer, shows string, details map[string]any) map[string]any {
-	body := map[string]any{"adult": true, "shows": shows, "to": to.id}
-	for k, v := range details {
+func agreeBody(to *revealer, typed map[string]any) map[string]any {
+	body := map[string]any{"adult": true, "to": to.id}
+	for k, v := range typed {
 		body[k] = v
 	}
 	return body
@@ -179,12 +179,12 @@ func twoRevealers(t *testing.T) (*revealer, *revealer) {
 	t.Helper()
 	h := revealServer(t)
 	thread := h.createThread("meet", "", "", "anyone else here?").ThreadNo
-	return h.revealer("meet", thread, "ana@iitb.ac.in"), h.revealer("meet", thread, "ben@iitb.ac.in")
+	return h.revealer("meet", thread, "ana.madeup@iitb.ac.in"), h.revealer("meet", thread, "ben.madeup@iitb.ac.in")
 }
 
 func name(n string) map[string]any { return map[string]any{"name": n} }
 
-func openInThread(t *testing.T, h *harness, board string, thread int64) []OpenReveal {
+func openInThread(t *testing.T, h *harness, board string, thread int64) []string {
 	t.Helper()
 	detail := fetchThread(t, h, board, thread)
 	if detail.Reveal == nil {
@@ -203,26 +203,26 @@ func TestMutualRevealHappyPath(t *testing.T) {
 	if open := openInThread(t, ana.harness, "meet", ana.thread); len(open) != 0 {
 		t.Fatalf("open before anybody opened = %+v", open)
 	}
-	opened := ana.mustStep("open", ana.openBody(revealBoth))
-	if opened.PosterID != ana.id || opened.Shows != revealBoth {
-		t.Errorf("after opening the state is %+v, want ID %s open to %q", opened.RevealState, ana.id, revealBoth)
+	opened := ana.mustStep("open", ana.openBody())
+	if opened.PosterID != ana.id || !opened.Open {
+		t.Errorf("after opening the state is %+v, want ID %s open", opened.RevealState, ana.id)
 	}
-	if open := openInThread(t, ana.harness, "meet", ana.thread); !reflect.DeepEqual(open, []OpenReveal{{ana.id, revealBoth}}) {
+	if open := openInThread(t, ana.harness, "meet", ana.thread); !slices.Equal(open, []string{ana.id}) {
 		t.Errorf("open in the thread = %+v, want only %s", open, ana.id)
 	}
 
-	asked := ben.mustStep("ask", ben.askBody(ana, revealBoth, map[string]any{"name": "Ben Rao", "address": "Ben+chan@iitb.ac.in"}))
+	asked := ben.mustStep("ask", ben.askBody(ana, name("Ben Rao")))
 	if len(asked.Outgoing) != 1 || asked.Outgoing[0].PosterID != ana.id || asked.Outgoing[0].Status != revealWaiting {
 		t.Fatalf("after asking the state is %+v, want one request waiting", asked.RevealState)
 	}
-	if asked.Shows != "" {
-		t.Errorf("asking opened Ben to requests of his own: %q", asked.Shows)
+	if asked.Open {
+		t.Error("asking opened Ben to requests of their own")
 	}
 
-	// Ana sees who is asking and for what, and nothing of what Ben sent.
+	// Ana sees who is asking, and nothing of what Ben sent.
 	waiting := ana.state()
 	if len(waiting.Incoming) != 1 || waiting.Incoming[0].PosterID != ben.id ||
-		waiting.Incoming[0].Badge != "IIT Bombay" || waiting.Incoming[0].Shows != revealBoth {
+		waiting.Incoming[0].Badge != "IIT Bombay" {
 		t.Fatalf("waiting for Ana: %+v, want Ben's request", waiting.Incoming)
 	}
 	if len(waiting.Revealed) != 0 {
@@ -237,11 +237,11 @@ func TestMutualRevealHappyPath(t *testing.T) {
 		t.Errorf("sealed details were sent before both agreed: %s", raw.String())
 	}
 
-	ana.mustStep("agree", agreeBody(ben, revealBoth, map[string]any{"name": "Ana Sharma", "address": "ana@iitb.ac.in"}))
-	if got, want := ana.read(ben), (revealDetails{"Ben Rao", "ben@iitb.ac.in"}); got != want {
-		t.Errorf("Ana was shown %+v, want %+v, the mailbox without its tag", got, want)
+	ana.mustStep("agree", agreeBody(ben, name("Ana Sharma")))
+	if got, want := ana.read(ben), (revealDetails{Name: "Ben Rao"}); got != want {
+		t.Errorf("Ana was shown %+v, want %+v", got, want)
 	}
-	if got, want := ben.read(ana), (revealDetails{"Ana Sharma", "ana@iitb.ac.in"}); got != want {
+	if got, want := ben.read(ana), (revealDetails{Name: "Ana Sharma"}); got != want {
 		t.Errorf("Ben was shown %+v, want %+v", got, want)
 	}
 	if left := ben.state(); len(left.Outgoing) != 0 || len(left.Incoming) != 0 {
@@ -258,12 +258,12 @@ func (p *revealer) fetchState() (*http.Response, []byte) {
 // sent, and not in what happens when they take the request back.
 func TestDecliningIsNotToldApartFromSilence(t *testing.T) {
 	ana, ben := twoRevealers(t)
-	cleo := ana.revealer("meet", ana.thread, "cleo@iitb.ac.in")
-	ana.mustStep("open", ana.openBody(revealName))
-	cleo.mustStep("open", cleo.openBody(revealName))
+	cleo := ana.revealer("meet", ana.thread, "cleo.madeup@iitb.ac.in")
+	ana.mustStep("open", ana.openBody())
+	cleo.mustStep("open", cleo.openBody())
 
-	ben.mustStep("ask", ben.askBody(ana, revealName, name("Ben Rao")))
-	ben.mustStep("ask", ben.askBody(cleo, revealName, name("Ben Rao")))
+	ben.mustStep("ask", ben.askBody(ana, name("Ben Rao")))
+	ben.mustStep("ask", ben.askBody(cleo, name("Ben Rao")))
 	declined := ana.mustStep("decline", map[string]any{"to": ben.id})
 	if len(declined.Incoming) != 0 {
 		t.Errorf("a declined request is still waiting for Ana: %+v", declined.Incoming)
@@ -298,7 +298,7 @@ func TestDecliningIsNotToldApartFromSilence(t *testing.T) {
 
 	// And neither can be asked again, for the same reason in the same words.
 	for _, to := range []*revealer{ana, cleo} {
-		ben.refused("ask", ben.askBody(to, revealName, name("Ben Rao")), http.StatusConflict, "asked")
+		ben.refused("ask", ben.askBody(to, name("Ben Rao")), http.StatusConflict, "asked")
 	}
 	if n := ben.countSealed(); n != 0 {
 		t.Errorf("%d requests still hold sealed details after ending without a yes", n)
@@ -319,17 +319,17 @@ func (h *harness) countSealed() int {
 // agreed stops being served, before any sweep has run.
 func TestRevealsRunOut(t *testing.T) {
 	ana, ben := twoRevealers(t)
-	ana.mustStep("open", ana.openBody(revealName))
-	ben.mustStep("ask", ben.askBody(ana, revealName, name("Ben Rao")))
+	ana.mustStep("open", ana.openBody())
+	ben.mustStep("ask", ben.askBody(ana, name("Ben Rao")))
 
 	ana.exec(`UPDATE reveal_requests SET expires_at = date_trunc('day', now())`)
 	if waiting := ana.state().Incoming; len(waiting) != 0 {
 		t.Errorf("a request past its day is still waiting: %+v", waiting)
 	}
-	ana.refused("agree", agreeBody(ben, revealName, name("Ana Sharma")), http.StatusConflict, "gone")
+	ana.refused("agree", agreeBody(ben, name("Ana Sharma")), http.StatusConflict, "gone")
 
 	ana.exec(`UPDATE reveal_requests SET expires_at = date_trunc('day', now()) + interval '3 days'`)
-	ana.mustStep("agree", agreeBody(ben, revealName, name("Ana Sharma")))
+	ana.mustStep("agree", agreeBody(ben, name("Ana Sharma")))
 	ana.exec(`UPDATE reveal_requests SET expires_at = date_trunc('day', now())`)
 	for _, p := range []*revealer{ana, ben} {
 		if got := p.state().Revealed; len(got) != 1 || got[0].Sealed != nil {
@@ -341,7 +341,7 @@ func TestRevealsRunOut(t *testing.T) {
 // Each window ends on a UTC midnight, so the one date kept says only the day.
 func TestRevealDatesAreMidnights(t *testing.T) {
 	ana, ben := twoRevealers(t)
-	ana.mustStep("open", ana.openBody(revealName))
+	ana.mustStep("open", ana.openBody())
 	within := func(what string, until time.Time, window time.Duration) {
 		t.Helper()
 		if until.UTC().Truncate(24*time.Hour) != until.UTC() {
@@ -351,9 +351,9 @@ func TestRevealDatesAreMidnights(t *testing.T) {
 			t.Errorf("%s runs out in %v, want %v and at most a day more", what, left, window)
 		}
 	}
-	asked := ben.mustStep("ask", ben.askBody(ana, revealName, name("Ben Rao")))
+	asked := ben.mustStep("ask", ben.askBody(ana, name("Ben Rao")))
 	within("a request", asked.Outgoing[0].Until, revealAskWindow)
-	agreed := ana.mustStep("agree", agreeBody(ben, revealName, name("Ana Sharma")))
+	agreed := ana.mustStep("agree", agreeBody(ben, name("Ana Sharma")))
 	within("a reveal", agreed.Revealed[0].Until, revealShowWindow)
 }
 
@@ -363,11 +363,11 @@ func TestRevealNeedsTheBoxTicked(t *testing.T) {
 	ana, ben := twoRevealers(t)
 	untick := func(body map[string]any) map[string]any { delete(body, "adult"); return body }
 
-	ana.refused("open", untick(ana.openBody(revealName)), http.StatusForbidden, "")
-	ana.mustStep("open", ana.openBody(revealName))
-	ben.refused("ask", untick(ben.askBody(ana, revealName, name("Ben Rao"))), http.StatusForbidden, "")
-	ben.mustStep("ask", ben.askBody(ana, revealName, name("Ben Rao")))
-	ana.refused("agree", untick(agreeBody(ben, revealName, name("Ana Sharma"))), http.StatusForbidden, "")
+	ana.refused("open", untick(ana.openBody()), http.StatusForbidden, "")
+	ana.mustStep("open", ana.openBody())
+	ben.refused("ask", untick(ben.askBody(ana, name("Ben Rao"))), http.StatusForbidden, "")
+	ben.mustStep("ask", ben.askBody(ana, name("Ben Rao")))
+	ana.refused("agree", untick(agreeBody(ben, name("Ana Sharma"))), http.StatusForbidden, "")
 	if got := ben.state().Revealed; len(got) != 0 {
 		t.Errorf("a reveal went ahead without the box: %+v", got)
 	}
@@ -377,8 +377,8 @@ func TestRevealNeedsTheBoxTicked(t *testing.T) {
 // token alone gets nowhere.
 func TestRevealNeedsAGoodCredential(t *testing.T) {
 	ana, ben := twoRevealers(t)
-	ana.mustStep("open", ana.openBody(revealName))
-	ben.mustStep("ask", ben.askBody(ana, revealName, name("Ben Rao")))
+	ana.mustStep("open", ana.openBody())
+	ben.mustStep("ask", ben.askBody(ana, name("Ben Rao")))
 
 	good := ana.credential
 	for what, tc := range map[string]struct{ credential, state string }{
@@ -387,9 +387,9 @@ func TestRevealNeedsAGoodCredential(t *testing.T) {
 	} {
 		ana.credential = tc.credential
 		for step, body := range map[string]map[string]any{
-			"open":  ana.openBody(revealName),
-			"ask":   ana.askBody(ben, revealName, name("Ana Sharma")),
-			"agree": agreeBody(ben, revealName, name("Ana Sharma")),
+			"open":  ana.openBody(),
+			"ask":   ana.askBody(ben, name("Ana Sharma")),
+			"agree": agreeBody(ben, name("Ana Sharma")),
 		} {
 			if status, out := ana.step(step, body); status != http.StatusForbidden || out.Credential != tc.state {
 				t.Errorf("%s with a credential that is %s = %d %q, want 403 %q", step, what, status, out.Credential, tc.state)
@@ -401,7 +401,7 @@ func TestRevealNeedsAGoodCredential(t *testing.T) {
 	// request was made to.
 	ana.credential = good
 	ana.verify(ana.email)
-	if status, out := ana.step("agree", agreeBody(ben, revealName, name("Ana Sharma"))); status != http.StatusForbidden || out.Credential != credentialRevoked {
+	if status, out := ana.step("agree", agreeBody(ben, name("Ana Sharma"))); status != http.StatusForbidden || out.Credential != credentialRevoked {
 		t.Errorf("agree with a retired credential = %d %q, want 403 revoked", status, out.Credential)
 	}
 	if got := ben.state().Revealed; len(got) != 0 {
@@ -414,36 +414,36 @@ func TestRevealNeedsAGoodCredential(t *testing.T) {
 func TestRevealNeedsABadgedPostInTheThread(t *testing.T) {
 	ana, ben := twoRevealers(t)
 	lurker := &revealer{verifyHarness: ana.verifyHarness, board: ana.board, thread: ana.thread, key: revealKey(t)}
-	lurker.credential = ana.verify("lena@iitb.ac.in").Credential
+	lurker.credential = ana.verify("lena.madeup@iitb.ac.in").Credential
 	lurker.newToken()
-	ana.mustStep("open", ana.openBody(revealName))
+	ana.mustStep("open", ana.openBody())
 
-	lurker.refused("open", lurker.openBody(revealName), http.StatusForbidden, "no_post")
-	lurker.refused("ask", lurker.askBody(ana, revealName, name("Lena")), http.StatusForbidden, "no_post")
+	lurker.refused("open", lurker.openBody(), http.StatusForbidden, "no_post")
+	lurker.refused("ask", lurker.askBody(ana, name("Lena")), http.StatusForbidden, "no_post")
 	lurker.post(false)
-	lurker.refused("open", lurker.openBody(revealName), http.StatusForbidden, "no_post")
+	lurker.refused("open", lurker.openBody(), http.StatusForbidden, "no_post")
 
 	// Ana's posts go, as a moderator would take them down, and with them her
-	// place: nobody is told she is open, and nobody can ask.
-	ben.mustStep("ask", ben.askBody(ana, revealName, name("Ben Rao")))
-	cleo := ana.revealer("meet", ana.thread, "cleo@iitb.ac.in")
+	// place: nobody is told Ana is open, and nobody can ask.
+	ben.mustStep("ask", ben.askBody(ana, name("Ben Rao")))
+	cleo := ana.revealer("meet", ana.thread, "cleo.madeup@iitb.ac.in")
 	ana.exec(`DELETE FROM posts WHERE poster_id = $1`, ana.id)
 	if open := openInThread(t, ana.harness, "meet", ana.thread); len(open) != 0 {
 		t.Errorf("open after her posts went = %+v, want nobody", open)
 	}
-	cleo.refused("ask", cleo.askBody(ana, revealName, name("Cleo")), http.StatusConflict, "not_open")
-	ana.refused("agree", agreeBody(ben, revealName, name("Ana Sharma")), http.StatusConflict, "gone")
+	cleo.refused("ask", cleo.askBody(ana, name("Cleo")), http.StatusConflict, "not_open")
+	ana.refused("agree", agreeBody(ben, name("Ana Sharma")), http.StatusConflict, "gone")
 }
 
 func TestRevealAsksOnlyWhoIsOpen(t *testing.T) {
 	ana, ben := twoRevealers(t)
-	ask := func() map[string]any { return ben.askBody(ana, revealName, name("Ben Rao")) }
+	ask := func() map[string]any { return ben.askBody(ana, name("Ben Rao")) }
 
 	ben.refused("ask", ask(), http.StatusConflict, "not_open")
-	ana.mustStep("open", ana.openBody(revealName))
+	ana.mustStep("open", ana.openBody())
 	closed := ana.mustStep("close", nil)
-	if closed.Shows != "" {
-		t.Errorf("after closing Ana still offers %q", closed.Shows)
+	if closed.Open {
+		t.Error("after closing Ana is still open")
 	}
 	if open := openInThread(t, ana.harness, "meet", ana.thread); len(open) != 0 {
 		t.Errorf("open after closing = %+v", open)
@@ -451,157 +451,117 @@ func TestRevealAsksOnlyWhoIsOpen(t *testing.T) {
 	ben.refused("ask", ask(), http.StatusConflict, "not_open")
 
 	// Closing stops new requests and leaves the ones already waiting.
-	ana.mustStep("open", ana.openBody(revealName))
+	ana.mustStep("open", ana.openBody())
 	ben.mustStep("ask", ask())
 	if left := ana.mustStep("close", nil); len(left.Incoming) != 1 {
 		t.Errorf("closing dropped the request already waiting: %+v", left.RevealState)
 	}
-	ana.mustStep("agree", agreeBody(ben, revealName, name("Ana Sharma")))
+	ana.mustStep("agree", agreeBody(ben, name("Ana Sharma")))
 	if got := ben.read(ana); got.Name != "Ana Sharma" {
 		t.Errorf("Ben was shown %+v", got)
 	}
 
-	ben.refused("ask", ben.askBody(&revealer{id: "zzzzzzzz"}, revealName, name("Ben Rao")), http.StatusConflict, "not_open")
-	if status, _ := ana.step("ask", ana.askBody(ana, revealName, name("Ana Sharma"))); status != http.StatusBadRequest {
+	ben.refused("ask", ben.askBody(&revealer{id: "zzzzzzzz"}, name("Ben Rao")), http.StatusConflict, "not_open")
+	if status, _ := ana.step("ask", ana.askBody(ana, name("Ana Sharma"))); status != http.StatusBadRequest {
 		t.Errorf("asking yourself = %d, want 400", status)
 	}
 }
 
-// Both sides show the same thing, and it is what each of them was told: a
-// choice changed in between stops the step rather than showing more or less.
-func TestRevealShowsWhatBothWereTold(t *testing.T) {
+// A step takes a name and nothing else about anybody: not the address a badge
+// was issued to, and not a message.
+func TestRevealTakesANameAndNothingElse(t *testing.T) {
 	ana, ben := twoRevealers(t)
-	ana.mustStep("open", ana.openBody(revealName))
-	stale := ben.askBody(ana, revealName, name("Ben Rao"))
-	ana.mustStep("open", ana.openBody(revealAddress))
-	ben.refused("ask", stale, http.StatusConflict, "changed")
-
-	ben.mustStep("ask", ben.askBody(ana, revealAddress, map[string]any{"address": ben.email}))
-	ana.refused("agree", agreeBody(ben, revealName, name("Ana Sharma")), http.StatusConflict, "changed")
-	// What the request was made for holds, whatever Ana offers others since.
-	ana.mustStep("open", ana.openBody(revealName))
-	ana.mustStep("agree", agreeBody(ben, revealAddress, map[string]any{"address": ana.email}))
-	if got, want := ben.read(ana), (revealDetails{Address: ana.email}); got != want {
-		t.Errorf("Ben was shown %+v, want %+v", got, want)
+	ana.mustStep("open", ana.openBody())
+	with := func(key string, value any) map[string]any {
+		body := ben.askBody(ana, name("Ben Rao"))
+		body[key] = value
+		return body
 	}
-
-	cleo := ana.revealer("meet", ana.thread, "cleo@iitb.ac.in")
+	offCurve := append([]byte{}, ben.key.PublicKey().Bytes()...)
+	offCurve[64] ^= 1
 	for what, body := range map[string]map[string]any{
-		"no name":              cleo.askBody(ana, revealName, nil),
-		"more than was agreed": cleo.askBody(ana, revealName, map[string]any{"name": "Cleo", "address": cleo.email}),
-		"a word for nothing":   cleo.askBody(ana, "phone", name("Cleo")),
-		"a message":            cleo.askBody(ana, revealName, map[string]any{"name": "Cleo", "message": "hey"}),
-		"no key": func() map[string]any {
-			b := cleo.askBody(ana, revealName, name("Cleo"))
-			delete(b, "key")
-			return b
-		}(),
-		"a key off the curve": func() map[string]any {
-			b := cleo.askBody(ana, revealName, name("Cleo"))
-			key := append([]byte{}, cleo.key.PublicKey().Bytes()...)
-			key[64] ^= 1
-			b["key"] = key
-			return b
-		}(),
-		"a made-up ID": func() map[string]any {
-			b := cleo.askBody(ana, revealName, name("Cleo"))
-			b["to"] = "Not an ID"
-			return b
-		}(),
+		"no name":             ben.askBody(ana, nil),
+		"an address":          with("address", ben.email),
+		"a choice of what":    with("shows", "address"),
+		"a message":           with("message", "hey"),
+		"no key":              with("key", nil),
+		"a key off the curve": with("key", offCurve),
+		"a made-up ID":        with("to", "Not an ID"),
 	} {
-		if status, out := cleo.step("ask", body); status != http.StatusBadRequest {
+		if status, out := ben.step("ask", body); status != http.StatusBadRequest {
 			t.Errorf("asking with %s = %d (%s), want 400", what, status, out.Error)
 		}
+	}
+
+	ben.mustStep("ask", ben.askBody(ana, name("Ben Rao")))
+	for key, value := range map[string]any{"address": ana.email, "message": "hey"} {
+		body := agreeBody(ben, name("Ana Sharma"))
+		body[key] = value
+		if status, out := ana.step("agree", body); status != http.StatusBadRequest {
+			t.Errorf("agreeing with %s = %d (%s), want 400", key, status, out.Error)
+		}
+	}
+	if got := ben.state().Revealed; len(got) != 0 {
+		t.Errorf("a step that was refused showed %+v", got)
 	}
 }
 
 // Somebody already asked has an answer to give, not a request to make.
 func TestRevealTakesOneRequestBetweenTwoPeople(t *testing.T) {
 	ana, ben := twoRevealers(t)
-	ana.mustStep("open", ana.openBody(revealName))
-	ben.mustStep("open", ben.openBody(revealName))
-	ben.mustStep("ask", ben.askBody(ana, revealName, name("Ben Rao")))
+	ana.mustStep("open", ana.openBody())
+	ben.mustStep("open", ben.openBody())
+	ben.mustStep("ask", ben.askBody(ana, name("Ben Rao")))
 
-	ben.refused("ask", ben.askBody(ana, revealName, name("Ben Rao")), http.StatusConflict, "asked")
-	ana.refused("ask", ana.askBody(ben, revealName, name("Ana Sharma")), http.StatusConflict, "asked_you")
-	// Having said no, Ana may still ask Ben herself later. That Ben said
-	// nothing about having been declined is the point of the design: he learns
-	// only that she is now asking.
+	ben.refused("ask", ben.askBody(ana, name("Ben Rao")), http.StatusConflict, "asked")
+	ana.refused("ask", ana.askBody(ben, name("Ana Sharma")), http.StatusConflict, "asked_you")
+	// Having said no, Ana may still ask Ben later. Ben is told nothing about
+	// the no, only that Ana is asking now.
 	ana.mustStep("decline", map[string]any{"to": ben.id})
-	ana.mustStep("ask", ana.askBody(ben, revealName, name("Ana Sharma")))
-	ben.mustStep("agree", agreeBody(ana, revealName, name("Ben Rao")))
+	ana.mustStep("ask", ana.askBody(ben, name("Ana Sharma")))
+	ben.mustStep("agree", agreeBody(ana, name("Ben Rao")))
 	if got := ana.read(ben); got.Name != "Ben Rao" {
 		t.Errorf("Ana was shown %+v", got)
 	}
-	ben.refused("agree", agreeBody(ana, revealName, name("Ben Rao")), http.StatusConflict, "agreed")
+	ben.refused("agree", agreeBody(ana, name("Ben Rao")), http.StatusConflict, "agreed")
 	ana.refused("withdraw", map[string]any{"to": ben.id}, http.StatusConflict, "agreed")
 	ben.refused("decline", map[string]any{"to": ana.id}, http.StatusConflict, "gone")
-}
-
-// An address is shown only if the badge was issued to it, and a borrowed
-// credential cannot be used to guess whose it is.
-func TestRevealedAddressIsTheBadgesOwn(t *testing.T) {
-	ana, ben := twoRevealers(t)
-	ana.mustStep("open", ana.openBody(revealAddress))
-	guess := func(address string) map[string]any {
-		return ben.askBody(ana, revealAddress, map[string]any{"address": address})
-	}
-	for i := 0; i < revealAddressLimit; i++ {
-		// Ana's own, which has a badge, is as wrong for Ben as one with none.
-		address := []string{ana.email, "nobody@iitb.ac.in"}[i%2]
-		out := ben.refused("ask", guess(address), http.StatusForbidden, "address")
-		if strings.Contains(out.Error, "@") {
-			t.Errorf("the refusal repeats the address: %q", out.Error)
-		}
-	}
-	if status, out := ben.step("ask", guess(ben.email)); status != http.StatusTooManyRequests || out.RetryAfter <= 0 {
-		t.Errorf("after %d wrong addresses = %d retry %d, want 429 with a wait", revealAddressLimit, status, out.RetryAfter)
-	}
-	// The limit is the credential's, not the site's, and right answers do not
-	// count towards it.
-	for i := 0; i < revealAddressLimit+1; i++ {
-		p := ana.revealer("meet", ana.thread, fmt.Sprintf("p%d@iitb.ac.in", i))
-		p.mustStep("ask", p.askBody(ana, revealAddress, map[string]any{"address": p.email}))
-		if status, out := ana.step("agree", agreeBody(p, revealAddress, map[string]any{"address": ana.email})); status != http.StatusOK {
-			t.Fatalf("agree %d with the right address = %d (%s)", i, status, out.Error)
-		}
-	}
 }
 
 func TestRevealStepsAreLimited(t *testing.T) {
 	ana, ben := twoRevealers(t)
 	for i := 0; i < revealStepLimit; i++ {
-		ana.mustStep("open", ana.openBody(revealName))
+		ana.mustStep("open", ana.openBody())
 	}
-	if status, out := ana.step("open", ana.openBody(revealName)); status != http.StatusTooManyRequests || out.RetryAfter <= 0 {
+	if status, out := ana.step("open", ana.openBody()); status != http.StatusTooManyRequests || out.RetryAfter <= 0 {
 		t.Errorf("step %d = %d retry %d, want 429 with a wait", revealStepLimit+1, status, out.RetryAfter)
 	}
 	// Taking something back is never held up, and nobody else is.
 	ana.mustStep("close", nil)
-	ben.mustStep("open", ben.openBody(revealName))
+	ben.mustStep("open", ben.openBody())
 }
 
 // A thread nobody can reply to takes no new reveals, but what was already asked
 // can still be answered.
 func TestRevealsFollowTheThread(t *testing.T) {
 	ana, ben := twoRevealers(t)
-	cleo := ana.revealer("meet", ana.thread, "cleo@iitb.ac.in")
-	ana.mustStep("open", ana.openBody(revealName))
-	ben.mustStep("ask", ben.askBody(ana, revealName, name("Ben Rao")))
-	cleo.mustStep("ask", cleo.askBody(ana, revealName, name("Cleo")))
+	cleo := ana.revealer("meet", ana.thread, "cleo.madeup@iitb.ac.in")
+	ana.mustStep("open", ana.openBody())
+	ben.mustStep("ask", ben.askBody(ana, name("Ben Rao")))
+	cleo.mustStep("ask", cleo.askBody(ana, name("Cleo")))
 
 	ana.exec(`UPDATE threads SET locked = true WHERE no = $1`, ana.thread)
 	if open := openInThread(t, ana.harness, "meet", ana.thread); len(open) != 0 {
 		t.Errorf("a locked thread lists %+v as open", open)
 	}
-	if status, _ := cleo.step("open", cleo.openBody(revealName)); status != http.StatusForbidden {
+	if status, _ := cleo.step("open", cleo.openBody()); status != http.StatusForbidden {
 		t.Errorf("open in a locked thread = %d, want 403", status)
 	}
-	ana.mustStep("agree", agreeBody(ben, revealName, name("Ana Sharma")))
+	ana.mustStep("agree", agreeBody(ben, name("Ana Sharma")))
 
 	ana.exec(`UPDATE threads SET locked = false WHERE no = $1`, ana.thread)
 	ana.archiveThread("meet", ana.thread, time.Minute)
-	if status, _ := cleo.step("ask", cleo.askBody(ana, revealName, name("Cleo"))); status != http.StatusForbidden {
+	if status, _ := cleo.step("ask", cleo.askBody(ana, name("Cleo"))); status != http.StatusForbidden {
 		t.Errorf("ask in an archived thread = %d, want 403", status)
 	}
 	ana.mustStep("decline", map[string]any{"to": cleo.id})
@@ -620,8 +580,8 @@ func TestRevealsFollowTheThread(t *testing.T) {
 // in its thread, and cannot be another person's.
 func TestRevealTokenOpensOnlyItsOwn(t *testing.T) {
 	ana, ben := twoRevealers(t)
-	ana.mustStep("open", ana.openBody(revealName))
-	ben.mustStep("ask", ben.askBody(ana, revealName, name("Ben Rao")))
+	ana.mustStep("open", ana.openBody())
+	ben.mustStep("ask", ben.askBody(ana, name("Ben Rao")))
 
 	get := func(p *revealer, token string) (int, revealAnswer) {
 		t.Helper()
@@ -655,11 +615,11 @@ func TestRevealTokenOpensOnlyItsOwn(t *testing.T) {
 
 	// Nobody can take a step with somebody else's token, and taking a place
 	// with one already in use is refused rather than handing the place over.
-	mallory := ana.revealer("meet", ana.thread, "mal@iitb.ac.in")
+	mallory := ana.revealer("meet", ana.thread, "mal.madeup@iitb.ac.in")
 	mallory.token = ana.token
-	mallory.refused("open", mallory.openBody(revealName), http.StatusConflict, "token")
+	mallory.refused("open", mallory.openBody(), http.StatusConflict, "token")
 	ana.token = ben.token
-	ana.refused("agree", agreeBody(ben, revealName, name("Ana Sharma")), http.StatusConflict, "gone")
+	ana.refused("agree", agreeBody(ben, name("Ana Sharma")), http.StatusConflict, "gone")
 }
 
 // A browser that has lost its key comes back with another. What was sealed to
@@ -667,13 +627,13 @@ func TestRevealTokenOpensOnlyItsOwn(t *testing.T) {
 // to the new one.
 func TestRevealSurvivesALostKey(t *testing.T) {
 	ana, ben := twoRevealers(t)
-	cleo := ana.revealer("meet", ana.thread, "cleo@iitb.ac.in")
-	ana.mustStep("open", ana.openBody(revealName))
-	ben.mustStep("ask", ben.askBody(ana, revealName, name("Ben Rao")))
+	cleo := ana.revealer("meet", ana.thread, "cleo.madeup@iitb.ac.in")
+	ana.mustStep("open", ana.openBody())
+	ben.mustStep("ask", ben.askBody(ana, name("Ben Rao")))
 
 	ana.newToken()
 	ana.key = revealKey(t)
-	back := ana.mustStep("open", ana.openBody(revealName))
+	back := ana.mustStep("open", ana.openBody())
 	if len(back.Incoming) != 0 {
 		t.Errorf("a request sealed to the lost key is still waiting: %+v", back.Incoming)
 	}
@@ -684,8 +644,8 @@ func TestRevealSurvivesALostKey(t *testing.T) {
 		t.Errorf("Ben is told %+v, want only that his request waits", got)
 	}
 
-	cleo.mustStep("ask", cleo.askBody(ana, revealName, name("Cleo")))
-	ana.mustStep("agree", agreeBody(cleo, revealName, name("Ana Sharma")))
+	cleo.mustStep("ask", cleo.askBody(ana, name("Cleo")))
+	ana.mustStep("agree", agreeBody(cleo, name("Ana Sharma")))
 	if got := ana.read(cleo); got.Name != "Cleo" {
 		t.Errorf("Ana was shown %+v", got)
 	}
@@ -773,15 +733,15 @@ func TestWhichBoardsOfferReveals(t *testing.T) {
 
 /* What is kept --------------------------------------------------------------- */
 
-// Neither the database nor the log ever holds a name, an address, a token or a
-// credential's id from a reveal, at any step of one.
+// Neither the database nor the log ever holds a name, a token or a credential's
+// id from a reveal, at any step of one, nor the address behind the badge.
 func TestRevealKeepsNothingInTheClear(t *testing.T) {
 	var logs syncBuffer
 	h := verifyServerLogging(t, func(cfg *Config) { cfg.RevealsEnabled = true }, &logs)
 	h.addBoard("meet")
 	h.exec(`UPDATE boards SET reveals = true WHERE slug = 'meet'`)
 	thread := h.createThread("meet", "", "", "hello").ThreadNo
-	ana, ben := h.revealer("meet", thread, "ana.sharma@iitb.ac.in"), h.revealer("meet", thread, "benedict@iitb.ac.in")
+	ana, ben := h.revealer("meet", thread, "ana.sharma.madeup@iitb.ac.in"), h.revealer("meet", thread, "benedict.madeup@iitb.ac.in")
 
 	var secrets []string
 	for _, p := range []*revealer{ana, ben} {
@@ -803,12 +763,10 @@ func TestRevealKeepsNothingInTheClear(t *testing.T) {
 		}
 	}
 
-	ana.mustStep("open", ana.openBody(revealBoth))
-	ben.refused("ask", ben.askBody(ana, revealBoth, map[string]any{"name": "Benedict Rao", "address": ana.email}),
-		http.StatusForbidden, "address")
-	ben.mustStep("ask", ben.askBody(ana, revealBoth, map[string]any{"name": "Benedict Rao", "address": ben.email}))
+	ana.mustStep("open", ana.openBody())
+	ben.mustStep("ask", ben.askBody(ana, name("Benedict Rao")))
 	check("once asked")
-	ana.mustStep("agree", agreeBody(ben, revealBoth, map[string]any{"name": "Ana Sharma", "address": ana.email}))
+	ana.mustStep("agree", agreeBody(ben, name("Ana Sharma")))
 	check("once agreed")
 
 	written := logs.String()
@@ -828,13 +786,13 @@ func TestRevealKeepsNothingInTheClear(t *testing.T) {
 // feature is still on, and leaves the rest.
 func TestSweepWipesRevealsPastTheirDay(t *testing.T) {
 	ana, ben := twoRevealers(t)
-	cleo := ana.revealer("meet", ana.thread, "cleo@iitb.ac.in")
-	dev := ana.revealer("meet", ana.thread, "dev@iitb.ac.in")
-	ana.mustStep("open", ana.openBody(revealName))
+	cleo := ana.revealer("meet", ana.thread, "cleo.madeup@iitb.ac.in")
+	dev := ana.revealer("meet", ana.thread, "dev.madeup@iitb.ac.in")
+	ana.mustStep("open", ana.openBody())
 	for _, p := range []*revealer{ben, cleo, dev} {
-		p.mustStep("ask", p.askBody(ana, revealName, name("Somebody")))
+		p.mustStep("ask", p.askBody(ana, name("Somebody")))
 	}
-	ana.mustStep("agree", agreeBody(ben, revealName, name("Ana Sharma")))
+	ana.mustStep("agree", agreeBody(ben, name("Ana Sharma")))
 	ana.exec(`UPDATE reveal_requests SET expires_at = date_trunc('day', now())
 		WHERE asker_id IN (SELECT id FROM reveal_parties WHERE poster_id = ANY($1))`, []string{ben.id, cleo.id})
 
@@ -852,7 +810,7 @@ func TestSweepWipesRevealsPastTheirDay(t *testing.T) {
 
 	// The request itself is remembered, so its ID still cannot ask twice.
 	ana.app.cfg.RevealsEnabled = true
-	cleo.refused("ask", cleo.askBody(ana, revealName, name("Cleo")), http.StatusConflict, "asked")
+	cleo.refused("ask", cleo.askBody(ana, name("Cleo")), http.StatusConflict, "asked")
 	dev.mustStep("withdraw", map[string]any{"to": ana.id})
 }
 
@@ -861,8 +819,8 @@ func TestSweepWipesRevealsPastTheirDay(t *testing.T) {
 func TestRevealRaces(t *testing.T) {
 	ana, ben := twoRevealers(t)
 	ana, ben = ana.apart(), ben.apart()
-	ana.mustStep("open", ana.openBody(revealName))
-	ben.mustStep("open", ben.openBody(revealName))
+	ana.mustStep("open", ana.openBody())
+	ben.mustStep("open", ben.openBody())
 	race := func(steps ...func() int) []int {
 		done := make(chan struct {
 			i, status int
@@ -881,8 +839,8 @@ func TestRevealRaces(t *testing.T) {
 	}
 
 	got := race(
-		func() int { s, _ := ana.step("ask", ana.askBody(ben, revealName, name("Ana Sharma"))); return s },
-		func() int { s, _ := ben.step("ask", ben.askBody(ana, revealName, name("Ben Rao"))); return s })
+		func() int { s, _ := ana.step("ask", ana.askBody(ben, name("Ana Sharma"))); return s },
+		func() int { s, _ := ben.step("ask", ben.askBody(ana, name("Ben Rao"))); return s })
 	if got[0]+got[1] != http.StatusOK+http.StatusConflict {
 		t.Fatalf("asking each other at once = %v, want one 200 and one 409", got)
 	}
@@ -892,7 +850,7 @@ func TestRevealRaces(t *testing.T) {
 	}
 
 	got = race(
-		func() int { s, _ := asked.step("agree", agreeBody(asker, revealName, name("Agreed"))); return s },
+		func() int { s, _ := asked.step("agree", agreeBody(asker, name("Agreed"))); return s },
 		func() int { s, _ := asker.step("withdraw", map[string]any{"to": asked.id}); return s })
 	if got[0]+got[1] != http.StatusOK+http.StatusConflict {
 		t.Fatalf("a yes and a withdrawal at once = %v, want one 200 and one 409", got)
@@ -916,9 +874,9 @@ func TestHeldPostsCountForNothingInAReveal(t *testing.T) {
 	h.addBoard("meet")
 	h.exec(`UPDATE boards SET reveals = true WHERE slug = 'meet'`)
 	thread := h.createThread("meet", "", "", "anyone else here?").ThreadNo
-	ana := h.revealer("meet", thread, "ana@iitb.ac.in")
+	ana := h.revealer("meet", thread, "ana.madeup@iitb.ac.in")
 
-	cleo := &revealer{verifyHarness: h, board: "meet", thread: thread, email: "cleo@iitb.ac.in", key: revealKey(t)}
+	cleo := &revealer{verifyHarness: h, board: "meet", thread: thread, email: "cleo.madeup@iitb.ac.in", key: revealKey(t)}
 	cleo.credential = h.verify(cleo.email).Credential
 	cleo.newToken()
 	var sent map[string]any
@@ -929,14 +887,14 @@ func TestHeldPostsCountForNothingInAReveal(t *testing.T) {
 	held := heldNumber(t, h.heldQueue(), "heldmarker")
 	cleo.id = held.PosterID
 
-	ana.mustStep("open", ana.openBody(revealName))
-	cleo.refused("open", cleo.openBody(revealName), http.StatusForbidden, "no_post")
-	cleo.refused("ask", cleo.askBody(ana, revealName, name("Cleo Das")), http.StatusForbidden, "no_post")
+	ana.mustStep("open", ana.openBody())
+	cleo.refused("open", cleo.openBody(), http.StatusForbidden, "no_post")
+	cleo.refused("ask", cleo.askBody(ana, name("Cleo Das")), http.StatusForbidden, "no_post")
 
 	if status, out := h.approve("meet", thread, held.No); status != http.StatusOK {
 		t.Fatalf("approve: status %d (%v)", status, out)
 	}
-	cleo.mustStep("open", cleo.openBody(revealName))
+	cleo.mustStep("open", cleo.openBody())
 	if open := openInThread(t, h.harness, "meet", thread); len(open) != 2 {
 		t.Errorf("open in the thread = %+v, want both once the post is approved", open)
 	}
@@ -944,10 +902,10 @@ func TestHeldPostsCountForNothingInAReveal(t *testing.T) {
 	// The store asks the same of whoever the step is about, not only of
 	// whoever takes it.
 	h.exec(`UPDATE posts SET held_at = now(), held_reason = 'grooming' WHERE poster_id = '` + cleo.id + `'`)
-	if open := openInThread(t, h.harness, "meet", thread); !reflect.DeepEqual(open, []OpenReveal{{ana.id, revealName}}) {
+	if open := openInThread(t, h.harness, "meet", thread); !slices.Equal(open, []string{ana.id}) {
 		t.Errorf("open in the thread = %+v, want nobody whose only post is held", open)
 	}
-	ana.refused("ask", ana.askBody(cleo, revealName, name("Ana Sharma")), http.StatusConflict, "not_open")
+	ana.refused("ask", ana.askBody(cleo, name("Ana Sharma")), http.StatusConflict, "not_open")
 }
 
 // A thread in no public view, held or kept past its time for a held reply,
@@ -959,8 +917,8 @@ func TestRevealsInAThreadOutOfViewAreNotFound(t *testing.T) {
 	} {
 		t.Run(what, func(t *testing.T) {
 			ana, ben := twoRevealers(t)
-			ana.mustStep("open", ana.openBody(revealName))
-			ben.mustStep("ask", ben.askBody(ana, revealName, name("Ben Rao")))
+			ana.mustStep("open", ana.openBody())
+			ben.mustStep("ask", ben.askBody(ana, name("Ben Rao")))
 			ana.exec(hide)
 
 			if resp, body := ana.fetchState(); resp.StatusCode != http.StatusNotFound {
@@ -968,10 +926,10 @@ func TestRevealsInAThreadOutOfViewAreNotFound(t *testing.T) {
 			}
 			to := map[string]any{"to": ben.id}
 			for step, body := range map[string]map[string]any{
-				"open":     ana.openBody(revealName),
+				"open":     ana.openBody(),
 				"close":    nil,
-				"ask":      ana.askBody(ben, revealName, name("Ana Sharma")),
-				"agree":    agreeBody(ben, revealName, name("Ana Sharma")),
+				"ask":      ana.askBody(ben, name("Ana Sharma")),
+				"agree":    agreeBody(ben, name("Ana Sharma")),
 				"decline":  to,
 				"withdraw": to,
 			} {
@@ -990,8 +948,8 @@ func TestRevealNamesAreReadByTheContentRules(t *testing.T) {
 	h.addBoard("meet")
 	h.exec(`UPDATE boards SET reveals = true WHERE slug = 'meet'`)
 	thread := h.createThread("meet", "", "", "anyone else here?").ThreadNo
-	ana, ben := h.revealer("meet", thread, "ana@iitb.ac.in"), h.revealer("meet", thread, "ben@iitb.ac.in")
-	ana.mustStep("open", ana.openBody(revealName))
+	ana, ben := h.revealer("meet", thread, "ana.madeup@iitb.ac.in"), h.revealer("meet", thread, "ben.madeup@iitb.ac.in")
+	ana.mustStep("open", ana.openBody())
 
 	refusals := map[string]struct{ reason, says string }{
 		"text me on whatsapp":       {"name", "talk on another app"},
@@ -1001,7 +959,7 @@ func TestRevealNamesAreReadByTheContentRules(t *testing.T) {
 		"I want to die":             {"support", supportMessage},
 	}
 	for bad, want := range refusals {
-		out := ben.refused("ask", ben.askBody(ana, revealName, name(bad)), http.StatusUnprocessableEntity, want.reason)
+		out := ben.refused("ask", ben.askBody(ana, name(bad)), http.StatusUnprocessableEntity, want.reason)
 		if !strings.Contains(out.Error, want.says) {
 			t.Errorf("%q was refused with %q, want it to say %q", bad, out.Error, want.says)
 		}
@@ -1012,11 +970,11 @@ func TestRevealNamesAreReadByTheContentRules(t *testing.T) {
 	// Crisis language never blocks: once they have been shown where to get
 	// help, what they typed goes on, and only past that rule.
 	seen := func(n string) map[string]any { return map[string]any{"name": n, "support_seen": true} }
-	ben.refused("ask", ben.askBody(ana, revealName, name("K.M.S. Pillai")), http.StatusUnprocessableEntity, "support")
-	ben.refused("ask", ben.askBody(ana, revealName, seen("I will kill you tomorrow")), http.StatusUnprocessableEntity, "name")
-	ben.mustStep("ask", ben.askBody(ana, revealName, seen("K.M.S. Pillai")))
+	ben.refused("ask", ben.askBody(ana, name("K.M.S. Pillai")), http.StatusUnprocessableEntity, "support")
+	ben.refused("ask", ben.askBody(ana, seen("I will kill you tomorrow")), http.StatusUnprocessableEntity, "name")
+	ben.mustStep("ask", ben.askBody(ana, seen("K.M.S. Pillai")))
 	for bad, want := range refusals {
-		ana.refused("agree", agreeBody(ben, revealName, name(bad)), http.StatusUnprocessableEntity, want.reason)
+		ana.refused("agree", agreeBody(ben, name(bad)), http.StatusUnprocessableEntity, want.reason)
 	}
 	if revealed := ben.state().Revealed; len(revealed) != 0 {
 		t.Errorf("a refused name agreed to the reveal: %+v", revealed)
@@ -1026,7 +984,7 @@ func TestRevealNamesAreReadByTheContentRules(t *testing.T) {
 			t.Errorf("the log repeats %q", bad)
 		}
 	}
-	ana.mustStep("agree", agreeBody(ben, revealName, name("Ana Sharma")))
+	ana.mustStep("agree", agreeBody(ben, name("Ana Sharma")))
 	if got := ben.read(ana); got.Name != "Ana Sharma" {
 		t.Errorf("Ben was shown %+v", got)
 	}

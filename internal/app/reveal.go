@@ -26,27 +26,29 @@ import (
 The mutual reveal is the one way two people on educhan can stop being anonymous
 to each other, and only to each other: both hold a badge, both have posted with
 it in the thread, both say they are 18 or over, and neither sees anything until
-both have agreed.
+both have agreed. What they see is a name, beside the institution the badge
+already names, and nothing they could be reached by.
 
 It goes: somebody opens the door ("badge holders in this thread may ask me for a
-reveal, and we would each show a name"), which the thread can see. Somebody else
-asks, sending what they would show, which is sealed and held back. The first
-person agrees, sending theirs, and that one step releases both.
+reveal"), which the thread can see. Somebody else asks, sending their name, which
+is sealed and held back. The first person agrees, sending theirs, and that one
+step releases both.
 
 What it is built not to be is a way to reach somebody who has not invited it:
 
   - Nobody can be asked who has not opened the door in that thread.
-  - A request carries no message. It says which ID asked, the badge that ID
-    already shows, and what both would show.
+  - A request carries no message. It says which ID asked, and the badge that ID
+    already shows.
+  - No email address is shown, asked for or taken, though the badge was issued to
+    one: a name is not a way to talk to somebody where nobody else can see.
   - One request per ID to an ID, whatever became of it.
   - A no is not told apart from silence.
   - Nothing goes to anybody who is not looking at the thread: no mail, no
     notification, no list of requests anywhere else.
 
-What each of them typed is sealed to the other's browser (sealReveal), checked
-where it can be checked, and never logged. A name is whatever its owner says it
-is, and the page says so; an address is theirs, because the badge was issued to
-it.
+The name each of them typed is read by the rules a post is (revealNameAllowed),
+sealed to the other's browser (sealReveal), and never logged. It is whatever its
+owner says it is, and the page says so.
 */
 
 // revealTokenHeader carries the random token a browser makes for one thread's
@@ -54,13 +56,6 @@ it.
 // at its own requests without the credential travelling for that, and it is
 // stored only as its hash.
 const revealTokenHeader = "X-Educhan-Reveal"
-
-// What a reveal shows: the same thing from both people.
-const (
-	revealName    = "name"
-	revealAddress = "address"
-	revealBoth    = "both"
-)
 
 // How the person who asked is told their request stands. There is no word here
 // for one that was turned down, on purpose.
@@ -72,22 +67,19 @@ const (
 
 const (
 	// revealAskWindow is how long a request waits for an answer, and
-	// revealShowWindow how long both people's details can be fetched once they
-	// have agreed. Each runs on to the next midnight, UTC (revealUntil).
+	// revealShowWindow how long both names can be fetched once they have
+	// agreed. Each runs on to the next midnight, UTC (revealUntil).
 	revealAskWindow  = 3 * 24 * time.Hour
 	revealShowWindow = 7 * 24 * time.Hour
 
 	// maxRevealNameLen is enough for a full name and too little for a message.
 	maxRevealNameLen = 40
 
-	// revealMeterWindow is what the two limits below are counted over.
-	// revealStepLimit bounds what one credential opens, asks and agrees to, so
-	// that nobody can work through a site asking everybody who is open.
-	// revealAddressLimit bounds the wrong addresses it can try: a borrowed
-	// credential must not be a way to find out whose it is by guessing.
-	revealMeterWindow  = time.Hour
-	revealStepLimit    = 20
-	revealAddressLimit = 5
+	// revealStepLimit bounds what one credential opens, asks and agrees to in
+	// each revealMeterWindow, so that nobody can work through a site asking
+	// everybody who is open.
+	revealMeterWindow = time.Hour
+	revealStepLimit   = 20
 )
 
 const revealAdultRequired = "a reveal is only for people aged 18 and over"
@@ -102,9 +94,9 @@ func (a *App) revealsOffered(board Board) bool { return a.revealsEnabled() && bo
 
 // openReveals is who in the thread may be asked. A locked or archived thread
 // takes no new requests, so nobody in it is open.
-func (a *App) openReveals(ctx context.Context, thread Thread) ([]OpenReveal, error) {
+func (a *App) openReveals(ctx context.Context, thread Thread) ([]string, error) {
 	if thread.Locked || thread.ArchivedAt != nil {
-		return []OpenReveal{}, nil
+		return []string{}, nil
 	}
 	return a.store.OpenReveals(ctx, thread.ID)
 }
@@ -116,28 +108,19 @@ type revealTerms struct {
 	// Adult is the box on the form. It arrives unticked and is refused
 	// unticked, like the badge's own.
 	Adult bool `json:"adult"`
-	// Shows is what the sender was told both of them would show. The server
-	// checks it against the other person's own choice, so nobody agrees to one
-	// thing and shows another.
-	Shows string `json:"shows"`
 }
 
 func (t revealTerms) check(w http.ResponseWriter) bool {
-	switch {
-	case !t.Adult:
+	if !t.Adult {
 		writeError(w, http.StatusForbidden, revealAdultRequired)
-		return false
-	case t.Shows != revealName && t.Shows != revealAddress && t.Shows != revealBoth:
-		writeError(w, http.StatusBadRequest, `shows must be "name", "address" or "both"`)
-		return false
 	}
-	return true
+	return t.Adult
 }
 
-// revealDetails is what one person shows the other, as they typed it.
+// revealDetails is what one person shows the other: a name, and nothing else.
+// The institution beside it is the badge's, on their posts.
 type revealDetails struct {
-	Name    string `json:"name"`
-	Address string `json:"address"`
+	Name string `json:"name"`
 }
 
 // revealTyped is the part of a request that carries them.
@@ -164,7 +147,7 @@ func (a *App) handleRevealState(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleRevealOpen lets badge holders in the thread ask the caller for a
-// reveal, or changes what they would be shown.
+// reveal.
 func (a *App) handleRevealOpen(w http.ResponseWriter, r *http.Request) {
 	board, no, tokenHash, ok := a.revealRequest(w, r)
 	if !ok {
@@ -196,7 +179,7 @@ func (a *App) handleRevealOpen(w http.ResponseWriter, r *http.Request) {
 		PosterID:  a.revealPosterID(cred, thread),
 		TokenHash: tokenHash,
 		PublicKey: req.Key,
-	}, req.Shows)
+	})
 	if err != nil {
 		a.failReveal(w, r, err, "could not open a reveal")
 		return
@@ -213,9 +196,9 @@ func (a *App) handleRevealClose(w http.ResponseWriter, r *http.Request) {
 		})
 }
 
-// handleRevealAsk asks somebody who is open to a reveal for one. What the
-// caller would show travels with the request, sealed to the other person and
-// held back until they agree.
+// handleRevealAsk asks somebody who is open to a reveal for one. The caller's
+// name travels with the request, sealed to the other person and held back until
+// they agree.
 func (a *App) handleRevealAsk(w http.ResponseWriter, r *http.Request) {
 	board, no, tokenHash, ok := a.revealRequest(w, r)
 	if !ok {
@@ -247,14 +230,13 @@ func (a *App) handleRevealAsk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "that ID is yours")
 		return
 	}
-	details, ok := a.revealShown(w, r, cred, req.Shows, req.revealTyped)
+	details, ok := a.revealShown(w, r, req.revealTyped)
 	if !ok {
 		return
 	}
 	err := a.store.AskReveal(r.Context(), revealAsk{
 		Asker:     revealParty{ThreadID: thread.ID, PosterID: me, TokenHash: tokenHash, PublicKey: req.Key},
 		To:        req.To,
-		Shows:     req.Shows,
 		ExpiresAt: revealUntil(time.Now(), revealAskWindow),
 		Seal: func(publicKey []byte) ([]byte, error) {
 			return sealReveal(details, publicKey, revealContext(board.Slug, no, me, req.To))
@@ -268,7 +250,7 @@ func (a *App) handleRevealAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleRevealAgree is the yes, and the only step that shows anybody anything:
-// it seals the caller's details to the person who asked and releases both.
+// it seals the caller's name to the person who asked and releases both.
 func (a *App) handleRevealAgree(w http.ResponseWriter, r *http.Request) {
 	board, no, tokenHash, ok := a.revealRequest(w, r)
 	if !ok {
@@ -290,7 +272,7 @@ func (a *App) handleRevealAgree(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	details, ok := a.revealShown(w, r, cred, req.Shows, req.revealTyped)
+	details, ok := a.revealShown(w, r, req.revealTyped)
 	if !ok {
 		return
 	}
@@ -300,7 +282,6 @@ func (a *App) handleRevealAgree(w http.ResponseWriter, r *http.Request) {
 		Asked:     me,
 		TokenHash: tokenHash,
 		From:      req.To,
-		Shows:     req.Shows,
 		Now:       now,
 		ExpiresAt: revealUntil(now, revealShowWindow),
 		Seal: func(publicKey []byte) ([]byte, error) {
@@ -449,59 +430,18 @@ func validRevealKey(w http.ResponseWriter, key []byte) bool {
 	return true
 }
 
-// revealShown checks what the caller would show against what they agreed to
-// show: all of it, nothing beyond it, and an address only if it is the one
-// their badge was issued to.
-func (a *App) revealShown(w http.ResponseWriter, r *http.Request, cred credential, shows string, in revealTyped) (revealDetails, bool) {
-	var out revealDetails
-	if shows == revealAddress && in.Name != "" || shows == revealName && in.Address != "" {
-		// Dropping it quietly would leave the page believing it had sent more
-		// than it was asked for, which is worth finding out about.
-		writeError(w, http.StatusBadRequest, "this reveal does not show that")
-		return revealDetails{}, false
-	}
-	if shows != revealAddress {
-		name, err := revealNameShown(in.Name)
-		if err != nil {
-			refuseReveal(w, http.StatusBadRequest, "name", err.Error())
-			return revealDetails{}, false
-		}
-		if !a.revealNameAllowed(w, r, name, in.SupportSeen) {
-			return revealDetails{}, false
-		}
-		out.Name = name
-	}
-	if shows == revealName {
-		return out, true
-	}
-
-	addr, err := parseEmail(in.Address)
+// revealShown checks and tidies what the caller would show, answering for
+// itself when it is refused.
+func (a *App) revealShown(w http.ResponseWriter, r *http.Request, in revealTyped) (revealDetails, bool) {
+	name, err := revealNameShown(in.Name)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		refuseReveal(w, http.StatusBadRequest, "name", err.Error())
 		return revealDetails{}, false
 	}
-	// A wrong address is counted before the answer is known and handed back
-	// if it was right, so guesses sent at once are each counted.
-	idHash := hashToken(cred.ID)
-	if wait, ok := a.revealAddresses.take(string(idHash)); !ok {
-		tooQuickly(w, "trying addresses", wait)
+	if !a.revealNameAllowed(w, r, name, in.SupportSeen) {
 		return revealDetails{}, false
 	}
-	match, err := a.store.CredentialHasAddress(r.Context(), idHash, a.emailHash(addr.Key))
-	if err != nil {
-		a.revealAddresses.giveBack(string(idHash))
-		a.fail(w, r, err, "could not check the address")
-		return revealDetails{}, false
-	}
-	if !match {
-		refuseReveal(w, http.StatusForbidden, "address", "that is not the address your badge was issued to")
-		return revealDetails{}, false
-	}
-	a.revealAddresses.giveBack(string(idHash))
-	// The mailbox itself, without any tag it was typed with: the part the
-	// badge vouches for.
-	out.Address = addr.Key
-	return out, true
+	return revealDetails{Name: name}, true
 }
 
 // revealNameAllowed reads a name by the rules every post is read by (filter.go),
@@ -510,8 +450,8 @@ func (a *App) revealShown(w http.ResponseWriter, r *http.Request, cred credentia
 // Nobody would read a held name, so what a post would be held for is refused
 // here, without saying which rule it was. Crisis language is answered with where
 // to get help and never blocks, as in a post: K.M.S. is some people's initials.
-// What the rules read is not logged, as for a post. The step was counted before this (revealStep), which is what
-// bounds how often one credential has it done.
+// What the rules read is not logged, as for a post. The step was counted before
+// this (revealStep), which is what bounds how often one credential has it done.
 func (a *App) revealNameAllowed(w http.ResponseWriter, r *http.Request, name string, supportSeen bool) bool {
 	verdict, ok := a.readContent(w, r, contentInput{Name: name}, supportSeen)
 	if !ok {
@@ -533,8 +473,8 @@ func (a *App) revealNameAllowed(w http.ResponseWriter, r *http.Request, name str
 
 // revealNameShown tidies and checks a name. The rules are loose about whose
 // name it could be and strict about what else it could carry: letters of any
-// script and the marks names are written with, and no digit or symbol, so it
-// cannot hold a phone number, a handle or a link to somewhere else.
+// script and the marks names are written with, and no digit or symbol, which
+// leaves no room for a number in figures, an @ or a link to somewhere else.
 func revealNameShown(raw string) (string, error) {
 	name := strings.Join(strings.Fields(raw), " ")
 	if name == "" {
@@ -612,8 +552,6 @@ func (a *App) failReveal(w http.ResponseWriter, r *http.Request, err error, msg 
 		refuseReveal(w, http.StatusConflict, "token", "that reveal token is in use, make another")
 	case errors.Is(err, errRevealNotOpen):
 		refuseReveal(w, http.StatusConflict, "not_open", "that person is not open to a reveal")
-	case errors.Is(err, errRevealChanged):
-		refuseReveal(w, http.StatusConflict, "changed", "what you would both show has changed, look again before you go on")
 	case errors.Is(err, errRevealAsked):
 		refuseReveal(w, http.StatusConflict, "asked", "you have already asked this person")
 	case errors.Is(err, errRevealAskedYou):
@@ -634,9 +572,9 @@ func (a *App) failReveal(w http.ResponseWriter, r *http.Request, err error, msg 
 const revealSealInfo = "educhan reveal v1"
 
 // revealPlainLen is the length every sealed message is padded to before it is
-// sealed, so that the length of what is stored says nothing about the name or
-// the address in it. It is above the longest the two can come to.
-const revealPlainLen = 512
+// sealed, so that the length of what is stored says nothing about the name in
+// it. It is above the longest a name can come to.
+const revealPlainLen = 256
 
 // revealContext is bound into the seal as additional data: whose details these
 // are, for whom, and where. A sealed message moved to another row does not
@@ -651,10 +589,10 @@ func revealContext(slug string, no int64, from, to string) []byte {
 // The answer is the ephemeral public key (65 bytes), the nonce (12) and the
 // ciphertext.
 //
-// What it protects is the details at rest: the database, its backups and
-// whoever reads either. The server sees them as they arrive, since it has to
-// check the address, and drops them once they are sealed; and the page that
-// made the key came from the server too. The README says both.
+// What it protects is the names at rest: the database, its backups and whoever
+// reads either. The server sees each as it arrives, since the content rules have
+// to read it, and drops it once it is sealed; and the page that made the key
+// came from the server too. The README says both.
 func sealReveal(details revealDetails, publicKey, context []byte) ([]byte, error) {
 	plain := new(strings.Builder)
 	enc := json.NewEncoder(plain)
@@ -747,17 +685,6 @@ func (m *actionMeter) take(key string) (retryAfter time.Duration, ok bool) {
 	c.n++
 	m.counts[key] = c
 	return 0, true
-}
-
-// giveBack takes one action off key's count, for one that turned out not to be
-// the kind the meter limits.
-func (m *actionMeter) giveBack(key string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if c, ok := m.counts[key]; ok && c.n > 0 {
-		c.n--
-		m.counts[key] = c
-	}
 }
 
 // sweepExpired drops the counts of windows that have ended, for the cooldown

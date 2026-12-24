@@ -1011,18 +1011,17 @@ func TestEveryTableHasItsColumnsPinned(t *testing.T) {
 		// points at a credential, an address or a post.
 		"reveal_parties": {
 			"id",         // internal primary key
-			"offers",     // what they said they would show, public in the thread; NULL while closed
+			"open",       // whether they may be asked, public in the thread
 			"poster_id",  // public on their posts in the thread
 			"public_key", // made by their browser for this thread alone
 			"thread_id",  // goes with its thread
 			"token_hash", // of a token their browser made for this thread alone
 		},
-		// One of them asking another, by reveal_parties ids. The details are
+		// One of them asking another, by reveal_parties ids. The names are
 		// sealed to a key only the other's browser has, and dropped once the
 		// day in expires_at, a UTC midnight, has come. No time of asking or of
 		// answering.
-		"reveal_requests": {"asked_id", "asker_id", "expires_at", "sealed_for_asked", "sealed_for_asker",
-			"shows", "state"},
+		"reveal_requests": {"asked_id", "asker_id", "expires_at", "sealed_for_asked", "sealed_for_asker", "state"},
 	}
 	for table, columns := range want {
 		if got := h.columns(table); strings.Join(got, ",") != strings.Join(columns, ",") {

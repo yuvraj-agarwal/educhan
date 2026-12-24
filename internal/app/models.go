@@ -180,17 +180,10 @@ type ThreadDetail struct {
 	Reveal *ThreadReveal `json:"reveal,omitempty"`
 }
 
-// ThreadReveal is the public half of a thread's mutual reveals.
+// ThreadReveal is the public half of a thread's mutual reveals: who has said
+// badge holders may ask them for one, by the ID on their posts there.
 type ThreadReveal struct {
-	Open []OpenReveal `json:"open"`
-}
-
-// OpenReveal is somebody in a thread who has said badge holders may ask them
-// for a reveal, by the ID on their posts there, and what both would then show:
-// "name", "address" or "both".
-type OpenReveal struct {
-	PosterID string `json:"poster_id"`
-	Shows    string `json:"shows"`
+	Open []string `json:"open"`
 }
 
 // RevealState is what one person's own browser is told about their reveals in
@@ -198,9 +191,8 @@ type OpenReveal struct {
 type RevealState struct {
 	// PosterID is the ID on their badged posts in the thread.
 	PosterID string `json:"poster_id"`
-	// Shows is what they have said they would show, or "" while they are not
-	// open to being asked.
-	Shows    string          `json:"shows"`
+	// Open is whether they have said they may be asked.
+	Open     bool            `json:"open"`
 	Incoming []RevealRequest `json:"incoming"`
 	Outgoing []RevealRequest `json:"outgoing"`
 	Revealed []Revealed      `json:"revealed"`
@@ -210,7 +202,6 @@ type RevealState struct {
 type RevealRequest struct {
 	PosterID string `json:"poster_id"`
 	Badge    string `json:"badge"`
-	Shows    string `json:"shows"`
 	// Status is set on a request the owner made: "waiting", "no_answer" or
 	// "withdrawn". A request that was turned down is "waiting" until its day
 	// and "no_answer" after it, exactly as one nobody looked at.
@@ -218,9 +209,9 @@ type RevealRequest struct {
 	Until  time.Time `json:"until"`
 }
 
-// Revealed is a reveal both people agreed to. Sealed is what the other person
-// showed, which only the owner's browser holds the key to; it is absent once
-// Until has passed.
+// Revealed is a reveal both people agreed to. Sealed is the other person's name,
+// which only the owner's browser holds the key to; it is absent once Until has
+// passed.
 type Revealed struct {
 	RevealRequest
 	Sealed []byte `json:"sealed,omitempty"`

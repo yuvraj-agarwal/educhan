@@ -48,7 +48,7 @@ import (
 // rewrite"). Last it deletes the spent captcha answers past their day, which
 // the rewrite leaves alone (sweep says why).
 //
-// Before all of that it drops the sealed details of every mutual reveal past
+// Before all of that it drops the sealed names of every mutual reveal past
 // its day (Store.WipeExpiredReveals).
 
 // sweepBatchSize bounds one sweep transaction: how many threads it deletes and
@@ -120,7 +120,7 @@ type SweepReport struct {
 	// sweep deleted: the ones no later post or code request came along to
 	// prune.
 	SpentCaptchas int
-	// Reveals is how many reveals past their day had their sealed details
+	// Reveals is how many reveals past their day had their sealed names
 	// dropped.
 	Reveals int
 }
@@ -168,11 +168,11 @@ func (a *App) sweep(ctx context.Context, asOf time.Time, batch int) (SweepReport
 	// When the sweep was stopped, for the prune's bound to count from then.
 	stopped := make(chan time.Time, 1)
 	defer context.AfterFunc(ctx, func() { stopped <- time.Now() })()
-	// The mutual reveal's sealed details go first, and whether or not the
+	// The mutual reveal's sealed names go first, and whether or not the
 	// feature is still on: what two people showed each other for a week should
 	// not outlast it because a setting changed, and the statement is one short
 	// UPDATE by an index. It holds nothing else up. A sweep already stopped
-	// leaves it to the next, like everything but the spent answers; the details
+	// leaves it to the next, like everything but the spent answers; the names
 	// are not served past their day whether they have been dropped or not
 	// (Store.RevealState).
 	var revealErr error

@@ -52,7 +52,7 @@ func TestRevealAgeBoxIsNeverTickedForTheReader(t *testing.T) {
 		t.Errorf("the box is ticked in advance, checked by the browser, or named: %s", boxes[0])
 	}
 	if n := strings.Count(script, ".checked = "); n != 1 ||
-		!strings.Contains(script, `const terms = (box) => [box.id, box.form.dataset.shows, box.form.dataset.badge].join(" ");`) ||
+		!strings.Contains(script, `const terms = (box) => [box.id, box.form.dataset.badge].join(" ");`) ||
 		!strings.Contains(script, "if (ticked.has(terms(box))) box.checked = true;") {
 		t.Errorf("the box is ticked in %d places; want only where the reader's own tick is kept over the same terms", n)
 	}
@@ -69,7 +69,7 @@ func TestRevealAgeBoxIsNeverTickedForTheReader(t *testing.T) {
 	}
 }
 
-// What a reveal types is a real name and address: no field of it carries a
+// What somebody types for a reveal is their real name: no field of it carries a
 // name the browser would remember it by, or asks to be filled in.
 func TestRevealFieldsAreNotRemembered(t *testing.T) {
 	script := withoutComments(revealScript(t))
@@ -121,7 +121,7 @@ func TestRevealSendsTheCredentialOnlyWithAStep(t *testing.T) {
 // page, so every one of them goes through esc or a function that does.
 func TestRevealEscapesWhatItIsTold(t *testing.T) {
 	script := withoutComments(revealScript(t))
-	told := regexp.MustCompile(`\$\{([^{}]*(?:poster_id|\.name|\.address|\.message|\.said|\.problem|\.badge|label|\.number|\bto\b)[^{}]*)\}`)
+	told := regexp.MustCompile(`\$\{([^{}]*(?:poster_id|\.name|\.message|\.said|\.problem|\.badge|label|\.number|\bto\b)[^{}]*)\}`)
 	allowed := regexp.MustCompile(`^(app\.esc\([^()]*(\([^()]*\))?\)|app\.badgeHTML\([\w.]+\)|who\(.*\))$`)
 	for _, m := range told.FindAllStringSubmatch(script, -1) {
 		expr := strings.TrimSpace(m[1])
@@ -207,11 +207,11 @@ func TestRevealPageKnowsTheServersRefusals(t *testing.T) {
 		reasons = append(reasons, m[1])
 	}
 	slices.Sort(reasons)
-	if want := []string{"agreed", "asked_you", "changed", "gone", "not_open"}; !slices.Equal(reasons, want) {
+	if want := []string{"agreed", "asked_you", "gone", "not_open"}; !slices.Equal(reasons, want) {
 		t.Errorf("the page catches up on %v; want %v", reasons, want)
 	}
 	// The refusals about a field put the reader back in it.
-	if !strings.Contains(script, `const REFUSED_FIELDS = { name: "name", support: "name", address: "address" };`) {
+	if !strings.Contains(script, `const REFUSED_FIELDS = { name: "name", support: "name" };`) {
 		t.Error("the page no longer takes the reader back to the field a refusal is about")
 	}
 	// Crisis language in a name is met with help and blocks nobody: only the
@@ -225,9 +225,28 @@ func TestRevealPageKnowsTheServersRefusals(t *testing.T) {
 			t.Errorf("reveal.js no longer has %s", want)
 		}
 	}
-	for _, reason := range append(reasons, "token", "name", "support", "address") {
+	for _, reason := range append(reasons, "token", "name", "support") {
 		if !strings.Contains(string(goSrc), `"`+reason+`"`) {
 			t.Errorf("reveal.go no longer refuses with %q", reason)
+		}
+	}
+}
+
+// A reveal shows a name and never a way to be reached: nobody is asked for the
+// address their badge was issued to, and there is no box to put one in.
+func TestRevealPageAsksForANameAlone(t *testing.T) {
+	script := withoutComments(revealScript(t))
+	var fields []string
+	for _, m := range regexp.MustCompile(`data-field="(\w+)"\s`).FindAllStringSubmatch(script, -1) {
+		fields = append(fields, m[1])
+	}
+	slices.Sort(fields)
+	if want := []string{"adult", "name"}; !slices.Equal(fields, want) {
+		t.Errorf("reveal.js draws the fields %v; want %v", fields, want)
+	}
+	for _, banned := range []string{`type="email"`, "<select", "<textarea"} {
+		if strings.Contains(script, banned) {
+			t.Errorf("reveal.js draws %s", banned)
 		}
 	}
 }

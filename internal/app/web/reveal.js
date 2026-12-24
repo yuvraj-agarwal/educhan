@@ -1,9 +1,9 @@
 // The mutual reveal: two badge holders in one thread, each agreeing to show the
-// other a name, a college email address, or both. app.js draws a thread and
-// hands it here (drawReveals); everything the reveal adds to the page, and
-// everything it keeps in this browser, is in this file.
+// other a name, beside the college or university on their badge. app.js draws a
+// thread and hands it here (drawReveals); everything the reveal adds to the
+// page, and everything it keeps in this browser, is in this file.
 //
-// What each person shows is sealed by the server to a key pair this browser
+// The name each person shows is sealed by the server to a key pair this browser
 // made for the thread, so the private half has to be kept here for as long as
 // there is something to read with it. It is kept in localStorage, one entry a
 // thread, beside the random token that finds this browser's own requests. The
@@ -18,17 +18,6 @@ const PUBLIC_KEY_LENGTH = 65;
 const NONCE_LENGTH = 12;
 
 const CURVE = { name: "ECDH", namedCurve: "P-256" };
-
-// What a reveal shows, by the server's word for it.
-const SHOWS = {
-  name: { yours: "your name", each: "their name", swap: "names" },
-  address: { yours: "your college email address", each: "their college email address", swap: "college email addresses" },
-  both: {
-    yours: "your name and college email address",
-    each: "their name and college email address",
-    swap: "names and college email addresses",
-  },
-};
 
 // What this module needs of app.js, given once at start-up (connectReveals).
 let app = null;
@@ -349,14 +338,14 @@ async function send(p, step, body, badge) {
 const SAID = {
   open: "You're open to a reveal. Badge holders in this thread can now ask you.",
   close: "Nobody new can ask you now.",
-  ask: "Asked. What you typed stays sealed until they agree.",
-  withdraw: "Request withdrawn. What you typed for it was not shown to them.",
-  agree: "You have both agreed. Each of you can now see what the other showed.",
+  ask: "Asked. Your name stays sealed until they agree.",
+  withdraw: "Request withdrawn. Your name was not shown to them.",
+  agree: "You have both agreed. Each of you can now see the other's name.",
   decline: "Declined. They aren't told: to them it looks like no answer.",
 };
 
 // The field a refusal is about, by the server's word for the refusal.
-const REFUSED_FIELDS = { name: "name", support: "name", address: "address" };
+const REFUSED_FIELDS = { name: "name", support: "name" };
 
 // take runs one step from the page and draws what came of it. where is the
 // form it was pressed in, or null for a step that is only a button.
@@ -383,7 +372,7 @@ async function take(p, step, body, badge, where) {
   if (!live(p)) return;
 
   if (failed) {
-    if (["asked_you", "gone", "agreed", "changed", "not_open"].includes(reason.reveal)) {
+    if (["asked_you", "gone", "agreed", "not_open"].includes(reason.reveal)) {
       // The page is behind the server, and is brought up to date under the
       // refusal that says so.
       await catchUp(p);
@@ -402,8 +391,8 @@ async function take(p, step, body, badge, where) {
   }
 
   if (step === "open" || step === "close") {
-    const others = p.open.filter((o) => o.poster_id !== p.state.poster_id);
-    p.open = p.state.shows ? [...others, { poster_id: p.state.poster_id, shows: p.state.shows }] : others;
+    const others = p.open.filter((id) => id !== p.state.poster_id);
+    p.open = p.state.open ? [...others, p.state.poster_id] : others;
     markPosts(p);
   }
   if (where) {
@@ -462,13 +451,8 @@ function submitStep(form) {
     refuse(p, form.id, "Your badge has changed since this was drawn. Look again before you go on.");
     return;
   }
-  const shows = form.dataset.shows || value("shows");
   if (form.querySelector('[data-field="name"]') && !value("name")) {
     complain("name", "Write the name to show.");
-    return;
-  }
-  if (form.querySelector('[data-field="address"]') && !value("address")) {
-    complain("address", "Write the address your badge was issued to.");
     return;
   }
   const adult = form.querySelector('[data-field="adult"]');
@@ -477,11 +461,10 @@ function submitStep(form) {
     return;
   }
 
-  const body = { adult: true, shows };
+  const body = { adult: true };
   if (step !== "open") body.to = form.dataset.to;
   if (value("name")) body.name = value("name");
   if (body.name && body.name === p.helped) body.support_seen = true;
-  if (value("address")) body.address = value("address");
   take(p, step, body, badge, form);
 }
 
@@ -568,7 +551,7 @@ function clearMarks() {
 function markPosts(p) {
   clearMarks();
   if (p.closed) return;
-  const open = new Set(p.open.map((o) => o.poster_id));
+  const open = new Set(p.open);
   for (const post of p.posts) {
     if (!post.badge || !open.has(post.poster_id)) continue;
     const id = document.querySelector(`#p${post.no} .pid`);
@@ -609,7 +592,7 @@ function draw(p) {
   const active = document.activeElement;
   const focused = active && p.section.contains(active) ? active.id : "";
   const caret = focused && active.selectionStart != null ? [active.selectionStart, active.selectionEnd] : null;
-  const terms = (box) => [box.id, box.form.dataset.shows, box.form.dataset.badge].join(" ");
+  const terms = (box) => [box.id, box.form.dataset.badge].join(" ");
   const ticked = new Set(Array.from(p.section.querySelectorAll('input[type="checkbox"]:checked'), terms));
 
   p.section.innerHTML = sectionHTML(p);
@@ -642,7 +625,7 @@ function sectionHTML(p) {
   const state = p.state;
   const parts = [
     `<h2 id="reveal-title" tabindex="-1">Mutual reveal</h2>
-     <p class="muted">Two people with a badge can agree to show each other who they are. Neither sees
+     <p class="muted">Two people with a badge can agree to show each other their names. Neither sees
        anything until both have agreed, and nobody else in the thread sees it at all.
        <a href="/faq#faq-reveal">How it works</a></p>
      <p class="reveal-said" id="reveal-said" role="status" tabindex="-1"${p.said ? "" : " hidden"}>${app.esc(p.said)}</p>
@@ -695,14 +678,14 @@ const TICK = {
   agree: "I'm 18 or over, and I understand that once we both agree this can't be taken back.",
 };
 
-// stepFormHTML is the form for a step that shows somebody something. Its fields
-// carry no name, and ask not to be filled in or remembered: a browser that
+// stepFormHTML is the form for a step that shows somebody something. Its field
+// carries no name, and asks not to be filled in or remembered: a browser that
 // offered this name on the next site would undo the point of it.
-function stepFormHTML({ step, id, to = "", shows = "", badge, fields, submit, cancel = false }) {
+function stepFormHTML({ step, id, to = "", badge, submit, cancel = false }) {
   return `
-    <form class="fields" id="${id}" data-reveal-step="${step}" data-to="${app.esc(to)}" data-shows="${app.esc(shows)}"
+    <form class="fields" id="${id}" data-reveal-step="${step}" data-to="${app.esc(to)}"
           data-badge="${app.esc(badge.number)}" autocomplete="off" novalidate>
-      ${fields}
+      ${step === "open" ? "" : nameFieldHTML(id)}
       <label class="attest"><input type="checkbox" id="${id}-adult" data-field="adult" /> <span>${TICK[step]}</span></label>
       <p class="reveal-refused" role="alert" hidden></p>
       <div class="actions">
@@ -713,33 +696,20 @@ function stepFormHTML({ step, id, to = "", shows = "", badge, fields, submit, ca
     </form>`;
 }
 
-function detailFieldsHTML(id, shows) {
-  const fields = [];
-  if (shows !== "address") {
-    fields.push(`
+function nameFieldHTML(id) {
+  return `
       <div class="field">
         <label class="label" for="${id}-name">Your name, as they will see it</label>
         <input type="text" id="${id}-name" data-field="name" autocomplete="off" spellcheck="false"
                aria-describedby="${id}-name-hint" />
-        <span class="hint" id="${id}-name-hint">educhan can't check a name, and says so beside it.</span>
-      </div>`);
-  }
-  if (shows !== "name") {
-    fields.push(`
-      <div class="field">
-        <label class="label" for="${id}-address">Your college email address</label>
-        <input type="email" id="${id}-address" data-field="address" autocomplete="off" autocapitalize="off"
-               spellcheck="false" aria-describedby="${id}-address-hint" />
-        <span class="hint" id="${id}-address-hint">The one your badge was issued to. It's checked against the badge.</span>
-      </div>`);
-  }
-  return fields.join("");
+        <span class="hint" id="${id}-name-hint">A first name is enough. A full name and your college
+          can be looked up on other sites. educhan doesn't check names, yours or theirs.</span>
+      </div>`;
 }
 
 function incomingHTML(p, request, badge) {
   const id = `reveal-agree-${app.esc(request.poster_id)}`;
-  const shows = SHOWS[request.shows];
-  const intro = `<h3>${who(request)} asked to swap ${shows.swap}</h3>`;
+  const intro = `<h3>${who(request)} asked to swap names</h3>`;
   if (!badge || !p.current) {
     return `<div class="reveal-card">${intro}
       <p>${badge ? "They asked the ID an earlier badge gave you here, not the one you hold now" : "This browser no longer holds the badge they asked"},
@@ -748,15 +718,13 @@ function incomingHTML(p, request, badge) {
         data-to="${app.esc(request.poster_id)}">Decline</button></div></div>`;
   }
   return `<div class="reveal-card">${intro}
-    <p>If you agree, they see ${shows.yours} and you see ${shows.each}, straight away. If you decline or
-      do nothing, they aren't told which. This request ends ${app.timeHTML(request.until)}.</p>
+    <p>If you agree, they see your name and you see theirs, straight away. If you decline or do nothing,
+      they aren't told which. This request ends ${app.timeHTML(request.until)}.</p>
     ${stepFormHTML({
       step: "agree",
       id,
       to: request.poster_id,
-      shows: request.shows,
       badge,
-      fields: detailFieldsHTML(id, request.shows),
       submit: "Agree and show each other",
     })}</div>`;
 }
@@ -770,20 +738,17 @@ function revealedHTML(p, revealed) {
     } else if (!details) {
       inside = `<p>This was sealed to a key this browser no longer has, so it can't be opened here.</p>`;
     } else {
-      const lines = [];
-      if (details.name) {
-        lines.push(`<dt>Name</dt><dd><strong><bdi>${app.esc(details.name)}</bdi></strong> <span class="muted">what they call themselves; not checked</span></dd>`);
-      }
-      if (details.address) {
-        lines.push(`<dt>Address</dt><dd><strong><bdi>${app.esc(details.address)}</bdi></strong> <span class="muted">the address their badge was issued to</span></dd>`);
-      }
-      inside = `<dl>${lines.join("")}</dl>
+      const college = r.badge
+        ? `<dt>Badge</dt><dd>${app.badgeHTML(r.badge)} <span class="muted">checked: they have an email address there</span></dd>`
+        : "";
+      inside = `<dl><dt>Name</dt><dd><strong><bdi>${app.esc(details.name)}</bdi></strong>
+        <span class="muted">what they call themselves; not checked</span></dd>${college}</dl>
         <p class="muted">Shown here until ${app.timeHTML(r.until)}, in this browser only. Showing it to anyone else
           breaks the <a href="/rules">rules</a>.</p>`;
     }
     const open = p.unfolded.has(r.poster_id) ? " open" : "";
     return `<details class="reveal-card" data-from="${app.esc(r.poster_id)}"${open}>
-      <summary>${who(r)} and you showed each other ${SHOWS[r.shows].swap}</summary>${inside}</details>`;
+      <summary>${who(r)} and you showed each other your names</summary>${inside}</details>`;
   });
   // An entry goes when another badge makes its own, and these with it.
   const last = p.current || !revealed.some((r) => r.sealed)
@@ -796,13 +761,12 @@ function revealedHTML(p, revealed) {
 
 function outgoingHTML(outgoing) {
   const items = outgoing.map((r) => {
-    const swap = SHOWS[r.shows].swap;
     if (r.status === "waiting") {
-      return `<li>You asked ${who(r)} to swap ${swap}. No answer yet; the request ends ${app.timeHTML(r.until)}.
+      return `<li>You asked ${who(r)} to swap names. No answer yet; the request ends ${app.timeHTML(r.until)}.
         <button class="link" type="button" data-reveal="withdraw" data-to="${app.esc(r.poster_id)}">Withdraw</button></li>`;
     }
     const ended = r.status === "withdrawn" ? "You withdrew it." : "There was no answer.";
-    return `<li class="muted">You asked ${who(r)} to swap ${swap}. ${ended}</li>`;
+    return `<li class="muted">You asked ${who(r)} to swap names. ${ended}</li>`;
   });
   return `<ul class="reveal-list">${items.join("")}</ul>`;
 }
@@ -814,28 +778,25 @@ function othersHTML(p, badge) {
   if (p.state && p.current) {
     for (const r of [...p.state.incoming, ...p.state.outgoing, ...p.state.revealed]) known.add(r.poster_id);
   }
-  const others = p.open.filter((o) => !known.has(o.poster_id));
+  const others = p.open.filter((id) => !known.has(id));
   if (!others.length) return "";
   const badges = new Map(p.posts.filter((post) => post.badge).map((post) => [post.poster_id, post.badge]));
-  const items = others.map((o) => {
-    const person = who({ poster_id: o.poster_id, badge: badges.get(o.poster_id) });
-    const shows = SHOWS[o.shows];
-    if (!badge) return `<li>${person} is open to swapping ${shows.swap}.</li>`;
-    if (p.asking !== o.poster_id) {
-      return `<li>${person} is open to swapping ${shows.swap}.
-        <button class="link" type="button" data-reveal="ask" data-to="${app.esc(o.poster_id)}">Ask them</button></li>`;
+  const items = others.map((to) => {
+    const person = who({ poster_id: to, badge: badges.get(to) });
+    if (!badge) return `<li>${person} is open to swapping names.</li>`;
+    if (p.asking !== to) {
+      return `<li>${person} is open to swapping names.
+        <button class="link" type="button" data-reveal="ask" data-to="${app.esc(to)}">Ask them</button></li>`;
     }
-    const id = `reveal-ask-${app.esc(o.poster_id)}`;
-    return `<li class="reveal-card"><h3 id="${id}-title" tabindex="-1">Ask ${person} to swap ${shows.swap}</h3>
-      <p>They see your ID, your badge and that you asked. Only if they agree do they see ${shows.yours}, and you
-        ${shows.each}. You can ask each person once.</p>
+    const id = `reveal-ask-${app.esc(to)}`;
+    return `<li class="reveal-card"><h3 id="${id}-title" tabindex="-1">Ask ${person} to swap names</h3>
+      <p>They see your ID, your badge and that you asked. Only if they agree do they see your name, and you
+        theirs. You can ask each person once.</p>
       ${stepFormHTML({
         step: "ask",
         id,
-        to: o.poster_id,
-        shows: o.shows,
+        to,
         badge,
-        fields: detailFieldsHTML(id, o.shows),
         submit: "Ask",
         cancel: true,
       })}</li>`;
@@ -845,26 +806,16 @@ function othersHTML(p, badge) {
 
 // doorHTML is the reader's own door: opening it, and what it says once open.
 function doorHTML(p, badge) {
-  const shows = p.current && p.state ? p.state.shows : "";
-  const option = (value) =>
-    `<option value="${value}"${value === (shows || "name") ? " selected" : ""}>${SHOWS[value].yours.replace("your", "My")}</option>`;
-  const form = stepFormHTML({
-    step: "open",
-    id: "reveal-open",
-    badge,
-    fields: `
-      <div class="field">
-        <label class="label" for="reveal-open-shows">What we would each show</label>
-        <select id="reveal-open-shows" data-field="shows">${["name", "address", "both"].map(option).join("")}</select>
-      </div>`,
-    submit: shows ? "Change it" : "Let people ask me",
-  });
-  if (shows) {
-    return `<div class="reveal-door"><p>You are open to swapping ${SHOWS[shows].swap} here, as ${who({ poster_id: ownID(p) })}.
-        <button class="link" type="button" data-reveal="close">Stop taking requests</button></p>
-      <details><summary>Change what you would show</summary>${form}</details></div>`;
+  if (p.current && p.state && p.state.open) {
+    return `<div class="reveal-door"><p>You are open to swapping names here, as ${who({ poster_id: ownID(p) })}.
+        <button class="link" type="button" data-reveal="close">Stop taking requests</button></p></div>`;
   }
   return `<details class="reveal-door"><summary>Let people here ask you</summary>
     <p>Nobody can ask you until you say they may. Your posts in this thread get a mark, and anyone with a badge who
-      has posted here can ask, once. You decide each time.</p>${form}</details>`;
+      has posted here can ask to swap names, once. You decide each time.</p>${stepFormHTML({
+        step: "open",
+        id: "reveal-open",
+        badge,
+        submit: "Let people ask me",
+      })}</details>`;
 }

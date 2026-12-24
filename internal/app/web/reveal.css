@@ -23,8 +23,7 @@
 .reveal .pid { white-space: nowrap; }
 
 .reveal .fields { display: grid; gap: 12px; }
-.reveal .fields input,
-.reveal .fields select { max-width: 100%; }
+.reveal .fields input { max-width: 100%; }
 .reveal .fields [aria-invalid="true"] { border-color: var(--danger); }
 .reveal .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
 
@@ -68,8 +67,6 @@ details.reveal-card { display: block; }
   padding-top: 14px;
   border-top: 1px solid var(--border);
 }
-
-.reveal-door > details { margin-top: 10px; }
 
 .reveal .reveal-said { color: var(--green); font-weight: 600; }
 .reveal .reveal-refused { color: var(--danger); }

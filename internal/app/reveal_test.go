@@ -50,7 +50,7 @@ func revealKey(t *testing.T) *ecdh.PrivateKey {
 // sealed for, and nowhere else.
 func TestSealedDetailsOpenOnlyForTheirReader(t *testing.T) {
 	key, other := revealKey(t), revealKey(t)
-	details := revealDetails{Name: "Ana María O’Neil", Address: `a&b"<c>@iitb.ac.in`}
+	details := revealDetails{Name: "Ana María O’Neil"}
 	place := revealContext("math", 7, "aaaaaaaa", "bbbbbbbb")
 
 	sealed, err := sealReveal(details, key.PublicKey().Bytes(), place)
@@ -61,7 +61,7 @@ func TestSealedDetailsOpenOnlyForTheirReader(t *testing.T) {
 	if err != nil || got != details {
 		t.Fatalf("opened %+v (%v), want %+v", got, err, details)
 	}
-	if bytes.Contains(sealed, []byte("Ana")) || bytes.Contains(sealed, []byte("iitb")) {
+	if bytes.Contains(sealed, []byte("Ana")) || bytes.Contains(sealed, []byte("Neil")) {
 		t.Error("the sealed details can be read without opening them")
 	}
 
@@ -88,21 +88,16 @@ func TestSealedDetailsOpenOnlyForTheirReader(t *testing.T) {
 	}
 }
 
-// The stored length says nothing about who is in it, and the longest name with
-// the longest address still fits.
+// The stored length says nothing about who is in it, and the longest name still
+// fits.
 func TestSealedDetailsAreAllOneLength(t *testing.T) {
 	key := revealKey(t).PublicKey().Bytes()
-	longest := revealDetails{
-		// Four bytes a letter, and an address made of the characters JSON
-		// has to write as two.
-		Name:    strings.Repeat("𐐀", maxRevealNameLen),
-		Address: strings.Repeat(`"`, maxEmailLocalLen) + "@" + strings.Repeat("d", maxEmailLen-maxEmailLocalLen-1),
-	}
 	want := 0
-	for _, details := range []revealDetails{{Name: "Al"}, {Address: "a@iitb.ac.in"}, longest} {
-		sealed, err := sealReveal(details, key, nil)
+	// The last is four bytes a letter, the most a letter takes.
+	for _, name := range []string{"Al", "Ana Sharma", strings.Repeat("𐐀", maxRevealNameLen)} {
+		sealed, err := sealReveal(revealDetails{Name: name}, key, nil)
 		if err != nil {
-			t.Fatalf("seal %d+%d bytes: %v", len(details.Name), len(details.Address), err)
+			t.Fatalf("seal %d bytes: %v", len(name), err)
 		}
 		if want == 0 {
 			want = len(sealed)
@@ -185,10 +180,6 @@ func TestActionMeter(t *testing.T) {
 	}
 	if _, ok := m.take("b"); !ok {
 		t.Error("one key's limit was applied to another")
-	}
-	m.giveBack("a")
-	if _, ok := m.take("a"); !ok {
-		t.Error("an action given back was still counted")
 	}
 
 	now = now.Add(time.Hour)
