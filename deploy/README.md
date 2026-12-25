@@ -841,6 +841,24 @@ addresses of its own (`2606:4700:…`), which are no record of yours and go when
 the record is **DNS only**. On a machine with no `dig`, which Cloud Shell also
 has, the script says that it did not look for `AAAA` records.
 
+**A site that waits for its opening day.** Those two records are what opens the
+site on its domain, so it can be built first and opened later. Deploy it once
+without `DOMAIN`, and close `run.app` before the run with `DOMAIN`:
+
+```bash
+gcloud run services update educhan --region asia-south1 \
+  --ingress internal-and-cloud-load-balancing
+```
+
+Google then answers every visitor with a `404`, and the script leaves it so. The
+run builds the load balancer, says to leave the records out until the site may
+open, and ends with "educhan is deployed, but did not answer" and a warning that
+DNS does not lead to the load balancer. Both are as they should be while the site
+waits. On the day, run the script again to ship the latest release, and add the
+records after it. The site opens once its certificates are issued. One that has
+waited for weeks can have failed for good by then: **Certificates**, below, says
+how to see it and what to do.
+
 Two settings in Cloudflare are worth changing once the site answers on the
 domain. Raise the TTL of both records from **Auto**, which is five minutes, to
 a day: the address does not change, and resolvers then ask Cloudflare less

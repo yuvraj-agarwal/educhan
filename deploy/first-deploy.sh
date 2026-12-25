@@ -571,11 +571,27 @@ EOF
   }
   if [[ "$INGRESS" == "$CLOSED" && "$EDGE_ADDRESS_STATUS" == IN_USE ]]; then
     # The site has moved behind the load balancer, which it does only once the
-    # bare name's record leads there.
+    # bare name's record leads there; or run.app was closed by hand before there
+    # was a load balancer, and the site waits for its opening day.
     cat <<EOF
 
-The DNS records for ${DOMAIN}, as they should already stand. In Cloudflare
-each has Proxy status "DNS only" (the grey cloud).
+The DNS records for ${DOMAIN}, as they should already stand, unless the site is
+still waiting for its opening day: they are what opens it. In Cloudflare each
+has Proxy status "DNS only" (the grey cloud).
+
+$(dns_records)
+EOF
+  elif [[ "$INGRESS" == "$CLOSED" ]]; then
+    # Closed by hand, and this run builds the load balancer.
+    cat <<EOF
+
+The DNS records for ${DOMAIN}. They are what opens the site to everyone, so
+add them when it may open, and not before: run.app is closed to the public, and
+this run leaves it so. In Cloudflare that is DNS > Records, with Proxy status
+"DNS only" (the grey cloud) on each: proxied, Cloudflare would see every
+visitor's address, and Google could not issue the certificate. The names
+should have no other A, AAAA or CNAME record; the load balancer answers on IPv4
+only, so there is no AAAA record to add.
 
 $(dns_records)
 EOF
@@ -1747,14 +1763,20 @@ EOF
   fi
 fi
 if [[ -n "$DNS_NOTES" ]]; then
+  records_should='The records should be these, each "DNS only" (the grey cloud) in Cloudflare,
+with no other A, AAAA or CNAME record on the name:'
+  if [[ "$INGRESS" == "$CLOSED" ]]; then
+    records_should='If the site is still waiting for its opening day, that is as it should be: the
+records are what opens it. Otherwise they should be these, each "DNS only" (the
+grey cloud) in Cloudflare, with no other A, AAAA or CNAME record on the name:'
+  fi
   cat >&2 <<EOF
 
 WARNING: DNS does not lead to the load balancer for every name:
 
 ${DNS_NOTES}
 
-The records should be these, each "DNS only" (the grey cloud) in Cloudflare,
-with no other A, AAAA or CNAME record on the name:
+${records_should}
 
 $(dns_records)
 
