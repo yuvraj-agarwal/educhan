@@ -132,14 +132,20 @@ type ReportCount struct {
 }
 
 // HeldPost is a post in the moderator queue: one the content filter kept back,
-// or one that a moderator took down.
+// or one that was removed.
 type HeldPost struct {
 	QueuedPost
+	// Reason is what the content filter held the post for, which one that was
+	// rejected keeps, or heldTakenDown for one that readers had seen.
 	Reason string `json:"held_reason"`
-	// DeletedAfter is when a post that was taken down has been so for long
-	// enough: the first sweep after it deletes the post. It is nil for one that
-	// the filter holds, which waits for a decision however long that takes.
+	// UndoUntil is how long any moderator can put back a post that was removed,
+	// and DeletedAfter how long it is kept: the first sweep after that deletes
+	// it. Both are nil for one that waits, which it does until it is decided.
+	UndoUntil    *time.Time `json:"undo_until,omitempty"`
 	DeletedAfter *time.Time `json:"deleted_after,omitempty"`
+	// LegalHoldSince is when the post was put under a legal hold, for a post
+	// that is under one.
+	LegalHoldSince *time.Time `json:"legal_hold_since,omitempty"`
 }
 
 // ModeratorState is a moderator as whoever holds the moderation key sees them:
@@ -153,10 +159,10 @@ type ModeratorState struct {
 	LinkWaiting bool      `json:"link_waiting"`
 }
 
-// ModAction is one entry of the moderators' record: what became of a held post,
-// when, and by whom, which is empty for the moderation key. Like the log it
-// names the post by its place, and says nothing of its words or of why it was
-// held.
+// ModAction is one entry of the moderators' record: what became of a held or a
+// reported post, when, and by whom, which is empty for the moderation key. Like
+// the log it names the post by its place, and says nothing of its words or of
+// why it was held or reported.
 type ModAction struct {
 	At       time.Time `json:"at"`
 	By       string    `json:"by"`

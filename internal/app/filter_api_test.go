@@ -1151,7 +1151,9 @@ func TestHeldQueueAndApprovalNeedTheKey(t *testing.T) {
 	}
 }
 
-func TestDeletingHeldPostsRejectsThem(t *testing.T) {
+// The key's DELETE routes take a held post out of the database at once, files
+// and all, as they take a published one.
+func TestTheKeyDeletesHeldPostsAtOnce(t *testing.T) {
 	h := modServer(t)
 	h.addBoard("rej")
 	thread := h.createThread("rej", "", "", "op")

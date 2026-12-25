@@ -27,6 +27,9 @@ var (
 	errConflict       = errors.New("already exists")
 	errNotHeld        = errors.New("post is not held")
 	errNotReported    = errors.New("post has no report waiting")
+	errRemoved        = errors.New("post has been removed")
+	errNotRemoved     = errors.New("post has not been removed")
+	errLegalHold      = errors.New("post is under a legal hold")
 )
 
 // uniqueViolation is the PostgreSQL SQLSTATE for a unique constraint failure,
@@ -868,10 +871,11 @@ type DeletedThread struct {
 	Images []media.StoredImage
 }
 
-// DeleteThread removes a thread with all of its posts and attachments. Rows go
-// with the thread through ON DELETE CASCADE; the blobs are the caller's to
-// remove once the transaction has committed. The held posts that go with it
-// are rejected by that, and recorded so.
+// DeleteThread deletes a thread with all of its posts and attachments, for the
+// moderation key. Rows go with the thread through ON DELETE CASCADE; the blobs
+// are the caller's to remove once the transaction has committed. It returns
+// errLegalHold, and deletes nothing, while a post in the thread is under a legal
+// hold.
 func (s *Store) DeleteThread(ctx context.Context, board Board, no int64) (DeletedThread, error) {
 	var deleted DeletedThread
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
@@ -882,6 +886,9 @@ func (s *Store) DeleteThread(ctx context.Context, board Board, no int64) (Delete
 			return errNotFound
 		}
 		if err != nil {
+			return err
+		}
+		if err := freeOfLegalHolds(ctx, tx, threadID, 0); err != nil {
 			return err
 		}
 
@@ -896,7 +903,7 @@ func (s *Store) DeleteThread(ctx context.Context, board Board, no int64) (Delete
 			`SELECT count(*) FROM posts WHERE thread_id = $1`, threadID).Scan(&deleted.Posts); err != nil {
 			return err
 		}
-		if err := recordDecisions(ctx, tx, nil, modReject, threadID, 0); err != nil {
+		if err := recordDeletions(ctx, tx, threadID, 0); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `DELETE FROM threads WHERE id = $1`, threadID)
@@ -922,6 +929,10 @@ type lockedPost struct {
 	isOP         bool
 	// heldReason is empty while the post is published, and only then.
 	heldReason string
+	// removed is set once a moderator or the key has taken the post out of
+	// sight, and undoable as well while any moderator can still put it back
+	// (undoFor).
+	removed, undoable bool
 	// threadExpired is set once its thread's days in the archive are over.
 	threadExpired bool
 }
@@ -934,50 +945,36 @@ type lockedPost struct {
 func lockPost(ctx context.Context, tx pgx.Tx, board Board, threadNo, postNo int64) (lockedPost, error) {
 	var post lockedPost
 	err := tx.QueryRow(ctx, `
-		SELECT p.id, t.id, p.is_op, p.held_reason, t.expired_at IS NOT NULL
+		SELECT p.id, t.id, p.is_op, p.held_reason, p.removed_at IS NOT NULL,
+		       COALESCE(p.removed_at > now() - $4::interval, false), t.expired_at IS NOT NULL
 		FROM threads t
 		JOIN posts p ON p.thread_id = t.id AND p.no = $3
 		WHERE t.board_id = $1 AND t.no = $2
-		FOR UPDATE OF t, p`, board.ID, threadNo, postNo).
-		Scan(&post.id, &post.threadID, &post.isOP, &post.heldReason, &post.threadExpired)
+		FOR UPDATE OF t, p`, board.ID, threadNo, postNo, undoFor).
+		Scan(&post.id, &post.threadID, &post.isOP, &post.heldReason, &post.removed,
+			&post.undoable, &post.threadExpired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return lockedPost{}, errNotFound
 	}
 	return post, err
 }
 
-// DeletePost removes a single post from a thread, held or published, for the
-// moderation key. Deleting an opening post deletes its thread, which is what an
-// imageboard means by removing an OP.
+// DeletePost deletes a single post from a thread, held, removed or published,
+// for the moderation key, at once and for good. Deleting an opening post deletes
+// its thread, which is what an imageboard means by removing an OP. It returns
+// errLegalHold as DeleteThread does.
 func (s *Store) DeletePost(ctx context.Context, board Board, threadNo, postNo int64) (DeletedPost, error) {
-	return s.deletePost(ctx, board, threadNo, postNo, nil)
-}
-
-// RejectHeld removes a post that the content filter kept back, for a moderator,
-// as DeletePost does for the key. One that is published it leaves alone, and
-// one that was taken down after it had been, with errNotHeld: no moderator can
-// delete what readers have seen.
-func (s *Store) RejectHeld(ctx context.Context, board Board, threadNo, postNo, by int64) (DeletedPost, error) {
-	return s.deletePost(ctx, board, threadNo, postNo, &by)
-}
-
-// deletePost removes a post for the moderator by, or for the moderation key
-// when by is nil. The key may delete any post and a moderator only one that the
-// filter holds, which is settled here, under the lock an approval has to take
-// as well (lockPost), so a post that has just been published is never deleted
-// by a moderator who still had it on screen as waiting.
-func (s *Store) deletePost(ctx context.Context, board Board, threadNo, postNo int64, by *int64) (DeletedPost, error) {
 	var deleted DeletedPost
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		post, err := lockPost(ctx, tx, board, threadNo, postNo)
 		if err != nil {
 			return err
 		}
-		if by != nil && (post.heldReason == "" || post.heldReason == heldReported) {
-			return errNotHeld
-		}
 
 		if post.isOP {
+			if err := freeOfLegalHolds(ctx, tx, post.threadID, 0); err != nil {
+				return err
+			}
 			deleted.ThreadDeleted = true
 			deleted.Images, err = attachedImages(ctx, tx,
 				`SELECT a.original_path, a.thumb_path
@@ -986,19 +983,22 @@ func (s *Store) deletePost(ctx context.Context, board Board, threadNo, postNo in
 			if err != nil {
 				return err
 			}
-			if err := recordDecisions(ctx, tx, by, modReject, post.threadID, 0); err != nil {
+			if err := recordDeletions(ctx, tx, post.threadID, 0); err != nil {
 				return err
 			}
 			_, err = tx.Exec(ctx, `DELETE FROM threads WHERE id = $1`, post.threadID)
 			return err
 		}
 
+		if err := freeOfLegalHolds(ctx, tx, post.threadID, post.id); err != nil {
+			return err
+		}
 		deleted.Images, err = attachedImages(ctx, tx,
 			`SELECT original_path, thumb_path FROM attachments WHERE post_id = $1`, post.id)
 		if err != nil {
 			return err
 		}
-		if err := recordDecisions(ctx, tx, by, modReject, post.threadID, post.id); err != nil {
+		if err := recordDeletions(ctx, tx, post.threadID, post.id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM posts WHERE id = $1`, post.id); err != nil {
@@ -1018,8 +1018,9 @@ func (s *Store) deletePost(ctx context.Context, board Board, threadNo, postNo in
 }
 
 // recountThread sets a thread's reply and image counts and last_post_at from
-// its published posts, leaving the bump order alone. It is what deleting a
-// post and approving a held one do to the counters a held post never touched.
+// its published posts, leaving the bump order alone. It is what every decision
+// that publishes, hides or deletes a reply ends with, because a held post is in
+// none of them.
 func recountThread(ctx context.Context, tx pgx.Tx, threadID int64) error {
 	_, err := tx.Exec(ctx, `
 		UPDATE threads t
@@ -1041,12 +1042,13 @@ func recountThread(ctx context.Context, tx pgx.Tx, threadID int64) error {
 // MediaPublic reports whether readers may see the file at path: an attachment
 // row names it (original_path, or thumb_path when thumb is set), its post is
 // published, and its thread has not expired (Archive). Everything else is for
-// the moderators alone: a held post's image, an expired thread's, and a file
-// no row names. That last is a file whose rows a sweep or a moderator has
-// deleted, between the commit and the file's removal or for good when the
-// store refused it; a file whose row is not written yet has no published URL.
-// Serving it would let a swept thread's images answer while an expired
-// thread's do not, and so say which thread a held reply kept.
+// the moderators alone: a held or removed post's image, those of a thread that
+// went with its opening post, an expired thread's, and a file no row names.
+// That last is a file whose rows a sweep or a moderator has deleted, between
+// the commit and the file's removal or for good when the store refused it; a
+// file whose row is not written yet has no published URL. Serving it would let
+// a swept thread's images answer while an expired thread's do not, and so say
+// which thread a held reply kept.
 func (s *Store) MediaPublic(ctx context.Context, thumb bool, path string) (bool, error) {
 	query := `SELECT EXISTS (SELECT 1 FROM attachments a
 		JOIN posts p ON p.id = a.post_id JOIN threads t ON t.id = p.thread_id
@@ -1066,45 +1068,56 @@ func (s *Store) MediaPublic(ctx context.Context, thumb bool, path string) (bool,
 // how far behind the moderators are.
 const heldQueueLimit = 500
 
-// takenDownFor is how long a post that a moderator took down is kept, for the
-// decision to be undone and for the police to be given what they need. The first
-// sweep after that deletes it.
-const takenDownFor = 14 * 24 * time.Hour
-
 // HeldPosts lists at most limit posts (limit is at least one) that the content
-// filter holds, for the moderator queue, with the number held in all. Threats
-// come first, oldest first among them, and then everything else oldest first: a
-// threat may be meant for today, while every other held post is already harmless
-// where it is, kept from every reader until someone reads it.
+// filter holds and nobody has decided about, for the moderator queue, with the
+// number of them in all. Threats come first, oldest first among them, and then
+// everything else oldest first: a threat may be meant for today, while every
+// other held post is already harmless where it is, kept from every reader until
+// someone reads it.
 // Without that order a backlog of other holds would push the threat past the
 // end of the list. A reason, unless it is empty, lists and counts the posts held
 // for that alone, so that a backlog of threats keeps nothing else past the end
 // either.
-//
-// The posts that moderators took down wait for nobody and are left out, unless
-// it is they that are asked for, by heldReported: then the last one taken down
-// comes first, being the one somebody is likeliest to want back.
 func (s *Store) HeldPosts(ctx context.Context, reason string, limit int) (held []HeldPost, total int, err error) {
-	if reason == heldReported {
-		return s.queuedPosts(ctx, `
-		WHERE p.held_at IS NOT NULL AND p.held_reason = $3
-		ORDER BY p.held_at DESC, p.id DESC
-		LIMIT $2`, limit, heldReported)
-	}
 	return s.queuedPosts(ctx, `
-		WHERE p.held_at IS NOT NULL AND p.held_reason <> $4 AND ($3 = '' OR p.held_reason = $3)
+		WHERE p.held_at IS NOT NULL AND p.removed_at IS NULL AND ($3 = '' OR p.held_reason = $3)
+		  AND l.post_id IS NULL
 		ORDER BY p.held_reason = 'threat' DESC, p.held_at, p.id
-		LIMIT $2`, limit, reason, heldReported)
+		LIMIT $2`, limit, reason)
+}
+
+// RemovedPosts lists at most limit of the posts (limit is at least one) that
+// were removed after since and are still kept, and how many there are in all. The
+// last one removed comes first, being the one somebody is likeliest to want
+// back.
+func (s *Store) RemovedPosts(ctx context.Context, since time.Time, limit int) (removed []HeldPost, total int, err error) {
+	return s.queuedPosts(ctx, `
+		WHERE p.held_at IS NOT NULL AND p.removed_at > $3 AND l.post_id IS NULL
+		ORDER BY p.removed_at DESC, p.id DESC
+		LIMIT $2`, limit, since)
+}
+
+// LegalHolds lists at most limit of the posts (limit is at least one) that are
+// under a legal hold, the longest held first, and how many there are in all.
+func (s *Store) LegalHolds(ctx context.Context, limit int) (held []HeldPost, total int, err error) {
+	return s.queuedPosts(ctx, `
+		WHERE l.post_id IS NOT NULL
+		ORDER BY l.placed_at, p.id
+		LIMIT $2`, limit)
 }
 
 // queuedPosts lists posts as a moderator is shown them, limit of them at most
 // (at least one), and how many there are in all. which says which posts and in
 // what order, in SQL of the caller's own over the query's tables: p, the post;
-// t, its thread; and r, what it was reported for, the most serious of it
-// (worst) and since when (since). It ends in LIMIT $2, and args are $3 onwards.
+// t, its thread; l, its legal hold if it is under one; and r, what it was
+// reported for, the most serious of it (worst) and since when (since). It ends
+// in LIMIT $2, and args are $3 onwards.
+//
+// The lists of posts to decide leave out a held or removed one that is under a
+// legal hold: until that is lifted there is nothing to decide about it.
 //
 // A post on the site is listed with the reports of it that wait, and one that
-// was taken down with those that waited then.
+// was removed with those that waited then.
 func (s *Store) queuedPosts(ctx context.Context, which string, limit int, args ...any) (posts []HeldPost, total int, err error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT b.slug, t.no, p.no, p.is_op, p.created_at,
@@ -1112,19 +1125,20 @@ func (s *Store) queuedPosts(ctx context.Context, which string, limit int, args .
 		       p.name, p.tripcode, p.poster_id, p.body, p.badge,
 		       CASE WHEN p.is_op THEN t.reply_count ELSE 0 END,
 		       t.held_at IS NOT NULL, t.expired_at IS NOT NULL,
-		       r.categories, r.counts, p.held_reason, p.held_at, `+attachmentColumns+`,
+		       r.categories, r.counts, p.held_reason, p.removed_at, l.placed_at, `+attachmentColumns+`,
 		       count(*) OVER ()
 		FROM posts p
 		JOIN threads t ON t.id = p.thread_id
 		JOIN boards b ON b.id = p.board_id
 		LEFT JOIN attachments a ON a.post_id = p.id
+		LEFT JOIN legal_holds l ON l.post_id = p.id
 		CROSS JOIN LATERAL (
 		    SELECT array_agg(category ORDER BY array_position($1::text[], category)) AS categories,
 		           array_agg(count ORDER BY array_position($1::text[], category)) AS counts,
 		           min(array_position($1::text[], category)) AS worst,
 		           min(opened_at) AS since
 		    FROM reports
-		    WHERE post_id = p.id AND (opened_at IS NOT NULL OR p.held_at IS NOT NULL AND count > 0)
+		    WHERE post_id = p.id AND (opened_at IS NOT NULL OR p.removed_at IS NOT NULL AND count > 0)
 		) r`+which, append([]any{reportCategories, limit}, args...)...)
 	if err != nil {
 		return nil, 0, err
@@ -1135,14 +1149,15 @@ func (s *Store) queuedPosts(ctx context.Context, which string, limit int, args .
 	for rows.Next() {
 		var (
 			h          = HeldPost{QueuedPost: QueuedPost{Reports: []ReportCount{}}}
-			heldAt     *time.Time
+			removedAt  *time.Time
 			categories []string
 			counts     []int
 			att        attachmentRow
 		)
 		dest := append([]any{&h.Board, &h.ThreadNo, &h.No, &h.OP, &h.CreatedAt, &h.Subject,
 			&h.Name, &h.Tripcode, &h.PosterID, &h.Body, &h.Badge, &h.Replies,
-			&h.ThreadHidden, &h.ThreadExpired, &categories, &counts, &h.Reason, &heldAt}, att.dest()...)
+			&h.ThreadHidden, &h.ThreadExpired, &categories, &counts, &h.Reason, &removedAt,
+			&h.LegalHoldSince}, att.dest()...)
 		if err := rows.Scan(append(dest, &total)...); err != nil {
 			return nil, 0, err
 		}
@@ -1150,9 +1165,9 @@ func (s *Store) queuedPosts(ctx context.Context, which string, limit int, args .
 		for i, category := range categories {
 			h.Reports = append(h.Reports, ReportCount{Category: category, Count: counts[i]})
 		}
-		if h.Reason == heldReported {
-			after := heldAt.Add(takenDownFor)
-			h.DeletedAfter = &after
+		if removedAt != nil {
+			undo, deleted := removedAt.Add(undoFor), removedAt.Add(removedKeptFor)
+			h.UndoUntil, h.DeletedAfter = &undo, &deleted
 		}
 		posts = append(posts, h)
 	}
@@ -1164,11 +1179,16 @@ func (s *Store) queuedPosts(ctx context.Context, which string, limit int, args .
 	return posts, total, nil
 }
 
-// HeldCounts counts the posts the content filter holds by what it holds them
-// for, with a zero for a reason that holds none, and apart from them the posts
-// that moderators took down.
-func (s *Store) HeldCounts(ctx context.Context) (byReason map[string]int, takenDown int, err error) {
-	rows, err := s.pool.Query(ctx, `SELECT held_reason, count(*) FROM posts WHERE held_at IS NOT NULL GROUP BY held_reason`)
+// HeldCounts counts the posts that wait in the moderator queue by what the
+// content filter holds them for, with a zero for a reason that holds none, and
+// apart from them the posts that were removed after since, as HeldPosts and
+// RemovedPosts list them.
+func (s *Store) HeldCounts(ctx context.Context, since time.Time) (byReason map[string]int, removed int, err error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT held_reason, count(*) FILTER (WHERE removed_at IS NULL), count(*) FILTER (WHERE removed_at > $1)
+		FROM posts p
+		WHERE held_at IS NOT NULL AND NOT `+onLegalHold+`
+		GROUP BY held_reason`, since)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1180,48 +1200,49 @@ func (s *Store) HeldCounts(ctx context.Context) (byReason map[string]int, takenD
 	}
 	for rows.Next() {
 		var (
-			reason string
-			n      int
+			reason        string
+			waiting, gone int
 		)
-		if err := rows.Scan(&reason, &n); err != nil {
+		if err := rows.Scan(&reason, &waiting, &gone); err != nil {
 			return nil, 0, err
 		}
-		if reason == heldReported {
-			takenDown = n
-		} else {
-			byReason[reason] = n
+		if waiting > 0 {
+			byReason[reason] = waiting
 		}
+		removed += gone
 	}
-	return byReason, takenDown, rows.Err()
+	return byReason, removed, rows.Err()
 }
 
-// ApprovePost publishes a held post for the moderator by, or for the moderation
-// key when by is nil: one the content filter held, or one a moderator took down
-// (TakeDown), which it puts back. It says which it did, by the action it
-// recorded, modApprove or modPutBack. It returns errNotFound when the board has
-// no such post in that thread, and errNotHeld when the post is already
-// published.
+/* Decisions ---------------------------------------------------------------- */
+
+// Decision is what a moderator, or whoever holds the moderation key, decided
+// about a post.
+type Decision struct {
+	// Action is the word the moderators' record and the log have for it.
+	Action string
+	// OP is set when the post opened its thread, which it was about as well.
+	OP bool
+}
+
+// decide has settle do what was decided about a post, and records it in the same
+// transaction for the moderator by, or for the moderation key when by is nil.
+// settle gets the post as lockPost found it, so whether it may be decided this
+// way is settled under a lock that every other decision has to take as well, and
+// a decision made from an old screen never undoes a newer one. It returns the
+// record's word for what it did.
 //
-// An approved reply takes its place in the thread by number, and the thread's
-// counters and last_post_at are recounted to include it. The thread is not
-// bumped: approval can come hours after the reply was written, and a reply
-// that surfaces late should not move a thread to the top of the board when
-// nobody else has touched it since. An approved opening post puts its thread
-// on the board as if it had just been posted — bumped_at now — and the board
-// is pruned back to its thread limit as a new thread prunes it, in the same
-// transaction.
+// A held or removed post under a legal hold is not decided at all: the key gets
+// errLegalHold, and a moderator errNotFound, as for a post that is not there.
 //
-// One that was taken down had its turn at the top when it was posted, so it goes
-// back to the place it would have had. Into a thread whose days are over nothing
-// is put back (errNotFound): no reader would see it, and it would be deleted
-// with the thread, as it is once its own days are out (SweepTakenDown).
-//
-// The board's row is taken first, for a reply too, because that is the order
-// posting takes them in (nextPostNo, then the thread): approving a thread
-// archives others, and taking a thread before the board here could deadlock
-// with a new thread doing the same.
-func (s *Store) ApprovePost(ctx context.Context, board Board, threadNo, postNo int64, by *int64) (action string, isOP bool, err error) {
-	err = s.inTx(ctx, func(tx pgx.Tx) error {
+// The board's row is taken first, because that is the order posting takes them
+// in (nextPostNo, then the thread): publishing a thread archives others, and
+// taking a thread before the board here could deadlock with a new thread doing
+// the same.
+func (s *Store) decide(ctx context.Context, board Board, threadNo, postNo int64, by *int64,
+	settle func(tx pgx.Tx, post lockedPost) (action string, err error)) (Decision, error) {
+	var decided Decision
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM boards WHERE id = $1 FOR NO KEY UPDATE`, board.ID); err != nil {
 			return fmt.Errorf("lock board: %w", err)
 		}
@@ -1229,41 +1250,194 @@ func (s *Store) ApprovePost(ctx context.Context, board Board, threadNo, postNo i
 		if err != nil {
 			return err
 		}
-		if post.heldReason == "" {
-			return errNotHeld
-		}
-		isOP, action = post.isOP, modApprove
-		takenDown := post.heldReason == heldReported
-		if takenDown {
-			if post.threadExpired {
+		if post.heldReason != "" {
+			err := freeOfLegalHolds(ctx, tx, post.threadID, post.id)
+			if errors.Is(err, errLegalHold) && by != nil {
 				return errNotFound
 			}
-			action = modPutBack
+			if err != nil {
+				return err
+			}
 		}
-		if err := recordDecisions(ctx, tx, by, action, post.threadID, post.id); err != nil {
+		action, err := settle(tx, post)
+		if err != nil {
 			return err
 		}
-		if err := forgetReports(ctx, tx, post.id); err != nil {
-			return err
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO mod_actions (mod_id, action, board, thread_no, post_no)
+			VALUES ($1, $2, $3, $4, $5)`, by, action, board.Slug, threadNo, postNo); err != nil {
+			return fmt.Errorf("record decision: %w", err)
 		}
-		if _, err := tx.Exec(ctx,
-			`UPDATE posts SET held_at = NULL, held_reason = '' WHERE id = $1`, post.id); err != nil {
-			return fmt.Errorf("approve post: %w", err)
-		}
-		if !isOP {
-			return recountThread(ctx, tx, post.threadID)
-		}
-		if _, err := tx.Exec(ctx,
-			`UPDATE threads SET held_at = NULL, bumped_at = CASE WHEN $2 THEN bumped_at ELSE now() END
-			 WHERE id = $1`, post.threadID, takenDown); err != nil {
-			return fmt.Errorf("approve thread: %w", err)
-		}
-		if err := recountThread(ctx, tx, post.threadID); err != nil {
-			return err
-		}
-		return pruneThreads(ctx, tx, board)
+		decided = Decision{Action: action, OP: post.isOP}
+		return nil
 	})
-	return action, isOP, err
+	return decided, err
+}
+
+// ApprovePost publishes a post that the content filter holds. It returns
+// errNotHeld when the post is published already, and errRemoved when somebody
+// has removed it, which only PutBack undoes.
+//
+// An approved reply takes its place in the thread by number, and the thread is
+// not bumped: approval can come hours after the reply was written, and a reply
+// that surfaces late should not move a thread to the top of the board when
+// nobody else has touched it since. An approved opening post puts its thread on
+// the board as if it had just been posted.
+func (s *Store) ApprovePost(ctx context.Context, board Board, threadNo, postNo int64, by *int64) (Decision, error) {
+	return s.decide(ctx, board, threadNo, postNo, by, func(tx pgx.Tx, post lockedPost) (string, error) {
+		if err := waitsForApproval(post); err != nil {
+			return "", err
+		}
+		return modApprove, publish(ctx, tx, board, post, true)
+	})
+}
+
+// RejectHeld removes a post that the content filter holds. One that is published
+// it leaves alone, with errNotHeld, and one that was removed, with errRemoved.
+func (s *Store) RejectHeld(ctx context.Context, board Board, threadNo, postNo int64, by *int64) (Decision, error) {
+	return s.decide(ctx, board, threadNo, postNo, by, func(tx pgx.Tx, post lockedPost) (string, error) {
+		if err := waitsForApproval(post); err != nil {
+			return "", err
+		}
+		return modReject, hide(ctx, tx, post)
+	})
+}
+
+// waitsForApproval says what keeps a post from being approved or rejected, if
+// anything does: the content filter does not hold it, or it has been removed.
+func waitsForApproval(post lockedPost) error {
+	switch {
+	case post.heldReason == "":
+		return errNotHeld
+	case post.removed:
+		return errRemoved
+	}
+	return nil
+}
+
+// Remove removes a post, whether it is published or held, with errRemoved for
+// one that has been removed already. It is for the moderation key alone: a
+// moderator rejects what is held and takes down what was reported.
+func (s *Store) Remove(ctx context.Context, board Board, threadNo, postNo int64, by *int64) (Decision, error) {
+	return s.decide(ctx, board, threadNo, postNo, by, func(tx pgx.Tx, post lockedPost) (string, error) {
+		if post.removed {
+			return "", errRemoved
+		}
+		action := modTakeDown
+		if post.heldReason != "" {
+			action = modReject
+		}
+		return action, hide(ctx, tx, post)
+	})
+}
+
+// PutBack publishes a post that was removed, with its thread if it opened one.
+// It returns errNotRemoved for a post that was not, and errNotFound for a
+// moderator once undoFor has passed: the post is not on their lists any more.
+//
+// One that was taken down had its turn at the top of the board when it was
+// posted, so its thread goes back to the place it would have had, and one that
+// was rejected goes where approving it would have put it. Into a thread whose
+// days are over nothing is put back (errNotFound): no reader would see it.
+func (s *Store) PutBack(ctx context.Context, board Board, threadNo, postNo int64, by *int64) (Decision, error) {
+	return s.decide(ctx, board, threadNo, postNo, by, func(tx pgx.Tx, post lockedPost) (string, error) {
+		switch {
+		case !post.removed:
+			return "", errNotRemoved
+		case post.threadExpired, by != nil && !post.undoable:
+			return "", errNotFound
+		}
+		return modPutBack, publish(ctx, tx, board, post, post.heldReason != heldTakenDown)
+	})
+}
+
+// publish puts a held post where readers see it, whoever held it and whatever
+// for, and counts its reports from zero again. An opening post takes its thread
+// with it, to the top of the board if bump is set, and the board is pruned back
+// to its thread limit as a new thread prunes it.
+func publish(ctx context.Context, tx pgx.Tx, board Board, post lockedPost, bump bool) error {
+	if err := forgetReports(ctx, tx, post.id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE posts SET held_at = NULL, held_reason = '', removed_at = NULL WHERE id = $1`, post.id); err != nil {
+		return fmt.Errorf("publish post: %w", err)
+	}
+	if !post.isOP {
+		return recountThread(ctx, tx, post.threadID)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE threads SET held_at = NULL, bumped_at = CASE WHEN $2 THEN now() ELSE bumped_at END
+		WHERE id = $1`, post.threadID, bump); err != nil {
+		return fmt.Errorf("publish thread: %w", err)
+	}
+	if err := recountThread(ctx, tx, post.threadID); err != nil {
+		return err
+	}
+	return pruneThreads(ctx, tx, board)
+}
+
+// hide removes a post: out of every reader's sight, with its thread if it opened
+// one, and off the moderators' lists of what waits. Everything it was stays,
+// its picture's files and what it was reported for included.
+func hide(ctx context.Context, tx pgx.Tx, post lockedPost) error {
+	if _, err := tx.Exec(ctx, `
+		UPDATE reports SET opened_at = NULL, count = CASE WHEN opened_at IS NULL THEN 0 ELSE count END
+		WHERE post_id = $1`, post.id); err != nil {
+		return fmt.Errorf("close reports: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE posts SET removed_at = now(), held_at = COALESCE(held_at, now()),
+		                 held_reason = CASE WHEN held_at IS NULL THEN $2 ELSE held_reason END
+		WHERE id = $1`, post.id, heldTakenDown); err != nil {
+		return fmt.Errorf("remove post: %w", err)
+	}
+	if !post.isOP {
+		return recountThread(ctx, tx, post.threadID)
+	}
+	if _, err := tx.Exec(ctx,
+		`UPDATE threads SET held_at = COALESCE(held_at, now()) WHERE id = $1`, post.threadID); err != nil {
+		return fmt.Errorf("hide thread: %w", err)
+	}
+	return nil
+}
+
+/* Legal holds -------------------------------------------------------------- */
+
+// SetLegalHold puts a post under a legal hold, or lifts the one it is under.
+// Doing either twice changes nothing: a hold is there since it was first placed.
+func (s *Store) SetLegalHold(ctx context.Context, board Board, threadNo, postNo int64, on bool) error {
+	return s.inTx(ctx, func(tx pgx.Tx) error {
+		post, err := lockPost(ctx, tx, board, threadNo, postNo)
+		if err != nil {
+			return err
+		}
+		query := `DELETE FROM legal_holds WHERE post_id = $1`
+		if on {
+			query = `INSERT INTO legal_holds (post_id) VALUES ($1) ON CONFLICT DO NOTHING`
+		}
+		_, err = tx.Exec(ctx, query, post.id)
+		return err
+	})
+}
+
+// freeOfLegalHolds returns errLegalHold if a post is under a legal hold: the one
+// postID names, or any in the thread when it is zero. Its caller holds the lock
+// that placing one takes (lockPost), so what it finds is so until the
+// transaction ends.
+func freeOfLegalHolds(ctx context.Context, tx pgx.Tx, threadID, postID int64) error {
+	var held bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+		    SELECT 1 FROM posts p
+		    WHERE p.thread_id = $1 AND ($2::bigint = 0 OR p.id = $2) AND `+onLegalHold+`)`,
+		threadID, postID).Scan(&held); err != nil {
+		return fmt.Errorf("look for legal holds: %w", err)
+	}
+	if held {
+		return errLegalHold
+	}
+	return nil
 }
 
 /* Reports ------------------------------------------------------------------ */
@@ -1300,68 +1474,44 @@ func (s *Store) ReportPost(ctx context.Context, board Board, postNo int64, categ
 	return opened, err
 }
 
-// KeepReported leaves a reported post up, for the moderator by.
-func (s *Store) KeepReported(ctx context.Context, board Board, threadNo, postNo, by int64) (isOP bool, err error) {
-	return s.settleReports(ctx, board, threadNo, postNo, by, modKeep, func(tx pgx.Tx, post lockedPost) error {
-		return forgetReports(ctx, tx, post.id)
+// KeepReported leaves a reported post up. It returns errNotReported when no
+// report of the post is waiting: nobody sent one, or somebody has just settled
+// it.
+func (s *Store) KeepReported(ctx context.Context, board Board, threadNo, postNo int64, by *int64) (Decision, error) {
+	return s.decide(ctx, board, threadNo, postNo, by, func(tx pgx.Tx, post lockedPost) (string, error) {
+		if err := waitsReported(ctx, tx, post); err != nil {
+			return "", err
+		}
+		return modKeep, forgetReports(ctx, tx, post.id)
 	})
 }
 
-// TakeDown takes a reported post out of public view for the moderator by, and
-// its whole thread with it when it opened one. The post is held from then on,
-// as the content filter would have held it, and nothing is lost: ApprovePost
-// puts it back. What it was taken down for stays counted.
-func (s *Store) TakeDown(ctx context.Context, board Board, threadNo, postNo, by int64) (isOP bool, err error) {
-	return s.settleReports(ctx, board, threadNo, postNo, by, modTakeDown, func(tx pgx.Tx, post lockedPost) error {
-		if _, err := tx.Exec(ctx, `
-			UPDATE reports SET opened_at = NULL, count = CASE WHEN opened_at IS NULL THEN 0 ELSE count END
-			WHERE post_id = $1`, post.id); err != nil {
-			return fmt.Errorf("close reports: %w", err)
+// TakeDown removes a reported post, with errNotReported as KeepReported has it.
+func (s *Store) TakeDown(ctx context.Context, board Board, threadNo, postNo int64, by *int64) (Decision, error) {
+	return s.decide(ctx, board, threadNo, postNo, by, func(tx pgx.Tx, post lockedPost) (string, error) {
+		if err := waitsReported(ctx, tx, post); err != nil {
+			return "", err
 		}
-		if _, err := tx.Exec(ctx,
-			`UPDATE posts SET held_at = now(), held_reason = $2 WHERE id = $1`, post.id, heldReported); err != nil {
-			return fmt.Errorf("take post down: %w", err)
-		}
-		if !post.isOP {
-			return recountThread(ctx, tx, post.threadID)
-		}
-		if _, err := tx.Exec(ctx, `UPDATE threads SET held_at = now() WHERE id = $1`, post.threadID); err != nil {
-			return fmt.Errorf("take thread down: %w", err)
-		}
-		return nil
+		return modTakeDown, hide(ctx, tx, post)
 	})
 }
 
-// settleReports decides about a post with a report waiting, for the moderator
-// by, by doing settle and recording it as action. It returns errNotFound when
-// the board has no such post in that thread, and errNotReported when no report
-// of it is waiting: nobody sent one, or another moderator has just settled it.
-func (s *Store) settleReports(ctx context.Context, board Board, threadNo, postNo, by int64, action string,
-	settle func(pgx.Tx, lockedPost) error) (isOP bool, err error) {
-	err = s.inTx(ctx, func(tx pgx.Tx) error {
-		post, err := lockPost(ctx, tx, board, threadNo, postNo)
-		if err != nil {
-			return err
-		}
-		isOP = post.isOP
-		// This is a query of its own because it has to see what a decision that
-		// held the lock until now has done, and the one that waited for the lock
-		// had read the reports before that.
-		var waiting bool
-		if err := tx.QueryRow(ctx,
-			`SELECT EXISTS (SELECT 1 FROM reports WHERE post_id = $1 AND opened_at IS NOT NULL)`,
-			post.id).Scan(&waiting); err != nil {
-			return fmt.Errorf("look for reports: %w", err)
-		}
-		if !waiting {
-			return errNotReported
-		}
-		if err := recordDecisions(ctx, tx, &by, action, post.threadID, post.id); err != nil {
-			return err
-		}
-		return settle(tx, post)
-	})
-	return isOP, err
+// waitsReported returns errNotReported when no report of the post is waiting.
+//
+// It is a query of its own because it has to see what a decision that held the
+// lock until now has done, and lockPost, which waited for that, had read
+// everything but the locked rows before it.
+func waitsReported(ctx context.Context, tx pgx.Tx, post lockedPost) error {
+	var waiting bool
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM reports WHERE post_id = $1 AND opened_at IS NOT NULL)`,
+		post.id).Scan(&waiting); err != nil {
+		return fmt.Errorf("look for reports: %w", err)
+	}
+	if !waiting {
+		return errNotReported
+	}
+	return nil
 }
 
 // forgetReports counts a post's reports from zero again, because a moderator
@@ -1395,41 +1545,50 @@ func (s *Store) ReportedPosts(ctx context.Context, limit int) (reported []Queued
 
 /* Moderators --------------------------------------------------------------- */
 
-// What can become of a post that waits for a moderator, as mod_actions records
-// it: a held one is approved or rejected, a reported one kept or taken down, and
-// one that was taken down put back. Whatever the moderation key deletes while it
-// waits is rejected.
+// What can become of a post, as mod_actions records it: a held one is approved
+// or rejected, a reported one kept or taken down, and a removed one put back.
+// The moderation key's deletions are modDelete, for a post that waited for a
+// moderator or that one had removed.
 const (
 	modApprove  = "approve"
 	modReject   = "reject"
+	modDelete   = "delete"
 	modKeep     = "keep"
 	modTakeDown = "take_down"
 	modPutBack  = "put_back"
 )
 
-// waitsForModerator is the condition, in SQL, that a post p still has something
-// about it to decide: it is held, by the content filter or because a moderator
-// took it down, or it has a report that nobody has settled.
-const waitsForModerator = `(p.held_at IS NOT NULL OR EXISTS (
-	SELECT 1 FROM reports r WHERE r.post_id = p.id AND r.opened_at IS NOT NULL))`
+// Conditions, in SQL, on a post p. onLegalHold is that it is under a legal
+// hold. waitsForModerator is that somebody still has to decide about it: the
+// content filter holds it, or it has a report that nobody has settled.
+// waitsOrRemoved is that it waits, or was removed and is kept for its own time
+// (removedKeptFor). mustStay is that a sweep leaves its thread, which is either
+// of them.
+const (
+	onLegalHold = `EXISTS (SELECT 1 FROM legal_holds l WHERE l.post_id = p.id)`
+	reportWaits = `EXISTS (
+		SELECT 1 FROM reports r WHERE r.post_id = p.id AND r.opened_at IS NOT NULL)`
+	waitsForModerator = `(p.held_at IS NOT NULL AND p.removed_at IS NULL OR ` + reportWaits + `)`
+	waitsOrRemoved    = `(p.held_at IS NOT NULL OR ` + reportWaits + `)`
+	mustStay          = `(` + waitsOrRemoved + ` OR ` + onLegalHold + `)`
+)
 
-// recordDecisions enters in the moderators' record the posts waiting for a
-// moderator that the transaction is about to settle: the one postID names, or
-// every one in the thread when it is zero. by is the moderator who decided them,
-// or nil for the moderation key. Everything that ends a post's wait goes through
-// here first, in the same transaction, so that each has one entry and nothing
-// that was not waiting has any.
-func recordDecisions(ctx context.Context, tx pgx.Tx, by *int64, action string, threadID, postID int64) error {
+// recordDeletions enters in the moderators' record what the moderation key is
+// about to delete in the same transaction, the post that postID names or every
+// one in the thread when it is zero: those of them that waited for a moderator
+// or that one had removed, so that no post leaves their lists without a word of
+// what became of it.
+func recordDeletions(ctx context.Context, tx pgx.Tx, threadID, postID int64) error {
 	_, err := tx.Exec(ctx, `
-		INSERT INTO mod_actions (mod_id, action, board, thread_no, post_no)
-		SELECT $1::bigint, $2::text, b.slug, t.no, p.no
+		INSERT INTO mod_actions (action, board, thread_no, post_no)
+		SELECT $1, b.slug, t.no, p.no
 		FROM posts p
 		JOIN threads t ON t.id = p.thread_id
 		JOIN boards b ON b.id = t.board_id
-		WHERE p.thread_id = $3 AND ($4::bigint = 0 OR p.id = $4) AND `+waitsForModerator+`
-		ORDER BY p.no`, by, action, threadID, postID)
+		WHERE p.thread_id = $2 AND ($3::bigint = 0 OR p.id = $3) AND `+waitsOrRemoved+`
+		ORDER BY p.no`, modDelete, threadID, postID)
 	if err != nil {
-		return fmt.Errorf("record decision: %w", err)
+		return fmt.Errorf("record deletion: %w", err)
 	}
 	return nil
 }
@@ -1635,17 +1794,24 @@ func (s *Store) ModActions(ctx context.Context, limit int) (actions []ModAction,
 }
 
 // PruneModeration deletes the sessions and links that have ended or whose
-// moderator was removed, the decisions more than ninety days old, and then the
-// moderators removed that long ago whom no decision still kept names.
+// moderator was removed, the decisions made longer than decisionsKeptFor ago,
+// except those about a post under a legal hold, and then the moderators removed
+// that long ago whom no decision still kept names.
 func (s *Store) PruneModeration(ctx context.Context) error {
-	for _, query := range []string{
-		`DELETE FROM mod_sessions s USING mods m
-		 WHERE m.id = s.mod_id AND (s.expires_at <= now() OR m.removed_at IS NOT NULL)`,
-		`DELETE FROM mod_actions WHERE acted_at < now() - interval '90 days'`,
-		`DELETE FROM mods m WHERE m.removed_at < now() - interval '90 days'
-		 AND NOT EXISTS (SELECT 1 FROM mod_actions a WHERE a.mod_id = m.id)`,
+	for _, prune := range []struct {
+		query string
+		args  []any
+	}{
+		{`DELETE FROM mod_sessions s USING mods m
+		  WHERE m.id = s.mod_id AND (s.expires_at <= now() OR m.removed_at IS NOT NULL)`, nil},
+		{`DELETE FROM mod_actions a WHERE a.acted_at < now() - $1::interval
+		  AND NOT EXISTS (
+		      SELECT 1 FROM legal_holds l JOIN posts p ON p.id = l.post_id JOIN boards b ON b.id = p.board_id
+		      WHERE b.slug = a.board AND p.no = a.post_no)`, []any{decisionsKeptFor}},
+		{`DELETE FROM mods m WHERE m.removed_at < now() - $1::interval
+		  AND NOT EXISTS (SELECT 1 FROM mod_actions a WHERE a.mod_id = m.id)`, []any{decisionsKeptFor}},
 	} {
-		if _, err := s.pool.Exec(ctx, query); err != nil {
+		if _, err := s.pool.Exec(ctx, prune.query, prune.args...); err != nil {
 			return fmt.Errorf("prune moderation: %w", err)
 		}
 	}
@@ -1654,33 +1820,31 @@ func (s *Store) PruneModeration(ctx context.Context) error {
 
 /* Archive sweep ------------------------------------------------------------ */
 
-// SweepTakenDown deletes up to limit posts that a moderator had taken down
-// takenDownFor before asOf or earlier, the longest down first, and queues their
-// files as SweepArchived does. A reply goes alone, and an opening post with its
-// thread. SKIP LOCKED leaves a post that somebody is putting back to them.
+// SweepRemoved deletes up to limit posts that were removed removedKeptFor before
+// asOf or earlier, the longest gone first, and queues their files as
+// SweepArchived does. A reply goes alone, and an opening post with its thread,
+// which has been out of sight with it. SKIP LOCKED leaves a post that somebody
+// is putting back to them.
 //
-// A thread stays, hidden as it is, while anything else in it waits for a
-// moderator (waitsForModerator): a post the filter holds, a report nobody has
-// settled, or a reply that was taken down itself and is not due yet. Deleting
-// the thread would decide about that too, unread.
-//
-// Legal holds (build plan 2.10) do not exist yet. When they do, a post under
-// one must be skipped here however long ago it was taken down.
-func (s *Store) SweepTakenDown(ctx context.Context, asOf time.Time, limit int) (SweptThreads, error) {
+// The thread stays while something else in it has to: a post or a report that
+// waits for a moderator, or a reply that was removed itself and is not due yet.
+// Deleting the thread would decide about that too, unread. A post under a legal
+// hold stays however long ago it was removed, and so does the thread it is in.
+func (s *Store) SweepRemoved(ctx context.Context, asOf time.Time, limit int) (SweptThreads, error) {
 	var swept SweptThreads
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT due.id, due.thread_id, due.is_op
 			FROM posts due
 			JOIN threads t ON t.id = due.thread_id
-			WHERE due.held_at IS NOT NULL AND due.held_reason = $1 AND due.held_at <= $2
-			  AND NOT (due.is_op AND EXISTS (
+			WHERE due.held_at IS NOT NULL AND due.removed_at <= $1
+			  AND NOT EXISTS (
 			      SELECT 1 FROM posts p
-			      WHERE p.thread_id = due.thread_id AND p.id <> due.id AND `+waitsForModerator+`
-			        AND NOT (p.held_reason = $1 AND p.held_at <= $2)))
-			ORDER BY due.held_at, due.id
-			LIMIT $3
-			FOR UPDATE OF t, due SKIP LOCKED`, heldReported, asOf.Add(-takenDownFor), limit)
+			      WHERE (p.id = due.id OR due.is_op AND p.thread_id = due.thread_id)
+			        AND (`+onLegalHold+` OR p.removed_at > $1 OR `+waitsForModerator+`))
+			ORDER BY due.removed_at, due.id
+			LIMIT $2
+			FOR UPDATE OF t, due SKIP LOCKED`, asOf.Add(-removedKeptFor), limit)
 		if err != nil {
 			return fmt.Errorf("find posts: %w", err)
 		}
@@ -1710,10 +1874,10 @@ func (s *Store) SweepTakenDown(ctx context.Context, asOf time.Time, limit int) (
 
 // ExpireHeld sets expired_at on every archived thread whose board's
 // archive_days had run out by asOf and which SweepArchived will not delete
-// because something in it waits for a moderator. From then on the thread is in
-// no public view, as the threads deleted alongside it are not, so how long it
-// lasts says nothing about what is waiting in it. It returns how many threads
-// it expired.
+// because of a post in it that has to stay (mustStay). From then on the thread
+// is in no public view, as the threads deleted alongside it are not, so how long
+// it lasts says nothing about what is in it. It returns how many threads it
+// expired.
 //
 // A thread somebody else holds is left for the next sweep, as SweepArchived
 // leaves it, and stays public until then like any other thread that sweep
@@ -1726,7 +1890,7 @@ func (s *Store) ExpireHeld(ctx context.Context, asOf time.Time) (int, error) {
 			JOIN boards b ON b.id = t.board_id
 			WHERE t.archived_at IS NOT NULL AND t.expired_at IS NULL
 			  AND t.archived_at <= $1::timestamptz - b.archive_days * interval '1 day'
-			  AND EXISTS (SELECT 1 FROM posts p WHERE p.thread_id = t.id AND `+waitsForModerator+`)
+			  AND EXISTS (SELECT 1 FROM posts p WHERE p.thread_id = t.id AND `+mustStay+`)
 			FOR UPDATE OF t SKIP LOCKED)
 		UPDATE threads SET expired_at = $1 FROM due WHERE threads.id = due.id`, asOf)
 	if err != nil {
@@ -1742,8 +1906,8 @@ type SweptThreads struct {
 	Threads     int
 	Posts       int
 	Attachments int
-	// TakenDown is how many of the posts a moderator had taken down.
-	TakenDown int
+	// Removed is how many of the posts had been removed.
+	Removed int
 }
 
 // SweepArchived deletes up to limit archived threads whose board's
@@ -1758,16 +1922,13 @@ type SweptThreads struct {
 // thread somebody else holds — a reply being refused, an overlapping sweep —
 // for next time rather than queueing behind it.
 //
-// A thread with something in it that waits for a moderator (waitsForModerator)
-// is skipped however long ago it was archived: deleting it would decide about a
-// held or reported post before a moderator had read it, and a threat is exactly
-// what must not vanish unread. One that was taken down is kept for its own
-// takenDownFor, which SweepTakenDown ends. ExpireHeld takes such a thread out of
-// public view instead, at the moment this would have deleted it.
-//
-// Legal holds (build plan 2.10) do not exist yet. When they do, a thread under
-// one must be skipped here however long ago it was archived, as a thread with
-// a held post is.
+// A thread with a post in it that has to stay (mustStay) is skipped however long
+// ago it was archived: deleting it would decide about a held or reported post
+// before a moderator had read it, and a threat is exactly what must not vanish
+// unread. A post that was removed is kept for its own time, which SweepRemoved
+// ends, and one under a legal hold until that is lifted. ExpireHeld takes such a
+// thread out of public view instead, at the moment this would have deleted it,
+// and TrimExpired deletes the rest of it if it need not stay.
 func (s *Store) SweepArchived(ctx context.Context, asOf time.Time, limit int) (SweptThreads, error) {
 	var swept SweptThreads
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
@@ -1777,7 +1938,7 @@ func (s *Store) SweepArchived(ctx context.Context, asOf time.Time, limit int) (S
 			JOIN boards b ON b.id = t.board_id
 			WHERE t.archived_at IS NOT NULL
 			  AND t.archived_at <= $1::timestamptz - b.archive_days * interval '1 day'
-			  AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.thread_id = t.id AND `+waitsForModerator+`)
+			  AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.thread_id = t.id AND `+mustStay+`)
 			ORDER BY t.archived_at
 			LIMIT $2
 			FOR UPDATE OF t SKIP LOCKED`, asOf, limit)
@@ -1790,6 +1951,62 @@ func (s *Store) SweepArchived(ctx context.Context, asOf time.Time, limit int) (S
 		}
 		swept, err = sweepAway(ctx, tx, ids, []int64{})
 		return err
+	})
+	if err != nil {
+		return SweptThreads{}, err
+	}
+	return swept, nil
+}
+
+// TrimExpired deletes what need not stay from up to limit threads that ExpireHeld
+// took out of public view and that only a removed reply keeps: every published
+// post in them, the opening post and its subject included, with their files
+// queued. The people who wrote those were told that they go with the archive,
+// and somebody else's removed reply is no reason to keep them longer. The
+// removed replies stay in what is left of the thread.
+//
+// A thread is left whole while something in it waits for a moderator, who may
+// need the rest of it to decide, or is under a legal hold, since what the police
+// need of a post can be the words it answers. So is one whose opening post was
+// removed, because its replies were taken out of sight with it.
+func (s *Store) TrimExpired(ctx context.Context, limit int) (SweptThreads, error) {
+	var swept SweptThreads
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT t.id
+			FROM threads t
+			WHERE t.expired_at IS NOT NULL
+			  AND EXISTS (SELECT 1 FROM posts p WHERE p.thread_id = t.id AND p.held_at IS NULL)
+			  AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.thread_id = t.id
+			      AND (p.is_op AND p.removed_at IS NOT NULL OR `+waitsForModerator+` OR `+onLegalHold+`))
+			ORDER BY t.id
+			LIMIT $1
+			FOR UPDATE OF t SKIP LOCKED`, limit)
+		if err != nil {
+			return fmt.Errorf("find threads: %w", err)
+		}
+		threads, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return fmt.Errorf("find threads: %w", err)
+		}
+		rows, err = tx.Query(ctx,
+			`SELECT id FROM posts WHERE thread_id = ANY($1) AND held_at IS NULL FOR UPDATE`, threads)
+		if err != nil {
+			return fmt.Errorf("find posts: %w", err)
+		}
+		posts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return fmt.Errorf("find posts: %w", err)
+		}
+		if swept, err = sweepAway(ctx, tx, []int64{}, posts); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE threads SET subject = '', reply_count = 0, image_count = 0, last_post_at = created_at
+			WHERE id = ANY($1)`, threads); err != nil {
+			return fmt.Errorf("empty threads: %w", err)
+		}
+		return nil
 	})
 	if err != nil {
 		return SweptThreads{}, err
@@ -1824,9 +2041,9 @@ func sweepAway(ctx context.Context, tx pgx.Tx, threads, posts []int64) (SweptThr
 		}
 	}
 	if err := tx.QueryRow(ctx, `
-		SELECT count(*), count(*) FILTER (WHERE held_reason = $3)
-		FROM posts WHERE thread_id = ANY($1) OR id = ANY($2)`, threads, posts, heldReported).
-		Scan(&swept.Posts, &swept.TakenDown); err != nil {
+		SELECT count(*), count(removed_at)
+		FROM posts WHERE thread_id = ANY($1) OR id = ANY($2)`, threads, posts).
+		Scan(&swept.Posts, &swept.Removed); err != nil {
 		return swept, err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM posts WHERE id = ANY($1)`, posts); err != nil {

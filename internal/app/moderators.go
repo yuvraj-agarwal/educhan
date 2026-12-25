@@ -14,19 +14,20 @@ import (
 
 // The volunteer moderators' way in.
 //
-// A volunteer reads the posts the content rules kept back and decides each one,
-// and that is all they can do. Whoever holds the moderation key adds them by
-// name and gets a link to send them. The link signs one browser in, once,
-// within a day; that browser stays signed in for as long as it is used at least
-// every thirty days, or until the volunteer is removed, which ends every
-// session of theirs at their next request.
+// A volunteer reads the posts the content rules kept back and those that readers
+// reported and decides each one, and that is all they can do. Whoever holds the
+// moderation key adds them by name and gets a link to send them. The link signs
+// one browser in, once, within a day; that browser stays signed in for as long
+// as it is used at least every thirty days, or until the volunteer is removed,
+// which ends every session of theirs at their next request.
 //
 // The key and the sign-in are kept apart. The routes under /api/mod/ take the
 // sign-in and never the key, everything else takes the key and never the
-// sign-in, and a moderator may decide a post only while it is held, which the
-// store settles in the transaction that decides it. So the worst a stolen
-// session can do is publish or delete posts that are waiting, and the record of
-// decisions says which.
+// sign-in, and a moderator may decide a post only while it is held or reported,
+// which the store settles in the transaction that decides it. Nothing they do
+// deletes one (removed.go). So the worst a stolen session can do is publish what
+// is waiting and hide what is reported, the record of decisions says which posts
+// it was, and all of it can be undone.
 
 const (
 	// modCookie holds a signed-in browser's secret. The browser sends it to
@@ -289,7 +290,7 @@ func (a *App) handleModQueue(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	queue, ok := a.heldQueue(w, r, modQueueLimit)
+	queue, ok := a.heldQueue(w, r, modQueueLimit, time.Now().Add(-undoFor))
 	if !ok {
 		return
 	}
@@ -298,38 +299,11 @@ func (a *App) handleModQueue(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleModApprove(w http.ResponseWriter, r *http.Request) {
-	if mod, ok := a.signedInModerator(w, r); ok {
-		a.approvePost(w, r, &mod.ID)
-	}
+	a.decideSignedIn(w, r, "approved", a.store.ApprovePost)
 }
 
-// handleModReject deletes a held post, with its thread if it opened one, and
-// its picture's files.
+// handleModReject removes a post the content filter held, with its thread if it
+// opened one. Any moderator can put it back for a while (undoFor).
 func (a *App) handleModReject(w http.ResponseWriter, r *http.Request) {
-	mod, ok := a.signedInModerator(w, r)
-	if !ok {
-		return
-	}
-	board, no, ok := a.threadTarget(w, r)
-	if !ok {
-		return
-	}
-	post, ok := postNo(w, r.PathValue("post"))
-	if !ok {
-		return
-	}
-	rejected, err := a.store.RejectHeld(r.Context(), board, no, post, mod.ID)
-	if err != nil {
-		a.fail(w, r, err, "could not reject post")
-		return
-	}
-	a.removeBlobs(r.Context(), rejected.Images)
-	a.log.Info("moderation", "action", "reject", "board", board.Slug, "thread", no, "post", post,
-		"op", rejected.ThreadDeleted)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"board":     board.Slug,
-		"thread_no": no,
-		"post_no":   post,
-		"rejected":  true,
-	})
+	a.decideSignedIn(w, r, "rejected", a.store.RejectHeld)
 }

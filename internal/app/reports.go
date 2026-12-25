@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -29,10 +28,6 @@ var reportCategories = []string{
 // urgentReports are the reasons somebody should look at as soon as they can,
 // whatever the hour: a child, a threat, a life.
 var urgentReports = []string{"sexual", "threat", "self_harm"}
-
-// heldReported is posts.held_reason for a post that a moderator took down after
-// a report. It is not one of holdReasons, which are the content filter's own.
-const heldReported = "reported"
 
 // handleReport takes a reader's report of a post. The post is named in the
 // body, so that the record of requests does not say which one it was.
@@ -110,42 +105,11 @@ func (a *App) handleModReports(w http.ResponseWriter, r *http.Request) {
 
 // handleModKeep leaves a reported post up.
 func (a *App) handleModKeep(w http.ResponseWriter, r *http.Request) {
-	a.settleReported(w, r, a.store.KeepReported, modKeep, "kept")
+	a.decideSignedIn(w, r, "kept", a.store.KeepReported)
 }
 
-// handleModTakeDown takes a reported post out of public view, with its thread
-// if it opened one. Any moderator can put it back (handleModApprove) until a
-// sweep deletes it.
+// handleModTakeDown removes a reported post, with its thread if it opened one.
+// Any moderator can put it back for a while (undoFor).
 func (a *App) handleModTakeDown(w http.ResponseWriter, r *http.Request) {
-	a.settleReported(w, r, a.store.TakeDown, modTakeDown, "taken_down")
-}
-
-// settleReported does what a signed-in moderator decided about the reported
-// post a request names, logs it as action, and answers that it is done.
-func (a *App) settleReported(w http.ResponseWriter, r *http.Request,
-	settle func(ctx context.Context, board Board, threadNo, postNo, by int64) (isOP bool, err error), action, done string) {
-	mod, ok := a.signedInModerator(w, r)
-	if !ok {
-		return
-	}
-	board, no, ok := a.threadTarget(w, r)
-	if !ok {
-		return
-	}
-	post, ok := postNo(w, r.PathValue("post"))
-	if !ok {
-		return
-	}
-	isOP, err := settle(r.Context(), board, no, post, mod.ID)
-	if err != nil {
-		a.fail(w, r, err, "could not settle the reports")
-		return
-	}
-	a.log.Info("moderation", "action", action, "board", board.Slug, "thread", no, "post", post, "op", isOP)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"board":     board.Slug,
-		"thread_no": no,
-		"post_no":   post,
-		done:        true,
-	})
+	a.decideSignedIn(w, r, "taken_down", a.store.TakeDown)
 }

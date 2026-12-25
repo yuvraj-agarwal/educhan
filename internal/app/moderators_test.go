@@ -82,7 +82,7 @@ type modQueue struct {
 	Posts     []HeldPost     `json:"posts"`
 	Total     int            `json:"total"`
 	ByReason  map[string]int `json:"by_reason"`
-	TakenDown *int           `json:"taken_down"`
+	Removed   *int           `json:"removed"`
 	Error     string         `json:"error"`
 }
 
@@ -579,6 +579,7 @@ func TestTheKeyAndTheSignInOpenOnlyTheirOwnRoutes(t *testing.T) {
 		"GET /api/mod/held":                                  "",
 		"POST /api/mod/held/{slug}/{no}/{post}/approve":      post + "/approve",
 		"POST /api/mod/held/{slug}/{no}/{post}/reject":       post + "/reject",
+		"POST /api/mod/held/{slug}/{no}/{post}/put-back":     post + "/put-back",
 		"GET /api/mod/reports":                               "",
 		"POST /api/mod/reports/{slug}/{no}/{post}/keep":      post + "/keep",
 		"POST /api/mod/reports/{slug}/{no}/{post}/take-down": post + "/take-down",
@@ -586,20 +587,25 @@ func TestTheKeyAndTheSignInOpenOnlyTheirOwnRoutes(t *testing.T) {
 		"DELETE /api/mod/session":                            "open",
 	}
 	keys := map[string]string{
-		"POST /api/moderators":                                      "",
-		"GET /api/moderators":                                       "",
-		"DELETE /api/moderators/{id}":                               "1",
-		"GET /api/moderators/actions":                               "",
-		"GET /api/held":                                             "",
-		"POST /api/boards":                                          "",
-		"PATCH /api/boards/{slug}":                                  "",
-		"DELETE /api/boards/{slug}/threads/{no}":                    "",
-		"DELETE /api/boards/{slug}/threads/{no}/posts/{post}":       "",
-		"POST /api/boards/{slug}/threads/{no}/posts/{post}/approve": "",
-		"POST /api/boards/{slug}/threads/{no}/sticky":               "",
-		"POST /api/boards/{slug}/threads/{no}/unsticky":             "",
-		"POST /api/boards/{slug}/threads/{no}/lock":                 "",
-		"POST /api/boards/{slug}/threads/{no}/unlock":               "",
+		"POST /api/moderators":                                           "",
+		"GET /api/moderators":                                            "",
+		"DELETE /api/moderators/{id}":                                    "1",
+		"GET /api/moderators/actions":                                    "",
+		"GET /api/held":                                                  "",
+		"POST /api/boards":                                               "",
+		"PATCH /api/boards/{slug}":                                       "",
+		"DELETE /api/boards/{slug}/threads/{no}":                         "",
+		"DELETE /api/boards/{slug}/threads/{no}/posts/{post}":            "",
+		"POST /api/boards/{slug}/threads/{no}/posts/{post}/approve":      "",
+		"POST /api/boards/{slug}/threads/{no}/posts/{post}/remove":       "",
+		"POST /api/boards/{slug}/threads/{no}/posts/{post}/put-back":     "",
+		"POST /api/boards/{slug}/threads/{no}/posts/{post}/legal-hold":   "",
+		"DELETE /api/boards/{slug}/threads/{no}/posts/{post}/legal-hold": "",
+		"GET /api/legal-holds":                                           "",
+		"POST /api/boards/{slug}/threads/{no}/sticky":                    "",
+		"POST /api/boards/{slug}/threads/{no}/unsticky":                  "",
+		"POST /api/boards/{slug}/threads/{no}/lock":                      "",
+		"POST /api/boards/{slug}/threads/{no}/unlock":                    "",
 	}
 	source, err := os.ReadFile("app.go")
 	if err != nil {
@@ -614,8 +620,8 @@ func TestTheKeyAndTheSignInOpenOnlyTheirOwnRoutes(t *testing.T) {
 		}
 		found++
 	}
-	if found != 12 {
-		t.Errorf("found %d moderators' routes in app.go, want 12", found)
+	if found != 13 {
+		t.Errorf("found %d moderators' routes in app.go, want 13", found)
 	}
 
 	path := func(pattern string) (method, path string) {
@@ -810,36 +816,16 @@ func TestModeratorsDecideOnlyWhatIsWaiting(t *testing.T) {
 		t.Errorf("rejecting answered %v", out)
 	}
 	status, out = asha.decide("approve", "dec", thread.ThreadNo, bad.No)
-	expect("approving what was just rejected", status, http.StatusNotFound, out)
+	expect("approving what was just rejected", status, http.StatusConflict, out)
 	if got, want := shown(), []int64{thread.No, published.No, good.No}; !slices.Equal(got, want) {
 		t.Errorf("the thread shows %v, want %v", got, want)
 	}
 
-	// Rejecting an opening post takes its thread, which nobody ever saw.
+	// A thread is decided by its opening post.
 	status, out = asha.decide("reject", "dec", op.ThreadNo, op.No)
 	expect("rejecting a held thread", status, http.StatusOK, out)
-	if n := h.countRows("threads"); n != 1 || len(h.heldQueue()) != 0 {
-		t.Errorf("%d threads and %d waiting posts are left, want 1 and none", n, len(h.heldQueue()))
-	}
-}
-
-// Rejecting a held post removes its picture's files, as deleting it does.
-func TestRejectingAPostRemovesItsPicture(t *testing.T) {
-	h := modServer(t)
-	h.addBoard("pic")
-	thread := h.createThread("pic", "", "", "op")
-	if status, out := h.uploadMap(repliesPath("pic", thread.ThreadNo), map[string]string{"body": "kys"}, "a.png", pngBytes(t, 8, 8)); status != http.StatusAccepted {
-		t.Fatalf("held picture: status %d (%v)", status, out)
-	}
-	if files := filesUnder(t, h.app.cfg.UploadDir); len(files) != 2 {
-		t.Fatalf("a held picture is stored as %v, want two files", files)
-	}
-	held := h.heldQueue()[0]
-	if status, out := h.volunteer("Asha").decide("reject", "pic", held.ThreadNo, held.No); status != http.StatusOK {
-		t.Fatalf("reject: status %d (%v)", status, out)
-	}
-	if files := filesUnder(t, h.app.cfg.UploadDir); len(files) != 0 {
-		t.Errorf("rejecting left %v", files)
+	if got := liveThreadNos(t, h, "dec"); !slices.Equal(got, []int64{thread.ThreadNo}) || len(h.heldQueue()) != 0 {
+		t.Errorf("the board lists %v and %d posts wait, want the one thread and none", got, len(h.heldQueue()))
 	}
 }
 
@@ -930,7 +916,7 @@ func TestTwoModeratorsOnOnePostAgreeOnWhatBecameOfIt(t *testing.T) {
 			if !shown[p.No] {
 				t.Errorf("post %d was approved and is not shown", p.No)
 			}
-		case rejected[i] == http.StatusOK && approved[i] == http.StatusNotFound:
+		case rejected[i] == http.StatusOK && approved[i] == http.StatusConflict:
 			wantRecord = "Ben reject " + place
 			if shown[p.No] {
 				t.Errorf("post %d was rejected and is shown", p.No)
@@ -1002,9 +988,9 @@ func TestEveryDecisionIsRecordedOnce(t *testing.T) {
 	}
 	want := []string{
 		entry("Asha", "approve", held[0]), entry("Ben", "reject", held[1]),
-		entry("", "approve", held[2]), entry("", "reject", held[3]),
-		entry("", "reject", inDoomed[0]), entry("", "reject", inDoomed[1]),
-		entry("", "reject", op),
+		entry("", "approve", held[2]), entry("", "delete", held[3]),
+		entry("", "delete", inDoomed[0]), entry("", "delete", inDoomed[1]),
+		entry("", "delete", op),
 	}
 	if got := h.record(); !slices.Equal(got, want) {
 		t.Errorf("the record is\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -1088,8 +1074,8 @@ func TestModerationKeepsNoWordsAndNoSecrets(t *testing.T) {
 }
 
 // The nightly sweep takes out the sessions and links that have ended, the
-// decisions older than ninety days, and the moderators removed that long ago,
-// and leaves the rest.
+// decisions older than the record keeps them (decisionsKeptFor), and the
+// moderators removed that long ago, and leaves the rest.
 func TestTheSweepForgetsOldModeration(t *testing.T) {
 	h := modServer(t)
 	h.addBoard("old")
@@ -1101,12 +1087,12 @@ func TestTheSweepForgetsOldModeration(t *testing.T) {
 	h.volunteer("Cal")
 	h.volunteer("Dev")
 	h.makeLink("Eve")
-	// Asha was removed and Cal too, ninety-one days ago; Dev yesterday, and
-	// Dev's session is one a removal left behind.
-	h.exec(`UPDATE mods SET removed_at = now() - interval '91 days' WHERE name IN ('Asha', 'Cal')`)
+	// Asha was removed a day too long ago, and Cal too; Dev yesterday, and Dev's
+	// session is one a removal left behind.
+	h.exec(`UPDATE mods SET removed_at = now() - $1::interval WHERE name IN ('Asha', 'Cal')`, decisionsKeptFor+day)
 	h.exec(`UPDATE mods SET removed_at = now() - interval '1 day' WHERE name = 'Dev'`)
-	h.exec(`UPDATE mod_actions SET acted_at = now() - interval '91 days' WHERE post_no = $1`, first.No)
-	h.exec(`UPDATE mod_actions SET acted_at = now() - interval '89 days' WHERE post_no = $1`, second.No)
+	h.exec(`UPDATE mod_actions SET acted_at = now() - $2::interval WHERE post_no = $1`, first.No, decisionsKeptFor+day)
+	h.exec(`UPDATE mod_actions SET acted_at = now() - $2::interval WHERE post_no = $1`, second.No, decisionsKeptFor-day)
 	h.exec(`UPDATE mod_sessions SET expires_at = now() - interval '1 minute' WHERE is_link`)
 
 	names := func(query string) []string {
@@ -1140,7 +1126,7 @@ func TestTheSweepForgetsOldModeration(t *testing.T) {
 
 	// A decision that was on its way as its moderator was removed keeps their
 	// row until it is old enough itself.
-	h.exec(`UPDATE mods SET removed_at = now() - interval '91 days' WHERE name = 'Ben'`)
+	h.exec(`UPDATE mods SET removed_at = now() - $1::interval WHERE name = 'Ben'`, decisionsKeptFor+day)
 	if _, err := h.app.Sweep(context.Background()); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -1335,7 +1321,7 @@ func TestTheModeratorsPageFitsTogether(t *testing.T) {
 // Taking a post down can be undone for as long as the server keeps it, and the
 // page says how long that is.
 func TestTheModeratorsPageSaysHowLongAPostCanBePutBack(t *testing.T) {
-	want := fmt.Sprintf("%d days", int(takenDownFor.Hours()/24))
+	want := fmt.Sprintf("%d days", int(undoFor.Hours()/24))
 	script, page := modPageFile(t, "mod.js"), modPageFile(t, "mod.html")
 	if !strings.Contains(script, want) {
 		t.Errorf("mod.js never says %q", want)

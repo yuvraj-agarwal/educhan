@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/yuvraj-agarwal/educhan/internal/media"
 )
@@ -163,74 +164,56 @@ func (a *App) handleDeletePost(w http.ResponseWriter, r *http.Request) {
 // handleListHeld is the moderator queue: the posts the content filter kept
 // back, threats first and then oldest first, and how many are held in all and
 // for each reason. ?reason= lists the posts held for one reason alone, and
-// ?reason=reported those that moderators took down, which the queue otherwise
-// only counts. Everything a reader would see is here, so that a moderator can
-// decide without opening anything else.
+// ?reason=removed those that were removed, which the queue otherwise only
+// counts. Everything a reader would see is here, so that a moderator can decide
+// without opening anything else.
 func (a *App) handleListHeld(w http.ResponseWriter, r *http.Request) {
 	if !a.authorizeMod(w, r) {
 		return
 	}
-	if queue, ok := a.heldQueue(w, r, heldQueueLimit); ok {
+	if queue, ok := a.heldQueue(w, r, heldQueueLimit, time.Time{}); ok {
 		writeJSON(w, http.StatusOK, queue)
 	}
 }
 
+// removedPosts is what ?reason= asks the queue for the removed posts with,
+// whatever each of them had been held for.
+const removedPosts = "removed"
+
 // heldQueue is the moderator queue as either way in answers it, limit posts of
-// it at most, writing the error response itself when it cannot be read.
-func (a *App) heldQueue(w http.ResponseWriter, r *http.Request, limit int) (map[string]any, bool) {
-	reason, known := r.URL.Query().Get("reason"), append(slices.Clone(holdReasons), heldReported)
+// it at most, writing the error response itself when it cannot be read. Of the
+// removed posts it lists and counts those removed after since.
+func (a *App) heldQueue(w http.ResponseWriter, r *http.Request, limit int, since time.Time) (map[string]any, bool) {
+	reason, known := r.URL.Query().Get("reason"), append(slices.Clone(holdReasons), removedPosts)
 	if reason != "" && !slices.Contains(known, reason) {
 		writeError(w, http.StatusBadRequest, "reason must be one of "+strings.Join(known, ", "))
 		return nil, false
 	}
-	held, total, err := a.store.HeldPosts(r.Context(), reason, limit)
+	var (
+		posts []HeldPost
+		total int
+		err   error
+	)
+	if reason == removedPosts {
+		posts, total, err = a.store.RemovedPosts(r.Context(), since, limit)
+	} else {
+		posts, total, err = a.store.HeldPosts(r.Context(), reason, limit)
+	}
 	if err != nil {
 		a.fail(w, r, err, "could not list held posts")
 		return nil, false
 	}
-	counts, takenDown, err := a.store.HeldCounts(r.Context())
+	counts, removed, err := a.store.HeldCounts(r.Context(), since)
 	if err != nil {
 		a.fail(w, r, err, "could not count held posts")
 		return nil, false
 	}
-	return map[string]any{"posts": held, "total": total, "by_reason": counts, "taken_down": takenDown}, true
+	return map[string]any{"posts": posts, "total": total, "by_reason": counts, "removed": removed}, true
 }
 
-// handleApprovePost publishes a held post. Rejecting one is deleting it, with
-// the DELETE routes, which work on held posts and threads like any other.
+// handleApprovePost publishes a held post, for whoever holds the key.
 func (a *App) handleApprovePost(w http.ResponseWriter, r *http.Request) {
-	if a.authorizeMod(w, r) {
-		a.approvePost(w, r, nil)
-	}
-}
-
-// approvePost publishes the held post a request names, or puts back the one a
-// moderator took down, for the moderator by or, when by is nil, for the
-// moderation key.
-func (a *App) approvePost(w http.ResponseWriter, r *http.Request, by *int64) {
-	board, no, ok := a.threadTarget(w, r)
-	if !ok {
-		return
-	}
-	post, ok := postNo(w, r.PathValue("post"))
-	if !ok {
-		return
-	}
-	action, isOP, err := a.store.ApprovePost(r.Context(), board, no, post, by)
-	if err != nil {
-		a.fail(w, r, err, "could not approve post")
-		return
-	}
-	// Where, as every moderation record says, and never what: the reason it
-	// was held and the post's text stay out of the log. Who is in the
-	// moderators' own record (mod_actions), and not here.
-	a.log.Info("moderation", "action", action, "board", board.Slug, "thread", no, "post", post, "op", isOP)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"board":     board.Slug,
-		"thread_no": no,
-		"post_no":   post,
-		"approved":  true,
-	})
+	a.decideWithKey(w, r, "approved", a.store.ApprovePost)
 }
 
 // removeBlobs deletes the stored renditions of posts that are already gone from

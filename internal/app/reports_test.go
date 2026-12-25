@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -208,7 +207,7 @@ func TestOnlyAPostReadersCanSeeCanBeReported(t *testing.T) {
 		"a thread whose days are over": {"days", expired.No, "spam", http.StatusNotFound},
 		"no reason":                    {"see", reply.No, "", http.StatusBadRequest},
 		"a reason nobody offered":      {"see", reply.No, "boring", http.StatusBadRequest},
-		"the reason of a take-down":    {"see", reply.No, "reported", http.StatusBadRequest},
+		"the reason of a take-down":    {"see", reply.No, heldTakenDown, http.StatusBadRequest},
 	} {
 		status, out := h.report(r.board, r.post, r.category)
 		if status != r.want || out["received"] != nil {
@@ -573,7 +572,7 @@ func TestATakenDownPostIsInNoPublicViewUntilItIsPutBack(t *testing.T) {
 	}
 
 	for _, p := range []createdPost{reply, goes, old} {
-		if status, out := asha.decide("approve", "down", p.ThreadNo, p.No); status != http.StatusOK || out["approved"] != true {
+		if status, out := asha.decide("put-back", "down", p.ThreadNo, p.No); status != http.StatusOK || out["put_back"] != true {
 			t.Fatalf("putting post %d back: status %d (%v)", p.No, status, out)
 		}
 	}
@@ -680,7 +679,7 @@ func TestModeratorsSettleOnlyWhatIsReported(t *testing.T) {
 			expect(action+" a post that was settled", status, http.StatusConflict, out)
 		}
 	}
-	// And nobody but whoever holds the key deletes what was taken down.
+	// And nobody but whoever holds the key deletes a post.
 	status, out = asha.decide("reject", "judge", thread.ThreadNo, bad.No)
 	expect("rejecting a post that was taken down", status, http.StatusConflict, out)
 	if got, want := h.postCount(), 6; got != want {
@@ -713,7 +712,7 @@ func TestEveryReportSettledIsRecordedOnce(t *testing.T) {
 	asha.judge("keep", "rrec", thread.ThreadNo, replies[0].No)
 	h.reported("rrec", replies[1].No, "sexual", "contact")
 	ben.judge("take-down", "rrec", thread.ThreadNo, replies[1].No)
-	asha.decide("approve", "rrec", thread.ThreadNo, replies[1].No)
+	asha.decide("put-back", "rrec", thread.ThreadNo, replies[1].No)
 	// What changes nothing is no decision.
 	ben.judge("keep", "rrec", thread.ThreadNo, replies[0].No)
 	ben.judge("take-down", "rrec", thread.ThreadNo, replies[1].No)
@@ -721,7 +720,7 @@ func TestEveryReportSettledIsRecordedOnce(t *testing.T) {
 	ben.decide("reject", "rrec", thread.ThreadNo, replies[1].No)
 	// The key puts a post back as well, and carries no name.
 	h.takenDown(asha, "rrec", thread.ThreadNo, replies[2].No, "other")
-	h.approve("rrec", thread.ThreadNo, replies[2].No)
+	h.keyDecides("put-back", "rrec", thread.ThreadNo, replies[2].No)
 	// Deleting a post settles what it was reported for, and deleting one that
 	// was taken down is a decision about it too.
 	h.reported("rrec", replies[3].No, "about_me")
@@ -738,9 +737,9 @@ func TestEveryReportSettledIsRecordedOnce(t *testing.T) {
 		entry("Asha", "keep", replies[0]),
 		entry("Ben", "take_down", replies[1]), entry("Asha", "put_back", replies[1]),
 		entry("Asha", "take_down", replies[2]), entry("", "put_back", replies[2]),
-		entry("", "reject", replies[3]),
-		entry("Ben", "take_down", replies[4]), entry("", "reject", replies[4]),
-		entry("", "reject", inDoomed),
+		entry("", "delete", replies[3]),
+		entry("Ben", "take_down", replies[4]), entry("", "delete", replies[4]),
+		entry("", "delete", inDoomed),
 	}
 	if got := h.record(); !slices.Equal(got, want) {
 		t.Errorf("the record is\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -766,7 +765,7 @@ func TestAPostLeftUpNeedsThreeMoreReportsOfTheSameReason(t *testing.T) {
 			if status, out := asha.judge("take-down", "again", thread.ThreadNo, postNo); status != http.StatusOK {
 				t.Fatalf("take down: status %d (%v)", status, out)
 			}
-			if status, out := asha.decide("approve", "again", thread.ThreadNo, postNo); status != http.StatusOK {
+			if status, out := asha.decide("put-back", "again", thread.ThreadNo, postNo); status != http.StatusOK {
 				t.Fatalf("put back: status %d (%v)", status, out)
 			}
 		},
@@ -807,117 +806,6 @@ func TestAPostLeftUpNeedsThreeMoreReportsOfTheSameReason(t *testing.T) {
 			listed("after a third of one", "spam:3")
 			settle(t, post.No)
 		})
-	}
-}
-
-// What a moderator took down is not waiting for anyone, so the queue leaves it
-// out and says how many there are. Asked for by their reason it lists them, the
-// last one taken down first, each with what it was reported for and when a
-// sweep will delete it.
-func TestTheQueueListsTakenDownPostsOnlyWhenAsked(t *testing.T) {
-	h := modServer(t)
-	h.addBoard("shelf")
-	stays := h.createThread("shelf", "", "", "a thread that stays")
-	first := h.reply("shelf", stays.ThreadNo, "", "the first to go", false)
-	goes := h.createThread("shelf", "a subject", "", "the second to go")
-	h.reply("shelf", goes.ThreadNo, "", "a reply that goes with it", false)
-	h.hold("shelf", goes.ThreadNo, "i will bring a gun to school tomorrow")
-	asha := h.volunteer("Asha")
-
-	h.reported("shelf", first.No, "spam", "spam")
-	h.takenDown(asha, "shelf", stays.ThreadNo, first.No, "about_me")
-	h.takenDown(asha, "shelf", goes.ThreadNo, goes.No, "harassment")
-
-	for name, ask := range map[string]func(query string) (int, modQueue){
-		"a moderator": asha.queue,
-		"the key": func(query string) (int, modQueue) {
-			var q modQueue
-			return h.withKey(http.MethodGet, "/api/held"+query, nil, &q), q
-		},
-	} {
-		for _, query := range []string{"", "?reason=threat"} {
-			status, q := ask(query)
-			if status != http.StatusOK || q.Total != 1 || len(q.Posts) != 1 || q.Posts[0].Reason != holdThreat ||
-				!maps.Equal(q.ByReason, map[string]int{holdThreat: 1, holdGrooming: 0, holdSelfHarm: 0}) || q.TakenDown == nil || *q.TakenDown != 2 {
-				t.Errorf("%s, %q: status %d, %+v; want the threat alone and 2 taken down", name, query, status, q)
-				continue
-			}
-			if p := q.Posts[0]; !p.ThreadHidden || p.DeletedAfter != nil || len(p.Reports) != 0 {
-				t.Errorf("%s: the threat is listed as %+v, want its thread hidden and nothing about reports", name, p)
-			}
-		}
-		if status, q := ask("?reason=grooming"); status != http.StatusOK || q.Total != 0 || len(q.Posts) != 0 || q.TakenDown == nil || *q.TakenDown != 2 {
-			t.Errorf("%s, nothing held for a reason: status %d, %+v", name, status, q)
-		}
-
-		status, q := ask("?reason=reported")
-		if status != http.StatusOK || q.Total != 2 || len(q.Posts) != 2 || q.ByReason[holdThreat] != 1 || q.TakenDown == nil || *q.TakenDown != 2 {
-			t.Fatalf("%s, taken down: status %d, %+v; want both", name, status, q)
-		}
-		op, reply := q.Posts[0], q.Posts[1]
-		if op.No != goes.No || !op.OP || op.Subject != "a subject" || op.Replies != 1 || !op.ThreadHidden || op.ThreadExpired ||
-			!slices.Equal(op.Reports, []ReportCount{{"harassment", 1}}) {
-			t.Errorf("%s: first is %+v, want the thread, taken down last", name, op)
-		}
-		if reply.No != first.No || reply.OP || reply.ThreadHidden || reply.Replies != 0 ||
-			!slices.Equal(reply.Reports, []ReportCount{{"about_me", 1}, {"spam", 2}}) {
-			t.Errorf("%s: second is %+v, want the reply and both its reasons", name, reply)
-		}
-		for _, p := range q.Posts {
-			if p.Reason != heldReported || p.DeletedAfter == nil {
-				t.Errorf("%s: %+v; want its reason and when it will be deleted", name, p)
-				continue
-			}
-			if left := time.Until(*p.DeletedAfter); left > 14*24*time.Hour || left < 14*24*time.Hour-time.Minute {
-				t.Errorf("%s: post %d is deleted after %v more, want fourteen days", name, p.No, left)
-			}
-		}
-	}
-
-	asha.decide("approve", "shelf", goes.ThreadNo, goes.No)
-	if _, q := asha.queue("?reason=reported"); q.Total != 1 || q.Posts[0].No != first.No || *q.TakenDown != 1 {
-		t.Errorf("after the thread was put back: %+v, want the reply alone", q)
-	}
-	if _, q := asha.queue(""); q.Total != 1 || q.Posts[0].ThreadHidden {
-		t.Errorf("after the thread was put back the threat in it is %+v, want its thread no longer hidden", q)
-	}
-}
-
-// A thread that was taken down goes on through its days in the archive, and
-// once they are over it cannot be put back: it would show nowhere, and the next
-// sweep would delete what was taken down before its fourteen days are out.
-func TestNothingIsPutBackIntoAThreadWhoseDaysAreOver(t *testing.T) {
-	h := modServer(t)
-	h.addBoard("over")
-	hidden := h.createThread("over", "", "", "a thread that was taken down")
-	thread := h.createThread("over", "", "", "op")
-	reply := h.reply("over", thread.ThreadNo, "", "a reply that was taken down", false)
-	asha := h.volunteer("Asha")
-	h.takenDown(asha, "over", hidden.ThreadNo, hidden.No, "threat")
-	h.takenDown(asha, "over", thread.ThreadNo, reply.No, "threat")
-	for _, no := range []int64{hidden.ThreadNo, thread.ThreadNo} {
-		h.archiveThread("over", no, 100*24*time.Hour)
-	}
-	if n, err := h.app.store.ExpireHeld(context.Background(), time.Now()); err != nil || n != 2 {
-		t.Fatalf("expired %d threads (%v), want both", n, err)
-	}
-
-	for _, p := range []createdPost{hidden, reply} {
-		if status, out := asha.decide("approve", "over", p.ThreadNo, p.No); status != http.StatusNotFound {
-			t.Errorf("a moderator putting post %d back: status %d (%v), want 404", p.No, status, out)
-		}
-		if status, out := h.approve("over", p.ThreadNo, p.No); status != http.StatusNotFound {
-			t.Errorf("the key putting post %d back: status %d (%v), want 404", p.No, status, out)
-		}
-	}
-	_, q := asha.queue("?reason=reported")
-	if len(q.Posts) != 2 {
-		t.Fatalf("%d posts are taken down, want both still", len(q.Posts))
-	}
-	for _, p := range q.Posts {
-		if !p.ThreadExpired {
-			t.Errorf("post %d is listed as %+v, want its thread's days over", p.No, p)
-		}
 	}
 }
 
@@ -1058,8 +946,9 @@ func TestAReportFindsWhatATakeDownJustDid(t *testing.T) {
 	h.reported("meet", post.No, "harassment")
 
 	for _, category := range []string{"harassment", "threat"} {
-		h.exec(`UPDATE posts SET held_at = NULL, held_reason = '' WHERE no = $1`, post.No)
-		pid, release := h.played(`UPDATE posts SET held_at = now(), held_reason = 'reported' WHERE no = $1`, post.No)
+		h.exec(`UPDATE posts SET held_at = NULL, held_reason = '', removed_at = NULL WHERE no = $1`, post.No)
+		pid, release := h.played(`UPDATE posts SET held_at = now(), held_reason = $2, removed_at = now() WHERE no = $1`,
+			post.No, heldTakenDown)
 		answered := make(chan int, 1)
 		go func() {
 			status, _ := h.report("meet", post.No, category)
@@ -1096,22 +985,11 @@ func TestTheLogSaysWhatWasDoneAboutAReport(t *testing.T) {
 	h.reported("lines", reply.No, "harassment")
 	asha.judge("keep", "lines", thread.ThreadNo, reply.No)
 	h.takenDown(asha, "lines", thread.ThreadNo, reply.No, "personal_info")
-	asha.decide("approve", "lines", thread.ThreadNo, reply.No)
+	asha.decide("put-back", "lines", thread.ThreadNo, reply.No)
 	h.takenDown(asha, "lines", thread.ThreadNo, thread.No, "personal_info")
-	h.approve("lines", thread.ThreadNo, thread.No) // with the key
+	h.keyDecides("put-back", "lines", thread.ThreadNo, thread.No)
 
-	var got []string
-	for _, line := range strings.Split(strings.TrimSpace(logs.String()[start:]), "\n") {
-		if !strings.Contains(line, `"msg":"moderation"`) {
-			continue
-		}
-		var record map[string]any
-		if err := json.Unmarshal([]byte(line), &record); err != nil {
-			t.Fatalf("log line %q: %v", line, err)
-		}
-		requireKeys(t, record, "action", "board", "level", "msg", "op", "post", "thread", "time")
-		got = append(got, fmt.Sprintf("%v /%v/%v/%v %v", record["action"], record["board"], record["thread"], record["post"], record["op"]))
-	}
+	got := moderationLines(t, logs.String()[start:])
 	want := []string{"keep /lines/1/2 false", "take_down /lines/1/2 false", "put_back /lines/1/2 false",
 		"take_down /lines/1/1 true", "put_back /lines/1/1 true"}
 	if !slices.Equal(got, want) {
@@ -1121,263 +999,5 @@ func TestTheLogSaysWhatWasDoneAboutAReport(t *testing.T) {
 		if strings.Contains(logs.String(), word) {
 			t.Errorf("the log says %q", word)
 		}
-	}
-}
-
-/* The sweep ---------------------------------------------------------------- */
-
-// downFor makes a post that was taken down one that was taken down that long
-// ago.
-func (h *harness) downFor(board string, postNo int64, ago time.Duration) {
-	h.t.Helper()
-	h.exec(`UPDATE posts SET held_at = now() - $3 * interval '1 second'
-		WHERE no = $2 AND held_reason = 'reported' AND board_id = (SELECT id FROM boards WHERE slug = $1)`,
-		board, postNo, int64(ago.Seconds()))
-}
-
-// storedPosts is every post a board still has, held ones included, by number.
-func (h *harness) storedPosts(board string) []int64 {
-	h.t.Helper()
-	rows, err := h.app.pool.Query(context.Background(),
-		`SELECT p.no FROM posts p JOIN boards b ON b.id = p.board_id WHERE b.slug = $1 ORDER BY p.no`, board)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	nos, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	return nos
-}
-
-// A post that was taken down is deleted by the first sweep after its fourteen
-// days, with its picture and, when it opened a thread, with the thread. It is
-// left alone until then, and so is a thread while anything else in it waits for
-// a moderator. The size of the sweep's batches changes nothing.
-func TestTheSweepDeletesWhatWasTakenDownFourteenDaysAgo(t *testing.T) {
-	const day = 24 * time.Hour
-	for _, batch := range []int{1, sweepBatchSize} {
-		t.Run(fmt.Sprintf("batches of %d", batch), func(t *testing.T) {
-			var logs syncBuffer
-			h := testServerLogging(t, func(cfg *Config) { cfg.ModKey = testModKey }, &logs)
-			h.addBoard("fort")
-			asha := h.volunteer("Asha")
-			img := pngBytes(t, 12, 12)
-			picture := func(threadNo int64, body string) createdPost {
-				t.Helper()
-				var made createdPost
-				if status := h.upload(repliesPath("fort", threadNo), map[string]string{"body": body}, "a.png", img, &made); status != http.StatusCreated {
-					t.Fatalf("%q: status %d (%s)", body, status, made.Error)
-				}
-				return made
-			}
-			var stay, gone []int64
-
-			// Replies: one past its days, one a minute short of them, and one
-			// the filter has held for longer than either.
-			thread := h.createThread("fort", "", "", "a thread that stays")
-			published := h.reply("fort", thread.ThreadNo, "", "a reply that stays", false)
-			due, early := picture(thread.ThreadNo, "past its days"), picture(thread.ThreadNo, "a minute short")
-			held := h.hold("fort", thread.ThreadNo, "thinspo")
-			h.takenDown(asha, "fort", thread.ThreadNo, due.No, "spam")
-			h.takenDown(asha, "fort", thread.ThreadNo, early.No, "spam")
-			h.downFor("fort", due.No, 14*day+time.Minute)
-			h.downFor("fort", early.No, 14*day-time.Minute)
-			h.exec(`UPDATE posts SET held_at = now() - interval '100 days' WHERE no = $1`, held.No)
-			stay, gone = append(stay, thread.No, published.No, early.No, held.No), append(gone, due.No)
-
-			// Threads taken down fifteen days ago: one nothing waits in, whose
-			// replies go with it, one of them past its own days too; and one for
-			// each thing that can wait in it.
-			opened := func(what string, wait func(op createdPost) int64) []int64 {
-				t.Helper()
-				op := h.createThread("fort", "", "", what)
-				nos := []int64{op.No, h.reply("fort", op.ThreadNo, "", "a reply in "+what, false).No}
-				if wait != nil {
-					nos = append(nos, wait(op))
-				}
-				h.takenDown(asha, "fort", op.ThreadNo, op.No, "threat")
-				h.downFor("fort", op.No, 15*day)
-				return nos
-			}
-			takenDown := func(ago time.Duration) func(createdPost) int64 {
-				return func(op createdPost) int64 {
-					reply := picture(op.ThreadNo, "taken down before its thread")
-					h.takenDown(asha, "fort", op.ThreadNo, reply.No, "about_me")
-					h.downFor("fort", reply.No, ago)
-					return reply.No
-				}
-			}
-			gone = append(gone, opened("a thread nothing waits in", nil)...)
-			gone = append(gone, opened("a thread with a reply past its days too", takenDown(20*day))...)
-			stay = append(stay, opened("a thread with a reply short of its days", takenDown(2*day))...)
-			stay = append(stay, opened("a thread with a held reply", func(op createdPost) int64 {
-				return h.hold("fort", op.ThreadNo, "kys, held in a thread").No
-			})...)
-			stay = append(stay, opened("a thread with a report waiting", func(op createdPost) int64 {
-				reply := h.reply("fort", op.ThreadNo, "", "reported before its thread went", false)
-				h.reported("fort", reply.No, "contact")
-				return reply.No
-			})...)
-
-			all := slices.Concat(stay, gone)
-			slices.Sort(all)
-			slices.Sort(stay)
-			if got := h.storedPosts("fort"); !slices.Equal(got, all) {
-				t.Fatalf("before the sweep the board has %v, want %v", got, all)
-			}
-			if files := filesUnder(t, h.app.cfg.UploadDir); len(files) != 8 {
-				t.Fatalf("before the sweep there are %d files, want four pictures in two sizes", len(files))
-			}
-			before := fetchThread(t, h, "fort", thread.ThreadNo).Thread
-
-			report, err := h.app.sweep(context.Background(), time.Now(), batch)
-			if err != nil {
-				t.Fatalf("sweep: %v", err)
-			}
-			if got := h.storedPosts("fort"); !slices.Equal(got, stay) {
-				t.Errorf("after the sweep the board has %v, want %v", got, stay)
-			}
-			if files := filesUnder(t, h.app.cfg.UploadDir); len(files) != 4 {
-				t.Errorf("after the sweep there are %d files, want those of the two that stay", len(files))
-			}
-			if n := h.countRows("reports"); n != 6 {
-				t.Errorf("after the sweep %d reports are stored, want the 6 of the posts that stay", n)
-			}
-			// Four posts taken down went, three of them in two threads, and one
-			// reply more with each thread.
-			want := SweepReport{Threads: 2, Posts: 6, Attachments: 2, TakenDown: 4, BlobsRemoved: 4}
-			if report != want {
-				t.Errorf("the sweep reports %+v, want %+v", report, want)
-			}
-			_, record, _ := strings.Cut(logs.String(), `"msg":"sweep"`)
-			if !strings.HasPrefix(record, `,"threads":2,"posts":6,"attachments":2,"taken_down":4,`) {
-				t.Errorf("the sweep's record in the log is %q", record)
-			}
-			if got, want := fmt.Sprintf("%+v", fetchThread(t, h, "fort", thread.ThreadNo).Thread), fmt.Sprintf("%+v", before); got != want {
-				t.Errorf("a thread that lost a reply nobody could see is now\n%s\nwant\n%s", got, want)
-			}
-		})
-	}
-}
-
-// An archived thread whose days are over waits in the database, out of public
-// view, for whatever in it a moderator has not settled: a report nobody has
-// read, and a post that was taken down until its fourteen days are out.
-func TestAThreadPastItsDaysWaitsForItsReports(t *testing.T) {
-	h := modServer(t)
-	h.addBoard("wait")
-	asha := h.volunteer("Asha")
-	past := func(body string) (thread, reply createdPost) {
-		t.Helper()
-		thread = h.createThread("wait", "", "", body)
-		reply = h.reply("wait", thread.ThreadNo, "", "a reply in "+body, false)
-		return thread, reply
-	}
-	unread, unreadReply := past("a thread with a report nobody has read")
-	down, downReply := past("a thread with a reply that was taken down")
-	settled, settledReply := past("a thread whose report was settled")
-	h.reported("wait", unreadReply.No, "threat")
-	h.takenDown(asha, "wait", down.ThreadNo, downReply.No, "threat")
-	h.reported("wait", settledReply.No, "threat")
-	asha.judge("keep", "wait", settled.ThreadNo, settledReply.No)
-	for _, p := range []createdPost{unread, down, settled} {
-		h.archiveThread("wait", p.ThreadNo, 100*24*time.Hour)
-	}
-	sweep := func() {
-		t.Helper()
-		if _, err := h.app.Sweep(context.Background()); err != nil {
-			t.Fatalf("sweep: %v", err)
-		}
-	}
-	stored := func(when string, want ...int64) {
-		t.Helper()
-		if got := h.storedPosts("wait"); !slices.Equal(got, want) {
-			t.Errorf("%s the board has %v, want %v", when, got, want)
-		}
-		if archive := fetchArchive(t, h, "wait"); len(archive.Threads) != 0 {
-			t.Errorf("%s the archive lists %+v, want nothing", when, archive.Threads)
-		}
-	}
-
-	sweep()
-	stored("after the first sweep", unread.No, unreadReply.No, down.No, downReply.No)
-	for _, p := range []createdPost{unread, down} {
-		if status := h.threadStatus("wait", p.ThreadNo); status != http.StatusNotFound {
-			t.Errorf("a thread past its days answers %d, want 404", status)
-		}
-	}
-	if got, want := asha.reportLines(), []string{fmt.Sprintf("/wait/%d/%d threat:1", unread.ThreadNo, unreadReply.No)}; !slices.Equal(got, want) {
-		t.Errorf("the list is %q, want %q still on it", got, want)
-	}
-
-	// Once it is settled the next sweep deletes the thread, as it would have.
-	if status, out := asha.judge("keep", "wait", unread.ThreadNo, unreadReply.No); status != http.StatusOK {
-		t.Fatalf("keep: status %d (%v)", status, out)
-	}
-	sweep()
-	stored("after the report was settled", down.No, downReply.No)
-	// And the sweep that deletes the reply deletes its thread.
-	h.downFor("wait", downReply.No, 14*24*time.Hour+time.Minute)
-	sweep()
-	stored("after the reply's fourteen days")
-}
-
-// A sweep that cannot delete what was taken down deletes nothing else either:
-// it stops there and says so, as it does when any of its batches fails.
-func TestASweepThatCannotDeleteWhatWasTakenDownStops(t *testing.T) {
-	h := modServer(t)
-	h.addBoard("stuck")
-	asha := h.volunteer("Asha")
-	thread := h.createThread("stuck", "", "", "op")
-	reply := h.reply("stuck", thread.ThreadNo, "", "a reply that cannot be deleted", false)
-	h.takenDown(asha, "stuck", thread.ThreadNo, reply.No, "spam")
-	h.downFor("stuck", reply.No, 15*24*time.Hour)
-	old := h.createThread("stuck", "", "", "a thread whose days are over")
-	h.archiveThread("stuck", old.ThreadNo, 100*24*time.Hour)
-	h.exec(`CREATE FUNCTION refuse_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'not this one'; END $$`)
-	h.exec(`CREATE TRIGGER refuse_delete BEFORE DELETE ON posts FOR EACH ROW WHEN (OLD.held_reason = 'reported') EXECUTE FUNCTION refuse_delete()`)
-
-	report, err := h.app.Sweep(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "sweep posts taken down: ") || !strings.Contains(err.Error(), "not this one") {
-		t.Errorf("the sweep's error is %v, want it to say what failed", err)
-	}
-	if report != (SweepReport{}) {
-		t.Errorf("the sweep reports %+v, want nothing done", report)
-	}
-	if got, want := h.storedPosts("stuck"), []int64{thread.No, reply.No, old.No}; !slices.Equal(got, want) {
-		t.Errorf("the board has %v, want %v", got, want)
-	}
-}
-
-// A post that somebody is putting back as the sweep runs is left to them: the
-// sweep does not wait for it, and it is there afterwards.
-func TestTheSweepLeavesAPostThatIsBeingPutBack(t *testing.T) {
-	h := modServer(t)
-	h.addBoard("back")
-	asha := h.volunteer("Asha")
-	thread := h.createThread("back", "", "", "op")
-	saved := h.reply("back", thread.ThreadNo, "", "a reply somebody puts back", false)
-	other := h.reply("back", thread.ThreadNo, "", "a reply nobody puts back", false)
-	hidden := h.createThread("back", "", "", "a thread somebody puts back")
-	h.takenDown(asha, "back", thread.ThreadNo, saved.No, "spam")
-	h.takenDown(asha, "back", hidden.ThreadNo, hidden.No, "spam")
-	gone := h.createThread("back", "", "", "another thread, with nobody at it")
-	h.takenDown(asha, "back", gone.ThreadNo, gone.No, "spam")
-	for _, p := range []createdPost{saved, hidden, gone} {
-		h.downFor("back", p.No, 15*24*time.Hour)
-	}
-
-	_, release := h.played(`WITH post AS (UPDATE posts SET held_at = NULL, held_reason = '' WHERE no IN ($1, $2) RETURNING thread_id)
-		UPDATE threads SET held_at = NULL FROM post WHERE id = post.thread_id`, saved.No, hidden.No)
-	// The step alone: the open transaction would keep a whole sweep from the
-	// end of its vacuum.
-	swept, err := h.app.store.SweepTakenDown(context.Background(), time.Now(), sweepBatchSize)
-	if want := (SweptThreads{Threads: 1, Posts: 1, TakenDown: 1}); err != nil || swept != want {
-		t.Errorf("the sweep deleted %+v (%v), want %+v", swept, err, want)
-	}
-	release()
-	if got, want := h.storedPosts("back"), []int64{thread.No, saved.No, other.No, hidden.No}; !slices.Equal(got, want) {
-		t.Errorf("after the sweep the board has %v, want %v", got, want)
 	}
 }
