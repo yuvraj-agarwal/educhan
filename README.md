@@ -2131,6 +2131,11 @@ curl -s -X POST https://educhan.example/api/moderators \
 # {"expires_at":"…","id":1,"link":"https://educhan.example/mod#5f1c…","name":"Asha","new":true}
 ```
 
+On Google Cloud, `bash deploy/moderators.sh PROJECT_ID add Asha` does the same and
+never shows the key. It lists and removes moderators too, and prints what they
+decided ([`deploy/README.md` section
+2.12](deploy/README.md#212-volunteer-moderators)).
+
 The link signs in one browser, once, within 24 hours. It is on the host the
 request was sent to, which has to be the one the moderator will use. Its secret
 comes after the `#`, the part of an address that a browser sends to nobody, and

@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
@@ -162,8 +165,31 @@ func TestHeldPostAlertKnowsEveryHandlerThatAnswers202(t *testing.T) {
 	}
 }
 
-// The email has none of the post's words, so its link is what a moderator has to
-// go on: it has to lead to the section that says how to read the held posts.
+// The email has none of the post's words, so its links are what a moderator has
+// to go on. The first opens the page where the held posts are, and a wrong
+// address there would cost somebody who was just told of a threat the time to
+// find the right one.
+func TestHeldPostAlertOpensTheModeratorsPage(t *testing.T) {
+	script := repositoryFile(t, "deploy/first-deploy.sh")
+	link := regexp.MustCompile(`page="https://\$\{DOMAIN\}(/[^"]*)"`).FindStringSubmatch(script)
+	words := regexp.MustCompile(`page="the site's address, with (/\S*) after it"`).FindStringSubmatch(script)
+	if link == nil || words == nil {
+		t.Fatal("deploy/first-deploy.sh has no moderators' page in the held-post alert's email that this test can read")
+	}
+	if words[1] != link[1] {
+		t.Errorf("the held-post alert's email gives the moderators' page as %s with a domain, and as %s without one", link[1], words[1])
+	}
+	rec := httptest.NewRecorder()
+	(&App{log: slog.New(slog.NewTextHandler(io.Discard, nil))}).Routes().
+		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, link[1], nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != modPageFile(t, "mod.html") {
+		t.Errorf("the held-post alert's email links to %s, which answers %d and not with the moderators' page: %.60q",
+			link[1], rec.Code, rec.Body.String())
+	}
+}
+
+// The second link says what to do about a post that could be real, and how to
+// read the held posts with the moderation key.
 func TestHeldPostAlertLinksToTheGuide(t *testing.T) {
 	script := repositoryFile(t, "deploy/first-deploy.sh")
 	link := regexp.MustCompile(`https://github\.com/yuvraj-agarwal/educhan/blob/main/(\S+)#(\S+)`).FindStringSubmatch(script)

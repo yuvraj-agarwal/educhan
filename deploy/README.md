@@ -841,6 +841,24 @@ addresses of its own (`2606:4700:…`), which are no record of yours and go when
 the record is **DNS only**. On a machine with no `dig`, which Cloud Shell also
 has, the script says that it did not look for `AAAA` records.
 
+**A site that waits for its opening day.** Those two records are what opens the
+site on its domain, so it can be built first and opened later. Deploy it once
+without `DOMAIN`, and close `run.app` before the run with `DOMAIN`:
+
+```bash
+gcloud run services update educhan --region asia-south1 \
+  --ingress internal-and-cloud-load-balancing
+```
+
+Google then answers every visitor with a `404`, and the script leaves it so. The
+run builds the load balancer, says to leave the records out until the site may
+open, and ends with "educhan is deployed, but did not answer" and a warning that
+DNS does not lead to the load balancer. Both are as they should be while the site
+waits. On the day, run the script again to ship the latest release, and add the
+records after it. The site opens once its certificates are issued. One that has
+waited for weeks can have failed for good by then: **Certificates**, below, says
+how to see it and what to do.
+
 Two settings in Cloudflare are worth changing once the site answers on the
 domain. Raise the TTL of both records from **Auto**, which is five minutes, to
 a day: the address does not change, and resolvers then ask Cloudflare less
@@ -881,7 +899,7 @@ What the run builds, all named so a later run finds it again:
 | --- | --- | --- |
 | Global address | `educhan-ip` | The IPv4 address the DNS records point at |
 | Serverless network endpoint group | `educhan-neg` (in `REGION`) | How the load balancer reaches the Cloud Run service |
-| Backend service | `educhan-backend` | `EXTERNAL_MANAGED`, request logging off, the Armor policy attached, and `Strict-Transport-Security: max-age=31536000` on every answer from the service |
+| Backend service | `educhan-backend` | `EXTERNAL_MANAGED`, request logging off, the Armor policy attached (unless there is none yet: "Without Cloud Armor", below), and `Strict-Transport-Security: max-age=31536000` on every answer from the service |
 | Cloud Armor policy | `educhan-edge` | One rule at priority 1000: more than 1200 requests a minute from one address get `429`. The script makes the rule where the policy has none and leaves one that is there as it stands, so a rule changed by hand stays changed; a run with `EDGE_RATE=n`, from 1 to 1000000, sets every part of the script's rule again, with `n` requests a minute, and takes it out of preview |
 | Certificates | `educhan-cert`, `educhan-cert-www` | Google-managed, one per name, so each goes live with its own DNS record |
 | SSL policy | `educhan-tls` | `MODERN`, TLS 1.2 and up |
@@ -987,9 +1005,9 @@ else who does.
 The move is also where a browser starts again. What it kept under the
 `run.app` address stays there: the poster key, so the same person's later
 posts carry a new poster ID; the remembered name, with its tripcode secret;
-the answer to the age screen; and a verification badge, where verification is
-on. None of it follows a reader to the domain, so move before the site has
-readers to lose it.
+the answer to the age screen; a verification badge, where verification is on;
+and a volunteer moderator's sign-in (section 2.12). None of it follows anyone
+to the domain, so move before the site has readers to lose it.
 
 **Certificates.** Google renews each certificate by itself for as long as its
 name's record leads to the load balancer. This lists them, with the state of
@@ -1178,13 +1196,68 @@ it carries, about a cent per GiB in each direction. The certificates, the SSL
 policy and the address, while a forwarding rule uses it, cost nothing extra.
 Prices move: Google's pricing pages for [Cloud Load
 Balancing](https://cloud.google.com/load-balancing/pricing) and [Cloud
-Armor](https://cloud.google.com/armor/pricing) have the current ones. A
-billing account still in its free trial can have no Cloud Armor allowance at
-all. The policy then fails with a quota error that names a limit of 0, and the
-script stops there, with the site still at the address it had; activating the
-full account is the thing to try. The address that run reserved stays
-reserved, and one that no forwarding rule uses is billed by the hour. A later
-run without `DOMAIN` notes it and says how to give it up safely.
+Armor](https://cloud.google.com/armor/pricing) have the current ones.
+
+**A Cloud Armor limit of 0.** A billing account still in its free trial can have
+no Cloud Armor allowance at all, and the load balancer needs one policy with two
+rules. So while there is no load balancer yet, the script reads the project's
+limits first, and stops before it makes or deploys anything when
+`SECURITY_POLICIES` or `SECURITY_POLICY_RULES` is 0. Activating the full account
+is the thing to try. If a limit is still 0 an hour later, ask Google to raise it
+on the console's [Quotas page](https://console.cloud.google.com/iam-admin/quotas),
+to at least 1 and 2, which can take some days. That page can refuse an account
+that has little history, and then [Google's sales
+team](https://cloud.google.com/contact) is the one to ask. To look for yourself:
+
+```bash
+gcloud compute project-info describe --project PROJECT_ID \
+  --flatten='quotas[]' --format='table(quotas.metric,quotas.limit)' |
+  grep SECURITY_POLIC
+```
+
+The script looks at the limits for the other parts of the load balancer in the
+same way. A new project has 10 or more of each, so none of them should ever stop
+a run.
+
+A limit that the script could not read shows only later, when the policy fails
+with a quota error that names a limit of 0. That run stops with the site deployed
+and still at the address it had. The address it reserved for the load balancer
+stays reserved, and one that no forwarding rule uses is billed by the hour. A
+later run without `DOMAIN` notes it and says how to give it up safely.
+
+**Without Cloud Armor.** Where Google does not raise those limits yet, this
+builds everything else:
+
+```bash
+ALLOW_NO_ARMOR=1 DOMAIN=educhan.org bash deploy/first-deploy.sh YOUR_PROJECT_ID
+```
+
+It takes nothing away: where there is an allowance, the run is the same as one
+without it. The runs after it need no `ALLOW_NO_ARMOR`. Each of them reads the
+limits again, and the first that finds them above 0 makes the policy with its
+rule and attaches it. Until then every run ships its release and ends with a
+warning.
+
+What is missing meanwhile is the limit on how many requests one address can make.
+The app's own waits are about posting, and nothing in it limits reading
+([Flood control](../README.md#flood-control)). So one person with a script can
+make every page slow for as long as it runs, because the smallest database serves
+a few hundred reads a second at best. It costs money too. `--max-instances 4`
+caps the processor time, at about $9 a day, but not the data that is sent out,
+and a fast home line can draw some 1,000 GiB in a day, about $130 at the prices of
+December 2026. What Google's load balancer does by itself, with or without a
+policy, is absorb attacks on the network underneath.
+
+To stop such a flood, close the site. Google then answers every request with a
+`404`, and none of them reaches the app. The second command opens the site again:
+
+```bash
+REGION=asia-south1
+gcloud run services update educhan --region "$REGION" --ingress internal
+gcloud run services update educhan --region "$REGION" --ingress internal-and-cloud-load-balancing
+```
+
+While the first is in force the script stops at once and leaves the site closed.
 
 **Moving to another domain** is not a re-run, because the badge, the poster key
 and anything else a browser keeps belong to the address it was kept under, and
@@ -1247,8 +1320,9 @@ in between notes it and gives the same order.
 
 **Not built here yet:** IPv6 (above), Cloud CDN for `/media/` (it waits for
 image uploads), the moderators' `mod.` hostname behind Identity-Aware Proxy
-(moderation still uses `EDUCHAN_MOD_KEY` on the main host), and WAF rules,
-which would refuse honest posts about SQL or `<script>` until tuned.
+(volunteers sign in at `/mod` on the main host, section 2.12, and all other
+moderation uses `EDUCHAN_MOD_KEY` there), and WAF rules, which would refuse
+honest posts about SQL or `<script>` until tuned.
 
 ### 2.11 Held posts
 
@@ -1258,7 +1332,11 @@ deletes it ([Held posts](../README.md#held-posts)), so somebody has to read
 them: every day, and soon after one comes in, because a threat may be meant for
 today.
 
-**Reading them.** In Cloud Shell:
+**Reading them.** The easy way is the moderators' page, `/mod` on the site, which
+works on a phone too. It shows what is waiting, with a button to approve each
+post and one to reject it, which deletes it. Everybody who reads there needs a
+sign-in link first, you as well, and section 2.12 says how to make one. With the
+moderation key the same can be done in Cloud Shell:
 
 ```bash
 gcloud config set project YOUR_PROJECT_ID
@@ -1279,9 +1357,10 @@ curl -sS -X POST "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST/approve" -H
 curl -sS -X DELETE "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST" -H "X-Mod-Key: ${MOD_KEY}"
 ```
 
-Leave two kinds of post where they are: a threat that may be real, and a post by
-somebody who may really be after a child. Deleting one destroys the only copy,
-and one that waits is hidden from every reader. Report it straight away:
+Leave three kinds of post where they are: a threat that may be real, a post by
+somebody who may really be after a child, and sexual talk with or about somebody
+under 18. Deleting one destroys the only copy, and one that waits is hidden from
+every reader. Report it straight away:
 
 - **If somebody may be in danger now**, call the emergency number, which is
   [112](https://112.gov.in/about) in India. For a place in another country, call
@@ -1319,9 +1398,11 @@ address that is no longer on it gets no more emails, and its channel is deleted.
 
 The email comes from `alerting-noreply@google.com`. Look in the spam folder for
 the first one, and have a group address accept mail from that sender. It says
-that a post is waiting and may be a threat, and links to this section. It has
-none of the post's words, because the log it goes by has none. It cannot say
-which rule held the post either: the site does not log that.
+that a post is waiting and may be a threat, and links to the moderators' page
+and to this section. It has none of the post's words, because the log it goes by
+has none. It cannot say which rule held the post either: the site does not log
+that. The link to the page is on the domain that the site had in the last run
+with `ALERT_EMAILS`, so once that changes (section 2.10), make another such run.
 
 It does not take the place of reading the held posts every day:
 
@@ -1361,6 +1442,67 @@ done
 It costs nothing for now: Google says that it will not charge for alerts before
 1 September 2027, and lists well under a dollar a month for one like this after
 that ([prices](https://cloud.google.com/products/observability/pricing)).
+
+### 2.12 Volunteer moderators
+
+Volunteers decide the held posts on a page of their own, `/mod`, and never get
+the moderation key ([The moderators'
+page](../README.md#the-moderators-page)). They can read what is waiting, and
+approve a post or reject it, which deletes it. Their sign-in opens nothing else.
+
+**Adding one.** Ask only adults you trust, and have two at least, so that one
+can be away. In Cloud Shell, in an up-to-date checkout:
+
+```bash
+bash deploy/moderators.sh YOUR_PROJECT_ID add Asha
+```
+
+The script reads the key from Secret Manager and prints a link. Send it where
+only that person can read it, because it signs in whoever uses it first. It
+works once, in one browser, within a day. For a second device, or once a link
+has ended, run the same command again. The name is for you and for the record of
+what was decided, so a first name or a nickname will do. Add yourself as well:
+on the page you can read the held posts from your phone, without the key.
+
+A link and a sign-in are good for one address only. So put the site on its own
+domain first (section 2.10): after a move, every volunteer needs a new link.
+
+**What to tell them.** The page says what the rules mean for each kind of post.
+The rest has to come from you:
+
+- **Look every day.** Nothing tells them that a post is waiting, unless they
+  agree to have their address on the alert's list (section 2.11).
+- **Leave a serious post where it is**: a threat that could be real, somebody
+  who may really be after a child, or sexual talk with or about somebody under
+  18. Rejecting it destroys the only copy, which the police may need. They tell
+  you at once which board and number it is, and never copy the post or take a
+  picture of it.
+- **How to reach you**, at any hour. If somebody may be in danger now, they do
+  not wait for you: they call the emergency number themselves, which is 112 in
+  India.
+- **They can stop whenever they need to.** These posts can be hard to read.
+
+Report a post that they tell you about as section 2.11 says, and let them know
+when you have. In India the duty to report an offence against a child is theirs
+as much as yours.
+
+**Afterwards.** The same script shows who they are and what they decided, and
+removes one:
+
+```bash
+bash deploy/moderators.sh YOUR_PROJECT_ID list          # who they are, and whether each is signed in
+bash deploy/moderators.sh YOUR_PROJECT_ID log           # what was decided and when, by whom, and on which post
+bash deploy/moderators.sh YOUR_PROJECT_ID remove Asha   # signs them out everywhere at once
+```
+
+Read the log from time to time, and more often while a volunteer is new: the
+address beside a post they approved opens it. It goes back 90 days, and says
+`the key` where somebody used the moderation key instead. Remove a volunteer who
+stops. Remove one who loses a device that they were signed in on as well, and
+then add them again.
+
+A site that has no domain, and is in another region than `asia-south1`, needs
+`REGION=` in front of each of these commands, as `first-deploy.sh` does.
 
 ---
 
