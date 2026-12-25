@@ -519,20 +519,24 @@ step "Cloud SQL instance ${DB_INSTANCE} (creating one takes 5 to 10 minutes)"
 # sweep (below), so a backup holds as little as possible of what the sweep
 # deletes or rewrites. 05:00 UTC is also when a verification credential's day
 # ends (credentialDayStart in internal/app/verify.go), so none of the three
-# moves alone (deploy/README.md sections 2.2 and 2.9). Point-in-time recovery
-# stays off, the gcloud default for this edition, and is never changed here.
-# deploy/README.md section 2.2 says what each of these keeps. An existing
-# instance with backups on gets only the start time moved, so a re-run never
-# shortens a retention someone has raised and never turns backups back on where
-# someone turned them off. BACKUP_START is the window's start for the check,
-# the move and the create alike, so changing it here changes all three.
+# moves alone (deploy/README.md sections 2.2 and 2.9). They are kept in the
+# database's own region: left to itself, Google keeps those of asia-south1
+# anywhere in Asia. Point-in-time recovery stays off, the gcloud default for
+# this edition, and is never changed here. deploy/README.md section 2.2 says
+# what each of these keeps. An existing instance with backups on gets only the
+# start time and the place put right, so a re-run never shortens a retention
+# someone has raised and never turns backups back on where someone turned them
+# off. BACKUP_START and BACKUP_LOCATION serve the check, the change and the
+# create alike, so changing one here changes all three.
 BACKUP_START=05:00
+BACKUP_LOCATION="$REGION"
 if exists gcloud sql instances describe "$DB_INSTANCE"; then
   BACKUP_STATE="$(gcloud sql instances describe "$DB_INSTANCE" \
-    --format='value(settings.backupConfiguration.enabled,settings.backupConfiguration.startTime)')"
-  if [[ "$BACKUP_STATE" == True* && "$BACKUP_STATE" != *"$BACKUP_START" ]]; then
-    gcloud sql instances patch "$DB_INSTANCE" --quiet --backup-start-time="$BACKUP_START" >/dev/null ||
-      echo "Could not move the backup window to ${BACKUP_START} UTC; see deploy/README.md section 2.2." >&2
+    --format='value[separator="|"](settings.backupConfiguration.enabled,settings.backupConfiguration.startTime,settings.backupConfiguration.location)')"
+  if [[ "$BACKUP_STATE" == True* && "$BACKUP_STATE" != "True|${BACKUP_START}|${BACKUP_LOCATION}" ]]; then
+    gcloud sql instances patch "$DB_INSTANCE" --quiet \
+      --backup-start-time="$BACKUP_START" --backup-location="$BACKUP_LOCATION" >/dev/null ||
+      echo "Could not set the backups to start from ${BACKUP_START} UTC and to be kept in ${BACKUP_LOCATION}; see deploy/README.md section 2.2." >&2
   fi
 else
   gcloud sql instances create "$DB_INSTANCE" \
@@ -541,7 +545,8 @@ else
     --tier=db-f1-micro \
     --region="$REGION" \
     --storage-size=10GB \
-    --backup --backup-start-time="$BACKUP_START" --retained-backups-count=7
+    --backup --backup-start-time="$BACKUP_START" \
+    --backup-location="$BACKUP_LOCATION" --retained-backups-count=7
 fi
 gcloud sql databases describe educhan --instance="$DB_INSTANCE" >/dev/null 2>&1 ||
   gcloud sql databases create educhan --instance="$DB_INSTANCE"
