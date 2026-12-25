@@ -6,9 +6,9 @@ by PostgreSQL. Boards, anonymous posting (tripcodes, per-thread poster IDs), ima
 attachments, a paginated index, a catalog view, a per-board archive, threads with quote
 links and post markup (spoilers, highlighted code, maths, cross-board links), per-client
 flood control, a self-hosted proof-of-work captcha, content rules that send back or hold
-posts (with a moderator queue for the held ones), key-authenticated moderation and board
-management, and optional institutional verification badges are implemented. Janitor
-accounts, bans, and reports are not.
+posts (with a page where volunteer moderators decide the held ones), key-authenticated
+moderation and board management, and optional institutional verification badges are
+implemented. Bans and reports are not.
 
 ## Stack & layout
 
@@ -18,14 +18,16 @@ accounts, bans, and reports are not.
 - `cmd/server` — entrypoint (config, logger, graceful shutdown), plus the one-shot
   `-sweep` mode that deletes archived threads past their board's archive period (one
   with a held reply leaves public view instead, until the reply is decided), rewrites
-  and vacuums the verification tables, deletes spent captcha answers past their day, and
-  exits.
+  and vacuums the verification tables, deletes spent captcha answers past their day and
+  old moderation records, and exits.
 - `internal/app`
   - `app.go` — wiring and routes; `config.go` — environment configuration.
   - `handlers.go` — HTTP handlers, validation, JSON responses.
   - `attachments.go` — upload parsing, media serving.
   - `moderation.go` — moderation key check, the sticky/lock/delete handlers, and the
-    held-post queue and approval.
+    held-post queue and approval; `moderators.go` — the volunteer moderators: adding and
+    removing them with the key, their one-time links and sign-in, and the routes their
+    page uses.
   - `filter.go` — the content filter: normalisation, the rule tables and validators, and
     `checkContent`, which every post goes through before it is stored;
     `testdata/filter_corpus/` — the labelled made-up posts `TestFilterCorpus` runs
@@ -53,9 +55,9 @@ accounts, bans, and reports are not.
   - `middleware.go` — logging, panic recovery, security headers, client IP.
   - `ratelimit.go` — per-client flood control, and the sweep that forgets expired entries.
   - `migrate.go` + `migrations/*.sql` — versioned migrations.
-  - `web/` — the embedded single-page UI (`index.html`, `app.css`, `app.js`), plus
-    third-party browser builds under `web/lib/` (highlight.js, KaTeX, ALTCHA's PBKDF2
-    worker).
+  - `web/` — the embedded single-page UI (`index.html`, `app.css`, `app.js`), the
+    moderators' page (`mod.html`, `mod.css`, `mod.js`), plus third-party browser builds
+    under `web/lib/` (highlight.js, KaTeX, ALTCHA's PBKDF2 worker).
 - `internal/media` — image validation, thumbnailing, and the blob-storage interface with
   its two implementations: the local filesystem (`local.go`) and Google Cloud Storage
   (`gcs.go`), selected by `EDUCHAN_MEDIA_BACKEND`. `conformance_test.go` is one suite run
@@ -304,8 +306,8 @@ properties and needs a browser check before the test changes.
 - **No inline styles or scripts.** The CSP in `middleware.go` has no `unsafe-inline`
   exception, so `<style>`, `style="…"`, and inline `<script>` are all refused by the
   browser. `TestWebAssetsHaveNoInlineStylesOrScripts` in `web_test.go` catches them first,
-  in `index.html` and in the markup `app.js` builds as strings (it scans `app.js` and
-  `app.css` too). Setting `element.style.left` from JavaScript is fine — CSP governs
+  in both pages' HTML and in the markup `app.js` builds as strings (it scans the scripts
+  and styles too). Setting `element.style.left` from JavaScript is fine — CSP governs
   markup, not the CSSOM — which is how the quote preview positions itself, and how KaTeX
   lays out maths. `setAttribute("style", …)` is not fine: the browser refuses it like a
   `style="…"` in markup.
@@ -1435,6 +1437,35 @@ between the two, and what has to stay true.
   in the same transaction, as `CreateThread` does. A post that is not held is
   `409 post is not held` (`errNotHeld`). Rejecting a held post is deleting it, by the
   routes that delete any other.
+- **The volunteer moderators** (`moderators.go`, `0019_moderators.sql`) decide held
+  posts on a page of their own, `/mod`, each signed in as themselves, and never get the
+  key. The README's **The moderators' page** says how it works; what has to stay true:
+  - **A sign-in opens `/api/mod/…` and nothing else, and the key opens none of that**
+    (`TestTheKeyAndTheSignInOpenOnlyTheirOwnRoutes`, which reads the routes out of
+    `app.go`). A new right for moderators is a new route there, behind
+    `signedInModerator`; never let one through `authorizeMod`.
+  - **A moderator decides only what is held.** `RejectHeld` looks for the hold in the
+    transaction that deletes the post, so one approved a moment before stays
+    (`TestARejectionFindsWhatAnApprovalJustDid`).
+  - **The cookie goes to `/api/mod` alone**, so nothing a moderator posts or reads can
+    be tied to them (`TestAModeratorsCookieStaysOffEverythingElse`). Never widen its
+    path, and never read it anywhere else. Every request under it also needs the
+    `X-Educhan-Mod` header (`fromModPage`), which another site cannot send.
+  - **No secret is stored or logged, and no word of a post is recorded.** The database
+    has only the SHA-256 of a link's or a cookie's secret. `mod_actions` has who decided
+    which post and when, written in the transaction that decides it, for the key's
+    decisions too (`recordDecisions`, `TestEveryDecisionIsRecordedOnce`), and neither it
+    nor the log says what the post said or which rule it met. The log does not say who,
+    either (`TestModerationKeepsNoWordsAndNoSecrets`).
+  - **The page writes no markup.** It puts a stranger's words in front of somebody who
+    can publish them, so `mod.js` sets `textContent` and has none of `app.js`'s HTML
+    strings (`TestTheModeratorsPageWritesNoMarkup`).
+  - **Rejecting deletes the only copy of a post**, and a report to the police needs it.
+    So the page's guidance on a threat and on grooming (`REASONS` in `mod.js`) opens
+    with leaving one that could be real where it is, and any sexual talk with or about
+    a child, and telling whoever sent the link (`TestTheModeratorsPageFitsTogether`).
+  - **It cannot show a held post's picture yet**, only say that there is one, and offers
+    no way to approve such a post. Build that before uploads are switched on.
 - **Not built**: reports, and a place of their own in storage for held images. The app
   tells no moderator that a post is held, threats included, so somebody has to read the
   queue. `deploy/first-deploy.sh` can have Google Cloud send an email (`ALERT_EMAILS`,
@@ -1458,6 +1489,8 @@ curl -s -X POST localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO/approve \
   -H 'X-Mod-Key: dev-mod-key'                # publish it
 curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO \
   -H 'X-Mod-Key: dev-mod-key'                # or reject it
+curl -s -X POST localhost:8080/api/moderators -H 'X-Mod-Key: dev-mod-key' \
+  -H 'Content-Type: application/json' -d '{"name":"Asha"}'   # or do both at this link
 ```
 
 ### Attachments
@@ -1717,7 +1750,11 @@ curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO \
   archived thread that has a held post in it, however long ago it was archived, so a
   held threat cannot vanish before a moderator reads it. **Legal holds (build plan 2.10)
   are not built**; when they are, `SweepArchived` must skip held threads the same way,
-  and its comment says so.
+  and its comment says so. Straight after `PruneSpentCaptchas`, on the same context and
+  in what is left of the same five seconds, `PruneModeration` deletes the moderators'
+  ended links and sign-ins, their decisions once those are ninety days old, and a
+  moderator removed that long ago (`TestTheSweepForgetsOldModeration`). Its failure
+  joins the prune's in the error.
 - **Poster IDs** are `posterID(salt, source, thread id)`, and `posterSourceFor` in
   `identity.go` picks the source: on a badged post the credential's random id, otherwise
   the browser's poster key, otherwise the client address. The poster key is 16 random
@@ -1868,9 +1905,9 @@ curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO \
   falls back to the peer address. Setting it higher than what they append hands clients
   control of their own rate-limit bucket, their captcha challenge count, and their
   poster ID when they send no poster key.
-- Moderation is one shared key rather than accounts: `authorizeMod` in `moderation.go`
-  is the single gate, so replacing it with real janitor roles later touches only that
-  file. Deleting a post or thread removes the attachment blobs after the transaction
+- Moderation is one shared key, but for the volunteers who decide held posts (**Content
+  rules and held posts**): `authorizeMod` in `moderation.go` is the single gate to all
+  the rest. Deleting a post or thread removes the attachment blobs after the transaction
   commits; a failure there is logged and leaves an orphaned file rather than a broken
   post, and `serveMedia` answers that file `404` to all but a moderator, because no row
   names it. `removeBlobs` ignores the caller's cancellation, because the rows are
@@ -1889,7 +1926,7 @@ curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO \
   `TestUIReservesTheSameTopLevelWordsAsTheServer` that the two agree. An institution board is stored as
   `u-<name>` and shown at `/u/<name>/`: the UI does the mapping, and the server needs no
   alias because `webHandler` serves the shell for every path that is not an asset, an
-  API route, or media (`TestPageLoadsServeTheShell`). The API only ever takes the
+  API route, media or `/mod` (`TestPageLoadsServeTheShell`). The API only ever takes the
   stored slug. A post link — `/<board>/post/<no>`, which is where `>>>/slug/123` in post
   text points — names no thread, so the UI asks `GET /api/boards/{slug}/posts/{no}`
   (`handleResolvePost`) for the thread number before opening it at `#p<no>`. It answers
@@ -2287,6 +2324,7 @@ curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO \
   so no proxy process and no code change. Details and the caveats in `deploy/README.md`.
 - Integration tests (`internal/app/api_test.go`, `internal/app/attachments_api_test.go`,
   `internal/app/moderation_test.go`, `internal/app/boards_test.go`,
+  `internal/app/moderators_test.go`,
   `internal/app/archive_test.go`, `internal/app/imagelimit_test.go`,
   `internal/app/sweep_test.go`, `internal/app/poster_id_test.go`,
   `internal/app/verify_api_test.go`, `internal/app/verify_transport_test.go`,

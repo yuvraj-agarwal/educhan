@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>educhan moderation</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="color-scheme" content="dark" />
+  <link rel="stylesheet" href="/app.css" />
+  <link rel="stylesheet" href="/mod.css" />
+</head>
+<!-- The volunteer moderators' page, served at /mod. mod.js shows one of its four
+     views at a time. Nothing on the site links here. -->
+<body>
+  <header class="site-header">
+    <div class="bar">
+      <span class="brand">educhan moderation</span>
+      <p class="signed-in" id="signed-in" hidden>
+        <bdi class="muted" id="moderator"></bdi>
+        <button type="button" class="btn subtle" id="sign-out">Sign out</button>
+      </p>
+    </div>
+    <!-- In the header, which stays at the top of the screen, so that how many posts
+         are waiting, and that more have come in, can be seen from anywhere in the
+         list. -->
+    <div class="bar waiting" id="waiting" hidden>
+      <h1 id="queue-title" tabindex="-1"></h1>
+      <div role="status"><button type="button" class="btn secondary" id="show-more" hidden></button></div>
+    </div>
+    <p class="notice" id="notice" role="alert" hidden></p>
+  </header>
+
+  <main>
+    <noscript><p class="empty">This page needs JavaScript.</p></noscript>
+
+    <p class="muted" id="view-loading" hidden>Loading&hellip;</p>
+
+    <section class="page" id="view-sign-in" aria-labelledby="sign-in-title" hidden>
+      <h1 id="sign-in-title" tabindex="-1">Sign in to moderate</h1>
+      <p>Your link signs in one browser, once. Use the browser you want to moderate from, on
+        a device that only you use. If the link opened inside a chat app, open it in your
+        own browser first, because the chat app may not keep you signed in.</p>
+      <p><button type="button" class="btn primary" id="sign-in">Sign in on this device</button></p>
+      <p class="muted">You stay signed in until you sign out, or until you haven't opened this
+        page for 30 days. What you approve and reject is recorded with your name, and kept
+        for 90 days.</p>
+    </section>
+
+    <section class="page" id="view-signed-out" aria-labelledby="signed-out-title" hidden>
+      <h1 id="signed-out-title" tabindex="-1">You're not signed in</h1>
+      <p id="signed-out-why" hidden></p>
+      <p>To sign in, open the link you were sent, in the browser you want to use. Each link
+        works once, within a day of being made. If yours no longer works, ask whoever sent
+        it for a new one.</p>
+    </section>
+
+    <section id="view-queue" aria-labelledby="queue-title" hidden>
+      <div class="filters" id="filters" role="group" aria-label="Which posts to show"></div>
+      <div class="cards" id="cards"></div>
+      <p class="empty" id="nothing" hidden></p>
+      <p class="muted" id="rest" hidden></p>
+      <p class="muted">Reading these can be hard. Stop whenever you need to: a post stays
+        hidden for as long as it waits here.</p>
+    </section>
+  </main>
+
+  <!-- One waiting post. mod.js fills in a copy as plain text. -->
+  <template id="card">
+    <article class="card">
+      <h2><span class="reason"></span> <span class="where"></span> <a class="context"
+        target="_blank" rel="noopener">thread <span class="thread-no"></span><span
+        class="sr-only"> (opens in a new tab)</span></a></h2>
+      <p class="by">
+        <bdi class="name"></bdi> <span class="trip"></span> <span class="badge verified"></span>
+        <span class="pid"></span> <time></time>
+      </p>
+      <p class="subject" dir="auto"></p>
+      <p class="words" dir="auto"></p>
+      <p class="picture" hidden>This post has a picture, which this page can't show yet. You
+        can reject the post, but only whoever sent you your link can approve it.</p>
+      <p class="help"></p>
+      <p class="failed" role="alert" hidden></p>
+      <div class="choose">
+        <button type="button" class="btn secondary" data-do="approve">Approve</button>
+        <button type="button" class="btn secondary" data-do="reject">Reject</button>
+      </div>
+      <div class="ask" hidden>
+        <p class="question" tabindex="-1"></p>
+        <button type="button" class="btn" data-do="confirm"></button>
+        <button type="button" class="btn secondary" data-do="cancel">Cancel</button>
+      </div>
+    </article>
+  </template>
+
+  <script src="/mod.js" type="module"></script>
+</body>
+</html>

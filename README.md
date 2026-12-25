@@ -24,8 +24,8 @@ anonymous posting with tripcodes and per-thread poster IDs, one image per post
 quote links, optional institutional verification, a self-hosted proof-of-work
 captcha, content rules that send back posts with contact details or ID numbers
 and hold possible threats, self-harm encouragement and grooming cues for a
-moderator, and key-authenticated moderation. Janitor accounts, bans, and reports
-are not built yet.
+moderator, a page where volunteer moderators decide those, and key-authenticated
+moderation for the rest. Bans and reports are not built yet.
 
 ## Verified Anonymity
 
@@ -1142,9 +1142,9 @@ The JSON API (`-d '{"body":"…"}'`) still works for text-only posts.
 | Verification | Optional institutional badge from a six-digit code handed to a mail sender. No mail is sent yet: the only sender in the repository is the development one, which prints the code and the address to the server's stdout and needs `EDUCHAN_MAIL_DEV=1`, and the deploy script leaves verification switched off. The address is never written to the database, only a keyed hash of it, and nothing stored with a post points to its verification record, though timing can tie the two: until the nightly sweep, in backups taken before it or in the write-ahead log, and afterwards on a day no other credential its institution issued that day is still stored; and where an institution has only one stored credential, its label alone ties that credential's posts to it; where it has more, a post made on a day only one of them was valid is still tied to that one, unless it was made under a credential since replaced or deleted ([The privacy property, exactly](#the-privacy-property-exactly)) |
 | Captcha | A self-hosted proof-of-work puzzle in ALTCHA's protocol on every unbadged post and code request, solved by the browser while the post is written; off unless `EDUCHAN_CAPTCHA_SECRET` is set, and `GET /api/site` says which |
 | Content rules | Posts with contact details or ID numbers are sent back with what to take out; possible threats, self-harm encouragement and grooming cues are held for a moderator; crisis language is answered once with a support message. Keyword patterns, with the gaps that implies |
-| Moderation | Sticky, lock, and delete a post or a whole thread, approve held posts, plus creating and reconfiguring boards, behind a shared moderation key |
+| Moderation | Sticky, lock, and delete a post or a whole thread, approve held posts, plus creating and reconfiguring boards, behind a shared moderation key; volunteers sign in at `/mod` with a one-time link instead, and can approve or reject held posts and nothing else |
 | Archive | Threads pushed past a board's thread limit are archived rather than deleted: they leave the index and the catalog, refuse replies, and still load by number |
-| Housekeeping | `educhan -sweep` deletes archived threads, media included, once their board's `archive_days` have passed (except one with a held reply, which leaves public view then and is deleted by a later sweep once the reply is decided), then rewrites the verification credentials so that every credential issued before the sweep carries the sweep's transaction id rather than its own ([Transaction ids, and the nightly rewrite](#transaction-ids-and-the-nightly-rewrite)), and last deletes spent captcha answers past their day; per-client cooldowns limit new threads, replies, and uploads, a refusal budget limits how many posts a client may have sent back, and they and the captcha's challenge count forget each address within a minute of its cooldown or its count's minute ending while the process has CPU between requests (see Flood control for an idle Cloud Run instance) |
+| Housekeeping | `educhan -sweep` deletes archived threads, media included, once their board's `archive_days` have passed (except one with a held reply, which leaves public view then and is deleted by a later sweep once the reply is decided), then rewrites the verification credentials so that every credential issued before the sweep carries the sweep's transaction id rather than its own ([Transaction ids, and the nightly rewrite](#transaction-ids-and-the-nightly-rewrite)), and last deletes spent captcha answers past their day, moderators' sign-ins that have ended and their decisions older than 90 days; per-client cooldowns limit new threads, replies, and uploads, a refusal budget limits how many posts a client may have sent back, and they and the captcha's challenge count forget each address within a minute of its cooldown or its count's minute ending while the process has CPU between requests (see Flood control for an idle Cloud Run instance) |
 
 ## Front end
 
@@ -1162,7 +1162,9 @@ with the same routes beneath. The top-level words kept for pages — `verify`, `
 `rules`, `faq`, `legal`, `terms`, `privacy`, `dmca`, `report`, `archive`, `safety`, and
 the server's own `api`, `media`, `healthz`, and `lib` — are never read as boards.
 `/verify`, `/rules`, and `/faq` are pages; a word without a page yet shows the not-found
-view.
+view. `/mod` is a document of its own (`mod.html`, `mod.js` and `mod.css`), for the
+volunteer moderators, and nothing on the site links to it (see [The moderators'
+page](#the-moderators-page)).
 
 - **Age screen**: educhan is open to anyone aged 13 and over (`MIN_AGE` in `app.js`; below
   13, COPPA's verifiable parental consent applies, which an anonymous site cannot give).
@@ -1287,8 +1289,8 @@ view.
 
 The page runs under the same-origin CSP in `middleware.go`, which has no `unsafe-inline`
 exception: no inline `<script>`, no inline `<style>`, and no `style` attributes. A unit
-test (`internal/app/web_test.go`) fails the build if any appear in `index.html`, `app.js`,
-or `app.css`, and the image preview is a `data:` URL because that is what `img-src`
+test (`internal/app/web_test.go`) fails the build if any appear in either page's HTML,
+script or styles, and the image preview is a `data:` URL because that is what `img-src`
 allows. Third-party code is vendored under `internal/app/web/lib/` and served from the
 same origin; each library keeps its licence and a note of its source, and the same test
 file pins every vendored file by SHA-256. The directory is not called `vendor/` because a
@@ -1375,7 +1377,7 @@ the build needs, and the rest of the walkthrough.
 | `EDUCHAN_GCS_PREFIX` | empty | Optional key prefix inside that bucket, so it can be shared with other content |
 | `EDUCHAN_MAX_UPLOAD_BYTES` | `8388608` (8 MiB) | Largest accepted attachment |
 | `EDUCHAN_UPLOADS_ENABLED` | off | Accept image attachments. Off refuses any post carrying an image with `403`, reading no more of it than a text post may be, and `GET /api/site` reports which |
-| `EDUCHAN_MOD_KEY` | empty | Shared secret for the moderation and board management endpoints; unset means they refuse every request |
+| `EDUCHAN_MOD_KEY` | empty | Shared secret for the moderation and board management endpoints, those that add and remove moderators included; unset means they refuse every request |
 | `EDUCHAN_VERIFY_SECRET` | empty | Keys institutional verification: the address hash, the pending code hash, and the credential signature. **Unset switches the whole feature off**; rotating it revokes every credential |
 | `EDUCHAN_VERIFY_CODE_TTL` | `15m` | How long a code stays usable |
 | `EDUCHAN_VERIFY_CREDENTIAL_TTL` | `4320h` (180 days) | How long a badge lasts before the holder verifies again. Changing it splits the credential day it is deployed in, dating the credentials issued that day before and after the deploy apart ("What that protects, exactly"): deploy a change soon after 05:00 UTC, before anyone has verified that day |
@@ -1931,8 +1933,9 @@ curl -s -X POST localhost:8080/api/boards/career/threads \
 
 Moderation is authenticated with one shared secret, `EDUCHAN_MOD_KEY`, presented
 as `Authorization: Bearer <key>` or `X-Mod-Key: <key>`. Every endpoint answers
-`403` when the key is missing, wrong, or not configured on the server. Real
-janitor accounts, bans, and reports are still to come.
+`403` when the key is missing, wrong, or not configured on the server. The key
+stays with whoever runs the server; volunteers sign in to [a page of their
+own](#the-moderators-page). Bans and reports are still to come.
 
 | Method | Path | Description |
 | --- | --- | --- |
@@ -1946,6 +1949,10 @@ janitor accounts, bans, and reports are still to come.
 | `DELETE` | `/api/boards/{slug}/threads/{no}/posts/{post}` | Delete one post and its attachment |
 | `GET` | `/api/held` | The held-post queue, threats first and then oldest first, at most 500, with how many are held; `?reason=` lists one kind |
 | `POST` | `/api/boards/{slug}/threads/{no}/posts/{post}/approve` | Publish a held post |
+| `POST` | `/api/moderators` | Make a one-time link for a moderator, adding them if the name is new — `{"name"}` |
+| `GET` | `/api/moderators` | The moderators: how many browsers each is signed in on, and whether a link is still to be used |
+| `DELETE` | `/api/moderators/{id}` | Remove a moderator, which signs them out everywhere |
+| `GET` | `/api/moderators/actions` | The record of what was approved and rejected, and by whom, newest first, at most 500 |
 
 Deleting a post removes its stored image and thumbnail from the media store as
 well as its rows. Deleting a thread's opening post deletes the thread, which the
@@ -1992,6 +1999,68 @@ The app tells no moderator when a post is held, threats included; the queue has
 to be read. On Google Cloud, `ALERT_EMAILS` has an email sent when one is held,
 one in five minutes at most ([`deploy/README.md` section
 2.11](deploy/README.md#211-held-posts)).
+
+#### The moderators' page
+
+The volunteers who decide held posts never get the key. Each signs in at `/mod`
+as themselves, and can read the queue, approve a held post, and reject one,
+which deletes it. That is all a sign-in opens. A post can be rejected only while
+it is held, which is settled in the transaction that deletes it, so one that
+somebody else approved a moment before stays published.
+
+Whoever holds the key adds a moderator by name, and sends them the link that
+comes back:
+
+```bash
+curl -s -X POST https://educhan.example/api/moderators \
+  -H "X-Mod-Key: $MOD_KEY" -H 'Content-Type: application/json' \
+  -d '{"name":"Asha"}'
+# {"expires_at":"…","id":1,"link":"https://educhan.example/mod#5f1c…","name":"Asha","new":true}
+```
+
+The link signs in one browser, once, within 24 hours. It is on the host the
+request was sent to, which has to be the one the moderator will use. Its secret
+comes after the `#`, the part of an address that a browser sends to nobody, and
+it is used up by the button on the page and not by opening it, so a chat app
+that fetches a preview does no harm. The same name again, in any case, makes a
+further link for the same moderator, for a second device or after their sign-in
+has ended, and an earlier link of theirs that was never used stops working.
+
+The browser then holds a cookie, `educhan_mod`, that no script can read. It is
+`SameSite=Strict`, `Secure` over HTTPS, and sent to `/api/mod` alone, so what a
+moderator posts and reads on the site goes out without it. It lasts until 30
+days pass without the page being opened, or until they sign out. Removing a
+moderator ends every session of theirs, at their next request.
+
+These routes take the cookie and never the key, and every one of them wants an
+`X-Educhan-Mod` header, with any value, which another site cannot have a
+moderator's browser send. The queue and both decisions answer `401` to a browser
+that is not signed in.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/api/mod/session` | Sign in with a link — `{"link"}`, the part after the `#`; `403` if it was used, has run out or never was one |
+| `DELETE` | `/api/mod/session` | Sign out |
+| `GET` | `/api/mod/held` | What `/api/held` answers, `?reason=` included, but the first 100 posts, and with the `moderator`'s name |
+| `POST` | `/api/mod/held/{slug}/{no}/{post}/approve` | Publish a held post |
+| `POST` | `/api/mod/held/{slug}/{no}/{post}/reject` | Delete a held post, with its thread if it opened one; `409` once it is published |
+
+The page shows a post as plain text, with what the rules say to do about its
+kind, and asks once more before it publishes or deletes. A rejected post is gone
+for good, so where a threat could be real, or somebody may really be after a
+child, the page says to leave the post waiting and to tell whoever sent the link
+straight away. It does not show a held post's picture yet, so a post with one
+can only be rejected there. While it is on screen it asks every minute what is
+waiting.
+
+Three tables hold all of this. `mods` has the name whoever holds the key chose,
+and when the moderator was added and removed. `mod_sessions` has the SHA-256 of
+each link's and each cookie's secret, whose it is, and when it ends.
+`mod_actions` has who approved or rejected which post, by board, thread and post
+number, and when, the key's own decisions among them; not a word of the post,
+nor the rule it met. The log says what was done and not by whom. The nightly
+[sweep](#the-archive-sweeper) deletes ended links and sessions, decisions older
+than 90 days, and moderators removed that long ago.
 
 #### Board management
 
@@ -2130,7 +2199,7 @@ It loads the usual configuration, connects, applies any pending migrations,
 checks that the bucket answers when the media store is Cloud Storage, deletes
 every archived thread whose board's `archive_days` have passed — posts,
 attachment rows, and then the images and thumbnails in the media store — sees to
-the verification tables and the spent captcha answers (below), and exits. The
+the verification, captcha and moderators' tables (below), and exits. The
 exception is a thread with a held reply: that one leaves public view instead
 (`expired_at`; see [Held posts](#held-posts)) and is deleted by a later sweep
 once the reply is approved or deleted, the first that finds it past the board's
@@ -2287,12 +2356,17 @@ what went unanswered was a commit or the lock's release, which is longer than
 Cloud Run waits. A commit left unanswered is reported as failed, though the
 database may have applied it: the next start finds it recorded, or applies it.
 
+What is said here of the spent answers goes for the [moderators'
+tables](#the-moderators-page) too. Right after those answers, the sweep deletes
+ended links and sign-ins, decisions older than 90 days, and moderators removed
+that long ago.
+
 It logs one line of counts (threads, posts, attachments, files removed, failed,
 and missing, credentials rewritten, and spent captchas deleted) and nothing
 about which boards or threads went or what any credential says, and exits
 non-zero if the database fails, any file could not be removed or was missing,
 the rewrite or a vacuum — of either verification table or of `pg_statistic` —
-did not finish, or the spent answers' prune did not; the error it exits with
+did not finish, or either of those prunes did not; the error it exits with
 says why, giving every reason when more than one step failed, and names no file
 (`TestSweepErrorNamesEveryStepThatFailed`). It also refuses to run on a database
 a newer release has migrated (see below). It needs none of the web server's
@@ -2335,7 +2409,7 @@ make run     # go run ./cmd/server
 make sweep   # go run ./cmd/server -sweep, once: delete archived threads past their
              # archive period, rewrite and vacuum the verification tables, which
              # takes the database owner's privileges ("The archive sweeper" says
-             # more), and delete spent captcha answers past their day
+             # more), and delete spent captcha answers and old moderation records
 make build   # go build ./...
 make test    # go test ./... (integration tests need PostgreSQL; they skip without it)
 make check   # gofmt check, go vet, go test

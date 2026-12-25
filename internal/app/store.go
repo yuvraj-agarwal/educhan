@@ -869,7 +869,8 @@ type DeletedThread struct {
 
 // DeleteThread removes a thread with all of its posts and attachments. Rows go
 // with the thread through ON DELETE CASCADE; the blobs are the caller's to
-// remove once the transaction has committed.
+// remove once the transaction has committed. The held posts that go with it
+// are rejected by that, and recorded so.
 func (s *Store) DeleteThread(ctx context.Context, board Board, no int64) (DeletedThread, error) {
 	var deleted DeletedThread
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
@@ -894,6 +895,9 @@ func (s *Store) DeleteThread(ctx context.Context, board Board, no int64) (Delete
 			`SELECT count(*) FROM posts WHERE thread_id = $1`, threadID).Scan(&deleted.Posts); err != nil {
 			return err
 		}
+		if err := recordDecisions(ctx, tx, nil, modReject, threadID, 0); err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, `DELETE FROM threads WHERE id = $1`, threadID)
 		return err
 	})
@@ -911,28 +915,49 @@ type DeletedPost struct {
 	Images        []media.StoredImage
 }
 
-// DeletePost removes a single post from a thread. Deleting an opening post
-// deletes its thread, which is what an imageboard means by removing an OP.
+// DeletePost removes a single post from a thread, held or published, for the
+// moderation key. Deleting an opening post deletes its thread, which is what an
+// imageboard means by removing an OP.
 func (s *Store) DeletePost(ctx context.Context, board Board, threadNo, postNo int64) (DeletedPost, error) {
+	return s.deletePost(ctx, board, threadNo, postNo, nil)
+}
+
+// RejectHeld removes a held post for a moderator, as DeletePost does for the
+// key, and leaves a published one alone with errNotHeld.
+func (s *Store) RejectHeld(ctx context.Context, board Board, threadNo, postNo, by int64) (DeletedPost, error) {
+	return s.deletePost(ctx, board, threadNo, postNo, &by)
+}
+
+// deletePost removes a post for the moderator by, or for the moderation key
+// when by is nil. The key may delete any post and a moderator only a held one,
+// which is settled here, under the lock an approval has to take as well: of an
+// approval and a rejection arriving together the second finds what the first
+// did, so a post that has just been published is never deleted by a moderator
+// who still had it on screen as waiting.
+func (s *Store) deletePost(ctx context.Context, board Board, threadNo, postNo int64, by *int64) (DeletedPost, error) {
 	var deleted DeletedPost
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		var (
 			threadID int64
 			postID   int64
 			isOP     bool
+			held     bool
 		)
 		// Lock the thread so a concurrent reply cannot race the reply count.
 		err := tx.QueryRow(ctx, `
-			SELECT t.id, p.id, p.is_op
+			SELECT t.id, p.id, p.is_op, p.held_at IS NOT NULL
 			FROM threads t
 			JOIN posts p ON p.thread_id = t.id AND p.no = $3
 			WHERE t.board_id = $1 AND t.no = $2
-			FOR UPDATE OF t, p`, board.ID, threadNo, postNo).Scan(&threadID, &postID, &isOP)
+			FOR UPDATE OF t, p`, board.ID, threadNo, postNo).Scan(&threadID, &postID, &isOP, &held)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if by != nil && !held {
+			return errNotHeld
 		}
 
 		if isOP {
@@ -944,6 +969,9 @@ func (s *Store) DeletePost(ctx context.Context, board Board, threadNo, postNo in
 			if err != nil {
 				return err
 			}
+			if err := recordDecisions(ctx, tx, by, modReject, threadID, 0); err != nil {
+				return err
+			}
 			_, err = tx.Exec(ctx, `DELETE FROM threads WHERE id = $1`, threadID)
 			return err
 		}
@@ -951,6 +979,9 @@ func (s *Store) DeletePost(ctx context.Context, board Board, threadNo, postNo in
 		deleted.Images, err = attachedImages(ctx, tx,
 			`SELECT original_path, thumb_path FROM attachments WHERE post_id = $1`, postID)
 		if err != nil {
+			return err
+		}
+		if err := recordDecisions(ctx, tx, by, modReject, threadID, postID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM posts WHERE id = $1`, postID); err != nil {
@@ -1093,9 +1124,9 @@ func (s *Store) HeldReasons(ctx context.Context) (map[string]int, error) {
 	return counts, rows.Err()
 }
 
-// ApprovePost publishes a held post. It returns errNotFound when the board has
-// no such post in that thread, and errNotHeld when the post is already
-// published.
+// ApprovePost publishes a held post for the moderator by, or for the moderation
+// key when by is nil. It returns errNotFound when the board has no such post in
+// that thread, and errNotHeld when the post is already published.
 //
 // An approved reply takes its place in the thread by number, and the thread's
 // counters and last_post_at are recounted to include it. The thread is not
@@ -1110,7 +1141,7 @@ func (s *Store) HeldReasons(ctx context.Context) (map[string]int, error) {
 // posting takes them in (nextPostNo, then the thread): approving a thread
 // archives others, and taking a thread before the board here could deadlock
 // with a new thread doing the same.
-func (s *Store) ApprovePost(ctx context.Context, board Board, threadNo, postNo int64) (isOP bool, err error) {
+func (s *Store) ApprovePost(ctx context.Context, board Board, threadNo, postNo int64, by *int64) (isOP bool, err error) {
 	err = s.inTx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM boards WHERE id = $1 FOR NO KEY UPDATE`, board.ID); err != nil {
 			return fmt.Errorf("lock board: %w", err)
@@ -1134,6 +1165,9 @@ func (s *Store) ApprovePost(ctx context.Context, board Board, threadNo, postNo i
 		if !held {
 			return errNotHeld
 		}
+		if err := recordDecisions(ctx, tx, by, modApprove, threadID, postID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx,
 			`UPDATE posts SET held_at = NULL, held_reason = '' WHERE id = $1`, postID); err != nil {
 			return fmt.Errorf("approve post: %w", err)
@@ -1151,6 +1185,253 @@ func (s *Store) ApprovePost(ctx context.Context, board Board, threadNo, postNo i
 		return pruneThreads(ctx, tx, board)
 	})
 	return isOP, err
+}
+
+/* Moderators --------------------------------------------------------------- */
+
+// The two things that can become of a held post, as mod_actions records them.
+const (
+	modApprove = "approve"
+	modReject  = "reject"
+)
+
+// recordDecisions enters in the moderators' record the held posts that the
+// transaction is about to publish or delete: the one postID names, or every one
+// in the thread when it is zero. by is the moderator who decided them, or nil
+// for the moderation key. Everything that ends a post's wait goes through here
+// first, in the same transaction, so that each has one entry and nothing that
+// was not waiting has any.
+func recordDecisions(ctx context.Context, tx pgx.Tx, by *int64, action string, threadID, postID int64) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO mod_actions (mod_id, action, board, thread_no, post_no)
+		SELECT $1::bigint, $2::text, b.slug, t.no, p.no
+		FROM posts p
+		JOIN threads t ON t.id = p.thread_id
+		JOIN boards b ON b.id = t.board_id
+		WHERE p.thread_id = $3 AND ($4::bigint = 0 OR p.id = $4) AND p.held_at IS NOT NULL
+		ORDER BY p.no`, by, action, threadID, postID)
+	if err != nil {
+		return fmt.Errorf("record decision: %w", err)
+	}
+	return nil
+}
+
+// Moderator is who a browser is signed in as.
+type Moderator struct {
+	ID   int64
+	Name string
+}
+
+// ModeratorLink is a one-time link as it was made: whose it is, whether they
+// were added for it, and when it stops working.
+type ModeratorLink struct {
+	Moderator
+	New       bool
+	ExpiresAt time.Time
+}
+
+// modSessionEnd is when a browser used now is signed out if it is not used
+// again: the start of today, UTC, and thirty-one days, which is thirty days at
+// least. It is the same for every use on one day, so a session's row is written
+// once a day at most and says only the day.
+const modSessionEnd = `(date_trunc('day', now() AT TIME ZONE 'UTC') + interval '31 days') AT TIME ZONE 'UTC'`
+
+// LinkModerator makes a one-time link for the moderator of that name, adding
+// them when nobody has it. A link made for them earlier and not used stops
+// working, so only the newest one ever does.
+func (s *Store) LinkModerator(ctx context.Context, name string, linkHash []byte) (ModeratorLink, error) {
+	var link ModeratorLink
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		// On a name that is taken the update changes nothing. It is there to
+		// return that moderator's row, and to hold it, so that a removal comes
+		// before all of this or after it. added_at is this transaction's own
+		// time only on a row the transaction added.
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO mods (name) VALUES ($1)
+			ON CONFLICT (lower(name)) WHERE removed_at IS NULL DO UPDATE SET name = mods.name
+			RETURNING id, name, added_at = now()`, name).Scan(&link.ID, &link.Name, &link.New); err != nil {
+			return fmt.Errorf("add moderator: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM mod_sessions WHERE mod_id = $1 AND is_link`, link.ID); err != nil {
+			return fmt.Errorf("replace moderator link: %w", err)
+		}
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO mod_sessions (secret_hash, mod_id, is_link, expires_at)
+			VALUES ($1, $2, true, now() + interval '24 hours')
+			RETURNING expires_at`, linkHash, link.ID).Scan(&link.ExpiresAt); err != nil {
+			return fmt.Errorf("make moderator link: %w", err)
+		}
+		return nil
+	})
+	return link, err
+}
+
+// SignInModerator uses a one-time link up and signs a browser in under
+// sessionHash. It returns errNotFound when no such link is waiting: it was
+// used, replaced by a newer one or left for more than a day, its moderator has
+// been removed, or it was never made. replaces is the session the browser held
+// until now, or nil; that one ends, since nothing holds its secret any more.
+func (s *Store) SignInModerator(ctx context.Context, linkHash, sessionHash, replaces []byte) (Moderator, error) {
+	var mod Moderator
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		// Finding the link and deleting it are one statement, so of two
+		// browsers that open it together the second waits and finds it gone.
+		err := tx.QueryRow(ctx, `
+			DELETE FROM mod_sessions s USING mods m
+			WHERE s.secret_hash = $1 AND s.is_link AND s.expires_at > now()
+			  AND m.id = s.mod_id AND m.removed_at IS NULL
+			RETURNING m.id, m.name`, linkHash).Scan(&mod.ID, &mod.Name)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("use moderator link: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO mod_sessions (secret_hash, mod_id, is_link, expires_at)
+			VALUES ($1, $2, false, `+modSessionEnd+`)`, sessionHash, mod.ID); err != nil {
+			return fmt.Errorf("sign moderator in: %w", err)
+		}
+		return endModSession(ctx, tx, replaces)
+	})
+	return mod, err
+}
+
+// ModeratorBySession returns who the browser holding a session is signed in as,
+// or errNotFound when it is nobody: the session ended, or its moderator was
+// removed. That is asked of the moderator's own row every time, and not left to
+// the removal having deleted their sessions, because a sign-in committing as
+// the removal does can leave one behind.
+//
+// Being used puts a session's end off, and renewed says that it just has, which
+// is the browser's cue to keep its cookie that much longer.
+func (s *Store) ModeratorBySession(ctx context.Context, sessionHash []byte) (mod Moderator, renewed bool, err error) {
+	err = s.pool.QueryRow(ctx, `
+		SELECT m.id, m.name, s.expires_at < `+modSessionEnd+`
+		FROM mod_sessions s JOIN mods m ON m.id = s.mod_id
+		WHERE s.secret_hash = $1 AND NOT s.is_link AND s.expires_at > now() AND m.removed_at IS NULL`,
+		sessionHash).Scan(&mod.ID, &mod.Name, &renewed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Moderator{}, false, errNotFound
+	}
+	if err != nil {
+		return Moderator{}, false, fmt.Errorf("look up moderator session: %w", err)
+	}
+	if renewed {
+		if _, err := s.pool.Exec(ctx,
+			`UPDATE mod_sessions SET expires_at = `+modSessionEnd+` WHERE secret_hash = $1 AND NOT is_link`, sessionHash); err != nil {
+			return Moderator{}, false, fmt.Errorf("renew moderator session: %w", err)
+		}
+	}
+	return mod, renewed, nil
+}
+
+// SignOutModerator ends one browser's session, if there is one.
+func (s *Store) SignOutModerator(ctx context.Context, sessionHash []byte) error {
+	return s.inTx(ctx, func(tx pgx.Tx) error { return endModSession(ctx, tx, sessionHash) })
+}
+
+// endModSession deletes a signed-in browser's row. A link's is never deleted by
+// it: a browser that sent a link's secret as its cookie would use the link up.
+func endModSession(ctx context.Context, tx pgx.Tx, sessionHash []byte) error {
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM mod_sessions WHERE secret_hash = $1 AND NOT is_link`, sessionHash); err != nil {
+		return fmt.Errorf("end moderator session: %w", err)
+	}
+	return nil
+}
+
+// RemoveModerator ends a moderator's rights, and every session and link of
+// theirs, and returns their name; errNotFound when there is no such moderator
+// or they were removed already.
+func (s *Store) RemoveModerator(ctx context.Context, id int64) (name string, err error) {
+	err = s.inTx(ctx, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx,
+			`UPDATE mods SET removed_at = now() WHERE id = $1 AND removed_at IS NULL RETURNING name`, id).Scan(&name)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("remove moderator: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM mod_sessions WHERE mod_id = $1`, id); err != nil {
+			return fmt.Errorf("end the removed moderator's sessions: %w", err)
+		}
+		return nil
+	})
+	return name, err
+}
+
+// Moderators lists the moderators there are, in the order they were added.
+func (s *Store) Moderators(ctx context.Context) ([]ModeratorState, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT m.id, m.name, m.added_at,
+		       count(*) FILTER (WHERE NOT s.is_link), count(*) FILTER (WHERE s.is_link) > 0
+		FROM mods m
+		LEFT JOIN mod_sessions s ON s.mod_id = m.id AND s.expires_at > now()
+		WHERE m.removed_at IS NULL
+		GROUP BY m.id
+		ORDER BY m.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	mods := []ModeratorState{}
+	for rows.Next() {
+		var m ModeratorState
+		if err := rows.Scan(&m.ID, &m.Name, &m.AddedAt, &m.Browsers, &m.LinkWaiting); err != nil {
+			return nil, err
+		}
+		mods = append(mods, m)
+	}
+	return mods, rows.Err()
+}
+
+// ModActions lists the newest decisions, limit of them at most (at least one),
+// and how many there are in all.
+func (s *Store) ModActions(ctx context.Context, limit int) (actions []ModAction, total int, err error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT a.acted_at, coalesce(m.name, ''), a.action, a.board, a.thread_no, a.post_no, count(*) OVER ()
+		FROM mod_actions a
+		LEFT JOIN mods m ON m.id = a.mod_id
+		ORDER BY a.id DESC
+		LIMIT $1`, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	actions = []ModAction{}
+	for rows.Next() {
+		var a ModAction
+		if err := rows.Scan(&a.At, &a.By, &a.Action, &a.Board, &a.ThreadNo, &a.PostNo, &total); err != nil {
+			return nil, 0, err
+		}
+		actions = append(actions, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return actions, total, nil
+}
+
+// PruneModeration deletes the sessions and links that have ended or whose
+// moderator was removed, the decisions more than ninety days old, and then the
+// moderators removed that long ago whom no decision still kept names.
+func (s *Store) PruneModeration(ctx context.Context) error {
+	for _, query := range []string{
+		`DELETE FROM mod_sessions s USING mods m
+		 WHERE m.id = s.mod_id AND (s.expires_at <= now() OR m.removed_at IS NOT NULL)`,
+		`DELETE FROM mod_actions WHERE acted_at < now() - interval '90 days'`,
+		`DELETE FROM mods m WHERE m.removed_at < now() - interval '90 days'
+		 AND NOT EXISTS (SELECT 1 FROM mod_actions a WHERE a.mod_id = m.id)`,
+	} {
+		if _, err := s.pool.Exec(ctx, query); err != nil {
+			return fmt.Errorf("prune moderation: %w", err)
+		}
+	}
+	return nil
 }
 
 /* Archive sweep ------------------------------------------------------------ */
