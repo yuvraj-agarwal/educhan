@@ -1464,8 +1464,8 @@ between the two, and what has to stay true.
     strings (`TestTheModeratorsPageWritesNoMarkup`).
   - **Rejecting deletes the only copy of a post**, and a report to the police needs it.
     So the page's guidance on a threat and on grooming (`REASONS` in `mod.js`) opens
-    with leaving one that could be real where it is and telling whoever sent the link
-    (`TestTheModeratorsPageFitsTogether`).
+    with leaving one that could be real where it is, and any sexual talk with or about
+    a child, and telling whoever sent the link (`TestTheModeratorsPageFitsTogether`).
   - **It cannot show a held post's picture yet**, only say that there is one, and offers
     no way to approve such a post. Build that before uploads are switched on.
 - **Not built**: reports, and a place of their own in storage for held images. The app

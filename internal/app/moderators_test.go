@@ -1253,10 +1253,13 @@ func TestTheModeratorsPageFitsTogether(t *testing.T) {
 	}
 	// Rejecting deletes the only copy of a post, and the police may need one of
 	// these two, so what the page says of them starts with leaving it there.
-	for _, reason := range []string{holdThreat, holdGrooming} {
+	for reason, serious := range map[string]string{
+		holdThreat:   "Could it be real?",
+		holdGrooming: "Could someone really be after a child, or is there sexual talk with or about someone under 18?",
+	} {
 		about := jsBlock(t, block, "  "+reason+": {", "  },")
-		if !strings.Contains(about, "? Leave it here and tell whoever sent you your link straight away, because rejecting deletes it for good. ") {
-			t.Errorf("mod.js does not say to leave a post held for %q where it is when it could be real:\n%s", reason, about)
+		if !strings.Contains(about, serious+" Leave it here and tell whoever sent you your link straight away, because rejecting deletes it for good. ") {
+			t.Errorf("mod.js does not open with leaving a post held for %q where it is, after %q:\n%s", reason, serious, about)
 		}
 	}
 	if want := fmt.Sprintf(`/[0-9a-f]{%d}/`, 2*modSecretBytes); !strings.Contains(script, want) {
