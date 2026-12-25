@@ -24,7 +24,8 @@ const SETTLE_MS = 500;
 //
 // Rejecting deletes the only copy there is of a held post, and a report to the
 // police needs it, so a threat or an approach to a child that could be real is
-// left where it is. Taking a post down keeps it.
+// left where it is, and so is sexual talk with or about one. Taking a post down
+// keeps it.
 const KINDS = [
   {
     reported: "sexual",
@@ -53,7 +54,7 @@ const KINDS = [
   {
     held: "grooming",
     name: "Grooming",
-    help: "Could someone really be after a child? Leave it here and tell whoever sent you your link straight away, because rejecting deletes it for good. Otherwise, reject it if it asks to talk privately or meet, looks for someone young to talk to or date, or has any sexual talk with or about someone under 18. Approve it if the words only happen to look like that, such as a question about the age limit for an exam.",
+    help: "Could someone really be after a child, or is there sexual talk with or about someone under 18? Leave it here and tell whoever sent you your link straight away, because rejecting deletes it for good. Otherwise, reject it if it asks to talk privately or meet, or looks for someone young to talk to or date. Approve it if the words only happen to look like that, such as a question about the age limit for an exam.",
   },
   {
     reported: "contact",

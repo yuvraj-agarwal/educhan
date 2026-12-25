@@ -1280,9 +1280,12 @@ func TestTheModeratorsPageFitsTogether(t *testing.T) {
 		t.Helper()
 		return jsBlock(t, block, "    "+kind+",\n", "  },")
 	}
-	for _, reason := range []string{holdThreat, holdGrooming} {
-		if about := about(`held: "` + reason + `"`); !strings.Contains(about, "? Leave it here and tell whoever sent you your link straight away, because rejecting deletes it for good. ") {
-			t.Errorf("mod.js does not say to leave a post held for %q where it is when it could be real:\n%s", reason, about)
+	for reason, serious := range map[string]string{
+		holdThreat:   "Could it be real?",
+		holdGrooming: "Could someone really be after a child, or is there sexual talk with or about someone under 18?",
+	} {
+		if about := about(`held: "` + reason + `"`); !strings.Contains(about, serious+" Leave it here and tell whoever sent you your link straight away, because rejecting deletes it for good. ") {
+			t.Errorf("mod.js does not open with leaving a post held for %q where it is, after %q:\n%s", reason, serious, about)
 		}
 	}
 	for _, category := range []string{"sexual", "threat", "contact"} {
