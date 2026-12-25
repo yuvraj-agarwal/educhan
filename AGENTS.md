@@ -71,8 +71,10 @@ implemented. Bans and reports are not.
   development implementation that prints them to stdout.
 - `Dockerfile`, `cloudbuild.yaml`, `.gcloudignore`, `deploy/` — the container image, the
   Cloud Build config that builds and pushes it to Artifact Registry, what that build
-  uploads, and the Cloud Run service definition (`deploy/cloudrun/service.yaml`). All
-  documented in `deploy/README.md`.
+  uploads, the Cloud Run service definition (`deploy/cloudrun/service.yaml`), and two
+  scripts for whoever runs the site: `deploy/first-deploy.sh` deploys it and every
+  update, and `deploy/moderators.sh` adds, lists and removes its volunteer moderators.
+  All documented in `deploy/README.md`.
 - `.cursor/` — Cloud Agent environment (`environment.json` + `scripts/`).
 
 ## Canonical commands
@@ -2384,7 +2386,7 @@ curl -s -X POST localhost:8080/api/moderators -H 'X-Mod-Key: dev-mod-key' \
   so no proxy process and no code change. Details and the caveats in `deploy/README.md`.
 - Integration tests (`internal/app/api_test.go`, `internal/app/attachments_api_test.go`,
   `internal/app/moderation_test.go`, `internal/app/boards_test.go`,
-  `internal/app/moderators_test.go`,
+  `internal/app/moderators_test.go`, `internal/app/moderators_script_test.go`,
   `internal/app/archive_test.go`, `internal/app/imagelimit_test.go`,
   `internal/app/sweep_test.go`, `internal/app/poster_id_test.go`,
   `internal/app/verify_api_test.go`, `internal/app/verify_transport_test.go`,
