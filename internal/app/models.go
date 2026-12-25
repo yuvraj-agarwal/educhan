@@ -120,6 +120,30 @@ type HeldPost struct {
 	Attachment *Attachment `json:"attachment"`
 }
 
+// ModeratorState is a moderator as whoever holds the moderation key sees them:
+// how many browsers they are signed in on, and whether a link made for them is
+// still to be used.
+type ModeratorState struct {
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	AddedAt     time.Time `json:"added_at"`
+	Browsers    int       `json:"browsers"`
+	LinkWaiting bool      `json:"link_waiting"`
+}
+
+// ModAction is one entry of the moderators' record: what became of a held post,
+// when, and by whom, which is empty for the moderation key. Like the log it
+// names the post by its place, and says nothing of its words or of why it was
+// held.
+type ModAction struct {
+	At       time.Time `json:"at"`
+	By       string    `json:"by"`
+	Action   string    `json:"action"`
+	Board    string    `json:"board"`
+	ThreadNo int64     `json:"thread_no"`
+	PostNo   int64     `json:"post_no"`
+}
+
 // PostRef points at a post elsewhere on the same board, carrying enough context
 // for a client to build a link to it.
 type PostRef struct {

@@ -1022,6 +1022,16 @@ func TestEveryTableHasItsColumnsPinned(t *testing.T) {
 		// day in expires_at, a UTC midnight, has come. No time of asking or of
 		// answering.
 		"reveal_requests": {"asked_id", "asker_id", "expires_at", "sealed_for_asked", "sealed_for_asker", "state"},
+		// The volunteer moderators, by the name whoever holds the key gave them,
+		// and nothing about posters.
+		"mods": {"added_at", "id", "name", "removed_at"},
+		// Their one-time links and signed-in browsers: a hash of the secret each
+		// carries, whose it is, and when it ends, which for a browser is a
+		// midnight, so a row dates its last use only to the day.
+		"mod_sessions": {"expires_at", "is_link", "mod_id", "secret_hash"},
+		// Who approved or rejected which held post, by the post's place alone:
+		// not a word of it, nor the rule it met, nor anything about its poster.
+		"mod_actions": {"acted_at", "action", "board", "id", "mod_id", "post_no", "thread_no"},
 	}
 	for table, columns := range want {
 		if got := h.columns(table); strings.Join(got, ",") != strings.Join(columns, ",") {

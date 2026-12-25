@@ -120,7 +120,7 @@ func TestWebAssetsHaveNoInlineStylesOrScripts(t *testing.T) {
 	}
 
 	// The vendor exclusion must never quietly swallow the files that matter.
-	for _, want := range []string{"index.html", "app.js", "app.css"} {
+	for _, want := range []string{"index.html", "app.js", "app.css", "mod.html", "mod.js", "mod.css"} {
 		if !slices.Contains(scanned, want) {
 			t.Errorf("%s was not scanned; scanned %v", want, scanned)
 		}

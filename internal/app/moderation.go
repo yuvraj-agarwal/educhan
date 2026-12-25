@@ -10,9 +10,10 @@ import (
 	"github.com/yuvraj-agarwal/educhan/internal/media"
 )
 
-// Moderation is authenticated with a single shared secret rather than accounts:
-// enough to run a board from a script or an admin curl, and small enough that
-// replacing it with real janitor accounts later touches only this file.
+// Running the boards is authenticated with a single shared secret rather than
+// accounts, which is enough for a script or an admin curl. It opens everything
+// here, so it stays with whoever runs the server; the volunteers who only read
+// and decide the held posts sign in instead, each as themselves (moderators.go).
 //
 // The key is presented as either "Authorization: Bearer <key>" or
 // "X-Mod-Key: <key>". With no key configured the endpoints stay closed.
@@ -50,11 +51,18 @@ func presentedModKey(r *http.Request) string {
 	return ""
 }
 
-// modTarget resolves the board and thread number a moderation request names.
+// modTarget resolves the board and thread number that a request with the
+// moderation key names.
 func (a *App) modTarget(w http.ResponseWriter, r *http.Request) (Board, int64, bool) {
 	if !a.authorizeMod(w, r) {
 		return Board{}, 0, false
 	}
+	return a.threadTarget(w, r)
+}
+
+// threadTarget resolves the board and thread number a request names, whoever is
+// asking: its caller has settled that.
+func (a *App) threadTarget(w http.ResponseWriter, r *http.Request) (Board, int64, bool) {
 	board, ok := a.board(w, r)
 	if !ok {
 		return Board{}, 0, false
@@ -161,28 +169,44 @@ func (a *App) handleListHeld(w http.ResponseWriter, r *http.Request) {
 	if !a.authorizeMod(w, r) {
 		return
 	}
+	if queue, ok := a.heldQueue(w, r, heldQueueLimit); ok {
+		writeJSON(w, http.StatusOK, queue)
+	}
+}
+
+// heldQueue is the moderator queue as either way in answers it, limit posts of
+// it at most, writing the error response itself when it cannot be read.
+func (a *App) heldQueue(w http.ResponseWriter, r *http.Request, limit int) (map[string]any, bool) {
 	reason := r.URL.Query().Get("reason")
 	if reason != "" && !slices.Contains(holdReasons, reason) {
 		writeError(w, http.StatusBadRequest, "reason must be one of "+strings.Join(holdReasons, ", "))
-		return
+		return nil, false
 	}
-	held, total, err := a.store.HeldPosts(r.Context(), reason, heldQueueLimit)
+	held, total, err := a.store.HeldPosts(r.Context(), reason, limit)
 	if err != nil {
 		a.fail(w, r, err, "could not list held posts")
-		return
+		return nil, false
 	}
 	counts, err := a.store.HeldReasons(r.Context())
 	if err != nil {
 		a.fail(w, r, err, "could not count held posts")
-		return
+		return nil, false
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"posts": held, "total": total, "by_reason": counts})
+	return map[string]any{"posts": held, "total": total, "by_reason": counts}, true
 }
 
 // handleApprovePost publishes a held post. Rejecting one is deleting it, with
 // the DELETE routes, which work on held posts and threads like any other.
 func (a *App) handleApprovePost(w http.ResponseWriter, r *http.Request) {
-	board, no, ok := a.modTarget(w, r)
+	if a.authorizeMod(w, r) {
+		a.approvePost(w, r, nil)
+	}
+}
+
+// approvePost publishes the held post a request names, for the moderator by or,
+// when by is nil, for the moderation key.
+func (a *App) approvePost(w http.ResponseWriter, r *http.Request, by *int64) {
+	board, no, ok := a.threadTarget(w, r)
 	if !ok {
 		return
 	}
@@ -190,13 +214,14 @@ func (a *App) handleApprovePost(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	isOP, err := a.store.ApprovePost(r.Context(), board, no, post)
+	isOP, err := a.store.ApprovePost(r.Context(), board, no, post, by)
 	if err != nil {
 		a.fail(w, r, err, "could not approve post")
 		return
 	}
 	// Where, as every moderation record says, and never what: the reason it
-	// was held and the post's text stay out of the log.
+	// was held and the post's text stay out of the log. Who is in the
+	// moderators' own record (mod_actions), and not here.
 	a.log.Info("moderation", "action", "approve", "board", board.Slug, "thread", no, "post", post, "op", isOP)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"board":     board.Slug,
