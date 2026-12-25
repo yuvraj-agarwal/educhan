@@ -63,7 +63,8 @@ optional institutional verification badges are implemented. Bans are not.
   - `middleware.go` — logging, panic recovery, security headers, client IP.
   - `ratelimit.go` — per-client flood control, and the sweep that forgets expired entries.
   - `migrate.go` + `migrations/*.sql` — versioned migrations.
-  - `web/` — the embedded single-page UI (`index.html`, `app.css`, `app.js`, and
+  - `web/` — the embedded single-page UI (`index.html`, `app.css`, `app.js`,
+    `compose.js` with `compose.css` for the posting page's choice of topic, and
     `reveal.js` with `reveal.css` for the mutual reveal), the moderators' page
     (`mod.html`, `mod.css`, `mod.js`), plus third-party browser builds under `web/lib/`
     (highlight.js, KaTeX, ALTCHA's PBKDF2 worker).
@@ -441,12 +442,32 @@ properties and needs a browser check before the test changes.
   a picked file over it is taken off the form at once, and the picker's hint and the `413`
   notice name it through `uploadLimitText` — never a board, since no board has a limit of
   its own.
+- **The posting page** (`/post`, `renderCompose`; `compose.js` has the choice of topic).
+  It is the board's own form drawn with `formHTML`'s `compose`, sent through the one
+  `submit`, so every rule for a posting form holds there: one form on screen, one
+  `headers` line, drafts in `formDraft`. What differs is where the post goes: the board
+  is the topic chosen in the form, never one guessed, defaulted or remembered, and a press
+  with none chosen is refused unsent (`TestAPostGoesOnlyWhereItsReaderChose`). `?to=` only
+  chooses a topic that is in the list. Nothing typed is stored, or sent to look a topic
+  up: the topics come from `state.boards` (`TestComposeKeepsAndSendsNothing`). `/` and
+  `#` count only at the start of a word and never inside a block of markup, so `and/or`,
+  a web address, `>>>/math/` and `C#` stay text
+  (`TestTopicsAreReadOnlyWhereAWordStarts`); no lookbehind there, which older Safari
+  cannot read at all. Enter picks a topic only while one is marked, and is a new line
+  otherwise. The cursor goes to the message only for a press of Post
+  (`postPressed`, `TestPostTakesTheReaderToWrite`), since that starts the captcha's
+  puzzle. `postHere` answers the header's button on a page with a form: it sends what is
+  written on `/post`, but never stands in for a support panel's **Post anyway**, and
+  elsewhere warns once before leaving something half written. A field folded away
+  (`data-more-fields`) is opened by whatever points at it (`showMoreFields`).
 - **The captcha** (`/* Captcha */` in `app.js`, server side in `captcha.go`). `loadSite`
   reads `captcha` from `GET /api/site` into `state.site.captcha`, and a form's note on
   the check is drawn by its button only while that is on. The puzzle starts only on
   something done in or to a form that needs it, never on render: focus moving into a box
-  to write in, however it gets there (the `focusin` listener; a quote and the `/verify`
-  buttons put the focus there too; the badge box is not one), unticking the badge on a
+  to write in, however it gets there (the `focusin` listener; a quote, the `/verify`
+  buttons and a press of the header's Post button put the focus there too, but the
+  address `/post` opened, reloaded or gone Back to never does; the badge box is not one),
+  unticking the badge on a
   form whose tick stopped a puzzle or that already has something written or attached
   (`captchaBadgeToggled`, `captchaFormHasWriting`), the page taking a ticked badge out
   of a form on screen with something written or attached (`withdrawBadgeOption`, for the
