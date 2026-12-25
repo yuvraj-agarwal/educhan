@@ -881,7 +881,7 @@ What the run builds, all named so a later run finds it again:
 | --- | --- | --- |
 | Global address | `educhan-ip` | The IPv4 address the DNS records point at |
 | Serverless network endpoint group | `educhan-neg` (in `REGION`) | How the load balancer reaches the Cloud Run service |
-| Backend service | `educhan-backend` | `EXTERNAL_MANAGED`, request logging off, the Armor policy attached, and `Strict-Transport-Security: max-age=31536000` on every answer from the service |
+| Backend service | `educhan-backend` | `EXTERNAL_MANAGED`, request logging off, the Armor policy attached (unless there is none yet: "Without Cloud Armor", below), and `Strict-Transport-Security: max-age=31536000` on every answer from the service |
 | Cloud Armor policy | `educhan-edge` | One rule at priority 1000: more than 1200 requests a minute from one address get `429`. The script makes the rule where the policy has none and leaves one that is there as it stands, so a rule changed by hand stays changed; a run with `EDGE_RATE=n`, from 1 to 1000000, sets every part of the script's rule again, with `n` requests a minute, and takes it out of preview |
 | Certificates | `educhan-cert`, `educhan-cert-www` | Google-managed, one per name, so each goes live with its own DNS record |
 | SSL policy | `educhan-tls` | `MODERN`, TLS 1.2 and up |
@@ -1187,7 +1187,9 @@ limits first, and stops before it makes or deploys anything when
 `SECURITY_POLICIES` or `SECURITY_POLICY_RULES` is 0. Activating the full account
 is the thing to try. If a limit is still 0 an hour later, ask Google to raise it
 on the console's [Quotas page](https://console.cloud.google.com/iam-admin/quotas),
-to at least 1 and 2, which can take some days. To look for yourself:
+to at least 1 and 2, which can take some days. That page can refuse an account
+that has little history, and then [Google's sales
+team](https://cloud.google.com/contact) is the one to ask. To look for yourself:
 
 ```bash
 gcloud compute project-info describe --project PROJECT_ID \
@@ -1200,6 +1202,40 @@ with a quota error that names a limit of 0. That run stops with the site deploye
 and still at the address it had. The address it reserved for the load balancer
 stays reserved, and one that no forwarding rule uses is billed by the hour. A
 later run without `DOMAIN` notes it and says how to give it up safely.
+
+**Without Cloud Armor.** Where Google does not raise those limits yet, this
+builds everything else:
+
+```bash
+ALLOW_NO_ARMOR=1 DOMAIN=educhan.org bash deploy/first-deploy.sh YOUR_PROJECT_ID
+```
+
+It takes nothing away: where there is an allowance, the run is the same as one
+without it. The runs after it need no `ALLOW_NO_ARMOR`. Each of them reads the
+limits again, and the first that finds them above 0 makes the policy with its
+rule and attaches it. Until then every run ships its release and ends with a
+warning.
+
+What is missing meanwhile is the limit on how many requests one address can make.
+The app's own waits are about posting, and nothing in it limits reading
+([Flood control](../README.md#flood-control)). So one person with a script can
+make every page slow for as long as it runs, because the smallest database serves
+a few hundred reads a second at best. It costs money too. `--max-instances 4`
+caps the processor time, at about $9 a day, but not the data that is sent out,
+and a fast home line can draw some 1,000 GiB in a day, about $130 at the prices of
+December 2026. What Google's load balancer does by itself, with or without a
+policy, is absorb attacks on the network underneath.
+
+To stop such a flood, close the site. Google then answers every request with a
+`404`, and none of them reaches the app. The second command opens the site again:
+
+```bash
+REGION=asia-south1
+gcloud run services update educhan --region "$REGION" --ingress internal
+gcloud run services update educhan --region "$REGION" --ingress internal-and-cloud-load-balancing
+```
+
+While the first is in force the script stops at once and leaves the site closed.
 
 **Moving to another domain** is not a re-run, because the badge, the poster key
 and anything else a browser keeps belong to the address it was kept under, and

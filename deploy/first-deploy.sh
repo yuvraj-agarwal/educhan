@@ -20,6 +20,12 @@
 # the DNS records to add. Once the load balancer exists, later runs find it and
 # keep the service behind it without DOMAIN.
 #
+# Google can limit a project to no Cloud Armor policy at all. A run with DOMAIN
+# then stops before it makes anything, unless it has ALLOW_NO_ARMOR=1 as well:
+# that one builds the rest of the load balancer, warns that nothing limits how
+# many requests one address can make, and leaves the flood limit to the first
+# later run that finds an allowance for it.
+#
 # With ALERT_EMAILS it also has Google Cloud send an email when the content rules
 # hold a post for a moderator (deploy/README.md section 2.11). Later runs leave
 # that alert as it is without ALERT_EMAILS.
@@ -56,6 +62,10 @@ DOMAIN="${DOMAIN:-}"
 # there is left exactly as it stands. Set, every part of the rule is set again,
 # with this limit.
 EDGE_RATE="${EDGE_RATE:-}"
+# 1 lets a run build the load balancer without Cloud Armor where the project can
+# have none. It takes nothing away: where there can be a policy, the run makes it
+# as it would without this.
+ALLOW_NO_ARMOR="${ALLOW_NO_ARMOR:-}"
 # Who gets an email when a post is held: one address, or several with a comma
 # and no space between them. Unset, no alert is made, and one that is there is
 # left exactly as it stands. Set, the whole alert is made or put back, for these
@@ -79,6 +89,10 @@ fi
 # From 1 to 1000000, the largest count that a Cloud Armor throttle rule takes.
 if [[ -n "$EDGE_RATE" ]] && ! { matches "$EDGE_RATE" '^[1-9][0-9]{0,6}$' && ((EDGE_RATE <= 1000000)); }; then
   echo "EDGE_RATE must be a whole number of requests a minute, from 1 to 1000000, such as 1200 (not ${EDGE_RATE})." >&2
+  exit 2
+fi
+if [[ -n "$ALLOW_NO_ARMOR" && "$ALLOW_NO_ARMOR" != 1 ]]; then
+  echo "ALLOW_NO_ARMOR is 1 or left out (not ${ALLOW_NO_ARMOR})." >&2
   exit 2
 fi
 # At most 16, as many as one alert can write to.
@@ -444,20 +458,23 @@ if [[ -n "$DOMAIN" ]]; then
   # Cloud Armor's limits, read before anything is made. A project can have none
   # of it, as while its billing account is on the free trial, and the run would
   # then stop at the policy, far down: the site deployed, with no load balancer
-  # in front of it. Only a limit that reads 0 counts. One that can't be read, or
-  # that Google does not list, is left to that step to find out, and a site that
-  # is behind its load balancer gets its release whatever the limits say.
-  if [[ -z "$EDGE_DOMAIN" ]] && ! exists gcloud compute security-policies describe "$EDGE_POLICY" --global; then
-    armor_zero="$(gcloud compute project-info describe --flatten='quotas[]' \
+  # in front of it. Only a limit that reads 0 counts, and NO_ARMOR holds those.
+  # One that can't be read, or that Google does not list, is left to that step to
+  # find out. A site that is behind its load balancer gets its release whatever
+  # the limits say, and Cloud Armor's policy, where it has none yet, from the
+  # first run that finds an allowance.
+  NO_ARMOR=""
+  if ! exists gcloud compute security-policies describe "$EDGE_POLICY" --global; then
+    NO_ARMOR="$(gcloud compute project-info describe --flatten='quotas[]' \
       --format='value(quotas.metric,quotas.limit)' </dev/null 2>/dev/null |
       awk '($1 == "SECURITY_POLICIES" || $1 == "SECURITY_POLICY_RULES") && $2 != "" && $2 == 0 { print "  " $1 }' || true)"
-    if [[ -n "$armor_zero" ]]; then
+    if [[ -n "$NO_ARMOR" && -z "$ALLOW_NO_ARMOR" && -z "$EDGE_DOMAIN" ]]; then
       cat >&2 <<EOF
 
 The load balancer for ${DOMAIN} needs Cloud Armor, one policy with two rules,
 and Google's limit for this project is 0 on:
 
-${armor_zero}
+${NO_ARMOR}
 
 So this run stops here, before it makes or deploys anything. A billing account
 that is still on the free trial is the usual reason. Activate the full account
@@ -467,15 +484,32 @@ that is still on the free trial is the usual reason. Activate the full account
 
 If a limit is still 0 an hour later, ask Google to raise it, to 1 or more for
 SECURITY_POLICIES and to 2 or more for SECURITY_POLICY_RULES. That can take
-some days:
+some days, and where the page refuses, its sales team is the one to ask
+(https://cloud.google.com/contact):
 
   https://console.cloud.google.com/iam-admin/quotas?project=${PROJECT_ID}
 
-Then run this script again.
+Then run this script again. With ALLOW_NO_ARMOR=1 it builds the load balancer
+without Cloud Armor meanwhile, and a later run adds that once it can. Until
+then nothing limits how many requests one address can make: read what that
+means in deploy/README.md section 2.10 first.
 EOF
       if [[ "$INGRESS" != "$CLOSED" ]]; then
         echo "Without DOMAIN the script puts the site on a run.app address meanwhile." >&2
       fi
+      exit 1
+    fi
+    if [[ -n "$NO_ARMOR" && -n "$EDGE_RATE" ]]; then
+      cat >&2 <<EOF
+
+EDGE_RATE sets Cloud Armor's flood limit, and this project can have none yet:
+Google's limit for it is 0 on:
+
+${NO_ARMOR}
+
+So this run stops here, before it makes or deploys anything. Run it without
+EDGE_RATE.
+EOF
       exit 1
     fi
   fi
@@ -1043,6 +1077,7 @@ RUN_APP_CLOSED=""
 SEEN_WANTED=""
 SEEN_IN_FORCE=""
 ARMOR_NOTE=""
+ARMOR_FAILED=""
 CERTS_UNREAD=""
 CERT_STATE=""
 EDGE_ERROR=""
@@ -1093,6 +1128,8 @@ exceeded with a limit of 0, this project has no Cloud Armor allowance at all,
 which is reported for billing accounts still on the free trial. Activating the
 full account (console: Billing) is the fix to try, and the next is to ask for
 1 policy and 2 rules on the console's Quotas page. Then run this script again.
+With ALLOW_NO_ARMOR=1 it goes on without Cloud Armor (deploy/README.md section
+2.10 says what that means).
 
 $(site_meanwhile)
 EOF
@@ -1106,42 +1143,61 @@ safely.
 EOF
     fi
   }
-  exists gcloud compute security-policies describe "$EDGE_POLICY" --global ||
+  # The policy or its rule could not be made: the end of the run, unless it is
+  # one that may go on without.
+  armor_failed() {
+    if [[ -z "$ALLOW_NO_ARMOR" ]]; then
+      armor_quota_hint
+      exit 1
+    fi
+    ARMOR_FAILED=1
+    echo "Going on without it, as ALLOW_NO_ARMOR=1 says (there is a warning about it at the end)."
+  }
+  policy_there=""
+  if [[ -n "$NO_ARMOR" ]]; then
+    echo "Cloud Armor is left out: Google's limit for it is 0 here (there is a warning about it at the end)."
+  elif exists gcloud compute security-policies describe "$EDGE_POLICY" --global ||
     gcloud compute security-policies create "$EDGE_POLICY" --global \
-      --description="educhan: a flood limit per address" ||
-    { armor_quota_hint; exit 1; }
-  # The rule is made where the policy has none at priority 1000: on the first
-  # run, and again if someone has deleted it. Whether it is there is read from
-  # the policy's own list of rules, so that a read that fails stops the run
-  # and is not taken for a rule that is missing.
-  rule_priorities="$(must_read gcloud compute security-policies describe "$EDGE_POLICY" --global \
-    --format='value(rules[].priority)')"
-  rule_there=""
-  if grep -qx 1000 <<<"${rule_priorities//;/$'\n'}"; then
-    rule_there=1
-  fi
-  rate="${EDGE_RATE:-1200}"
-  rule_flags=(
-    --security-policy "$EDGE_POLICY"
-    --description "At most ${rate} requests a minute from one address"
-    --src-ip-ranges '*'
-    --action throttle --conform-action allow --exceed-action deny-429
-    --rate-limit-threshold-count "$rate" --rate-limit-threshold-interval-sec 60
-    --enforce-on-key IP
-  )
-  if [[ -z "$rule_there" ]]; then
-    gcloud compute security-policies rules create 1000 "${rule_flags[@]}" >/dev/null ||
-      { armor_quota_hint; exit 1; }
-    echo "Cloud Armor answers 429 past ${rate} requests a minute from one address."
+      --description="educhan: a flood limit per address"; then
+    policy_there=1
   else
-    # A rule that is there is left alone unless EDGE_RATE is set: a rule tuned
-    # by hand, in a flood say, outlives the next deploy whole. With EDGE_RATE
-    # the update names every part of the script's own rule, and takes the rule
-    # out of preview, in which it stops nothing: gcloud sends only what a
-    # command names, and Cloud Armor keeps the rest of the rule.
-    if [[ -n "$EDGE_RATE" ]]; then
-      gcloud compute security-policies rules update 1000 "${rule_flags[@]}" --no-preview >/dev/null || {
-        cat >&2 <<EOF
+    armor_failed
+  fi
+  if [[ -n "$policy_there" ]]; then
+    # The rule is made where the policy has none at priority 1000: on the first
+    # run, and again if someone has deleted it. Whether it is there is read from
+    # the policy's own list of rules, so that a read that fails stops the run
+    # and is not taken for a rule that is missing.
+    rule_priorities="$(must_read gcloud compute security-policies describe "$EDGE_POLICY" --global \
+      --format='value(rules[].priority)')"
+    rule_there=""
+    if grep -qx 1000 <<<"${rule_priorities//;/$'\n'}"; then
+      rule_there=1
+    fi
+    rate="${EDGE_RATE:-1200}"
+    rule_flags=(
+      --security-policy "$EDGE_POLICY"
+      --description "At most ${rate} requests a minute from one address"
+      --src-ip-ranges '*'
+      --action throttle --conform-action allow --exceed-action deny-429
+      --rate-limit-threshold-count "$rate" --rate-limit-threshold-interval-sec 60
+      --enforce-on-key IP
+    )
+    if [[ -z "$rule_there" ]]; then
+      if gcloud compute security-policies rules create 1000 "${rule_flags[@]}" >/dev/null; then
+        echo "Cloud Armor answers 429 past ${rate} requests a minute from one address."
+      else
+        armor_failed
+      fi
+    else
+      # A rule that is there is left alone unless EDGE_RATE is set: a rule tuned
+      # by hand, in a flood say, outlives the next deploy whole. With EDGE_RATE
+      # the update names every part of the script's own rule, and takes the rule
+      # out of preview, in which it stops nothing: gcloud sends only what a
+      # command names, and Cloud Armor keeps the rest of the rule.
+      if [[ -n "$EDGE_RATE" ]]; then
+        gcloud compute security-policies rules update 1000 "${rule_flags[@]}" --no-preview >/dev/null || {
+          cat >&2 <<EOF
 
 That update of Cloud Armor's rule 1000 failed (its error is above). If the
 error is about the rule itself, the rule may hold a setting made by hand that
@@ -1153,43 +1209,44 @@ has no flood limit at the edge:
 
 $(site_meanwhile)
 EOF
-        exit 1
-      }
-    fi
-    # The rule as it now stands, read back even after an update, which can
-    # leave in place a part that was set by hand. The expression comes last
-    # because it can hold a "|", and several lines.
-    rule="$(must_read gcloud compute security-policies rules describe 1000 --security-policy "$EDGE_POLICY" \
-      --format='value[separator="|"](action,rateLimitOptions.rateLimitThreshold.count,rateLimitOptions.rateLimitThreshold.intervalSec,rateLimitOptions.exceedAction,rateLimitOptions.conformAction,rateLimitOptions.enforceOnKey,preview,match.config.srcIpRanges.list(),match.expr.expression)')"
-    rule="${rule//$'\n'/ }"
-    IFS='|' read -r rule_action rule_count rule_interval rule_exceed rule_conform rule_key rule_preview rule_ranges rule_expr <<<"$rule"
-    # Is it a flood limit of the script's kind: every request counted by its
-    # address, 429 past the limit, and enforced? With EDGE_RATE it must also
-    # hold the limit just set.
-    rule_ok=""
-    if [[ "$rule_action" == throttle && "$rule_exceed" == "deny(429)" && "$rule_conform" == allow &&
-          "$rule_key" == IP && -n "$rule_count" && -n "$rule_interval" && "$rule_preview" != True &&
-          "$rule_ranges" == "*" && -z "$rule_expr" ]]; then
-      rule_ok=1
-    fi
-    if [[ -n "$EDGE_RATE" && ( "$rule_count" != "$rate" || "$rule_interval" != 60 ) ]]; then
-      rule_ok=""
-    fi
-    if [[ -n "$rule_ok" && -n "$EDGE_RATE" ]]; then
-      echo "Cloud Armor answers 429 past ${rate} requests a minute from one address."
-    elif [[ -n "$rule_ok" ]]; then
-      echo "Cloud Armor's rule is left as it stands: 429 past ${rule_count} requests in ${rule_interval} seconds from one address."
-    else
-      rule_scope="addresses ${rule_ranges:--}"
-      if [[ -n "$rule_expr" ]]; then
-        rule_scope="requests matching ${rule_expr}"
+          exit 1
+        }
       fi
-      ARMOR_NOTE="  action: ${rule_action:--}   limit: ${rule_count:--} requests in ${rule_interval:--} seconds   past it: ${rule_exceed:--}   under it: ${rule_conform:--}
-  counted by: ${rule_key:--}   preview: ${rule_preview:--}   applies to: ${rule_scope}"
-      if [[ -n "$EDGE_RATE" ]]; then
-        echo "Cloud Armor took the change, but rule 1000 is still not the script's own (there is a note about it at the end)."
+      # The rule as it now stands, read back even after an update, which can
+      # leave in place a part that was set by hand. The expression comes last
+      # because it can hold a "|", and several lines.
+      rule="$(must_read gcloud compute security-policies rules describe 1000 --security-policy "$EDGE_POLICY" \
+        --format='value[separator="|"](action,rateLimitOptions.rateLimitThreshold.count,rateLimitOptions.rateLimitThreshold.intervalSec,rateLimitOptions.exceedAction,rateLimitOptions.conformAction,rateLimitOptions.enforceOnKey,preview,match.config.srcIpRanges.list(),match.expr.expression)')"
+      rule="${rule//$'\n'/ }"
+      IFS='|' read -r rule_action rule_count rule_interval rule_exceed rule_conform rule_key rule_preview rule_ranges rule_expr <<<"$rule"
+      # Is it a flood limit of the script's kind: every request counted by its
+      # address, 429 past the limit, and enforced? With EDGE_RATE it must also
+      # hold the limit just set.
+      rule_ok=""
+      if [[ "$rule_action" == throttle && "$rule_exceed" == "deny(429)" && "$rule_conform" == allow &&
+            "$rule_key" == IP && -n "$rule_count" && -n "$rule_interval" && "$rule_preview" != True &&
+            "$rule_ranges" == "*" && -z "$rule_expr" ]]; then
+        rule_ok=1
+      fi
+      if [[ -n "$EDGE_RATE" && ( "$rule_count" != "$rate" || "$rule_interval" != 60 ) ]]; then
+        rule_ok=""
+      fi
+      if [[ -n "$rule_ok" && -n "$EDGE_RATE" ]]; then
+        echo "Cloud Armor answers 429 past ${rate} requests a minute from one address."
+      elif [[ -n "$rule_ok" ]]; then
+        echo "Cloud Armor's rule is left as it stands: 429 past ${rule_count} requests in ${rule_interval} seconds from one address."
       else
-        echo "Cloud Armor's rule is left as it stands (there is a note about it at the end)."
+        rule_scope="addresses ${rule_ranges:--}"
+        if [[ -n "$rule_expr" ]]; then
+          rule_scope="requests matching ${rule_expr}"
+        fi
+        ARMOR_NOTE="  action: ${rule_action:--}   limit: ${rule_count:--} requests in ${rule_interval:--} seconds   past it: ${rule_exceed:--}   under it: ${rule_conform:--}
+  counted by: ${rule_key:--}   preview: ${rule_preview:--}   applies to: ${rule_scope}"
+        if [[ -n "$EDGE_RATE" ]]; then
+          echo "Cloud Armor took the change, but rule 1000 is still not the script's own (there is a note about it at the end)."
+        else
+          echo "Cloud Armor's rule is left as it stands (there is a note about it at the end)."
+        fi
       fi
     fi
   fi
@@ -1205,10 +1262,11 @@ EOF
   fi
   # On every run, not only the first: request logging off, since each entry
   # holds the visitor's address and the time (deploy/README.md section 2.8);
-  # the Armor policy attached; and HSTS on the service's answers, so a browser
-  # that has been to the site once asks for https:// from then on. The flag
-  # replaces the backend's whole list of response headers, so any other header
-  # that someone added there is read first and sent back with this one.
+  # the Armor policy attached, where there is one; and HSTS on the service's
+  # answers, so a browser that has been to the site once asks for https:// from
+  # then on. The flag replaces the backend's whole list of response headers, so
+  # any other header that someone added there is read first and sent back with
+  # this one.
   held_headers="$(must_read gcloud compute backend-services describe "$EDGE_BACKEND" --global \
     --flatten='customResponseHeaders[]' --format='value(customResponseHeaders)')"
   held_headers="$(grep -iv '^strict-transport-security:' <<<"$held_headers" || true)"
@@ -1219,7 +1277,7 @@ EOF
     fi
   done <<<"$held_headers"
   gcloud compute backend-services update "$EDGE_BACKEND" --global \
-    --no-enable-logging --security-policy "$EDGE_POLICY" "${response_headers[@]}" >/dev/null
+    --no-enable-logging ${policy_there:+--security-policy "$EDGE_POLICY"} "${response_headers[@]}" >/dev/null
 
   # One certificate per name, so either goes live as soon as its own DNS
   # record does, whatever the other's is doing.
@@ -1712,6 +1770,31 @@ NOTE: the load balancer's certificates could not be read just now, so this run
 did not check them. Every one should be ACTIVE:
 
   gcloud compute ssl-certificates list --global
+EOF
+fi
+if [[ -n "$DOMAIN" && -n "${NO_ARMOR}${ARMOR_FAILED}" ]]; then
+  if [[ -n "$NO_ARMOR" ]]; then
+    why_no_armor="Cloud Armor would, and Google's limit for it is 0 on this project:
+
+${NO_ARMOR}"
+  else
+    why_no_armor="Cloud Armor would, and its policy or rule could not be made: the error is
+further up."
+  fi
+  cat >&2 <<EOF
+
+WARNING: nothing in front of this site limits how many requests one address can
+make. ${why_no_armor}
+
+So one person can slow the site for everyone and run up what it costs. Closing
+the site stops that (deploy/README.md section 2.10 has the way back):
+
+  gcloud run services update ${SERVICE} --project ${PROJECT_ID} --region ${REGION} --ingress internal
+
+To have the limit, ask Google for 1 policy and 2 rules. The next run of this
+script after that adds it by itself:
+
+  https://console.cloud.google.com/iam-admin/quotas?project=${PROJECT_ID}
 EOF
 fi
 if [[ -n "$ARMOR_NOTE" && -n "$EDGE_RATE" ]]; then
