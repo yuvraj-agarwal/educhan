@@ -64,8 +64,8 @@ func TestEveryPostHasAReportButton(t *testing.T) {
 		`aria-haspopup="dialog" aria-label="Report post ${post.no}">Report</button>`
 	_, tools, _ := strings.Cut(post, "\n  head.push(`<span class=\"post-tools\">")
 	tools, _, _ = strings.Cut(tools, "</span>`);\n")
-	if !strings.Contains(squash(tools), button) {
-		t.Errorf("postHTML does not give every post, on a line of its own that nothing decides about, the button\n%s", button)
+	if !strings.HasSuffix(squash(tools), "</a> "+button) {
+		t.Errorf("postHTML does not give every post, right after its number and with nothing deciding about it, the button\n%s", button)
 	}
 	if n := strings.Count(withoutComments(script), "data-report="); n != 1 {
 		t.Errorf("app.js writes a Report button in %d places; want one, in postHTML", n)
@@ -163,6 +163,17 @@ func TestAReportSaysNothingAboutWhoSendsIt(t *testing.T) {
 			t.Errorf("the page's reports have something to do with %q", banned)
 		}
 	}
+}
+
+// A reader who closes the dialog while the anti-spam puzzle is still being
+// solved has called their report off, and it is not sent. Cancel can be pressed
+// until then, and not while a report is on its way.
+func TestAReportCalledOffIsNotSent(t *testing.T) {
+	inOrder(t, "sendReport", squash(withoutComments(jsFunction(t, appScript(t), "sendReport"))),
+		"const onScreen = () => reporting === sent && reportDialog.open;",
+		`const sending = (solving) => { button.textContent = solving ? "Checking…" : "Sending…"; cancel.disabled = !solving; };`,
+		"const said = await sendWithCaptcha( () => state.site.captcha, (answer) => {",
+		"}, sending, onScreen );")
 }
 
 // A report that hid its post takes it off the page too: the post alone, or the

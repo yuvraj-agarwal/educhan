@@ -1304,8 +1304,9 @@ func TestTheModeratorsPageFitsTogether(t *testing.T) {
 		t.Error("mod.js has a card without a link to the post itself")
 	}
 
-	// Each decision goes to a route there is, and each route has one. None is said
-	// to delete anything, because nothing a moderator does deletes a post.
+	// Each button decides what it says, each decision goes to a route there is, and
+	// each route has one. None is said to delete anything, because nothing a
+	// moderator does deletes a post.
 	decisions := jsBlock(t, script, "const DECISIONS = {", "};")
 	if found := regexp.MustCompile(`(?i)delet\w*|for good`).FindString(decisions); found != "" {
 		t.Errorf("mod.js says %q of a decision, and a moderator deletes nothing:\n%s", found, decisions)
@@ -1314,14 +1315,21 @@ func TestTheModeratorsPageFitsTogether(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var there, used []string
+	var there, used, does []string
 	for _, match := range regexp.MustCompile(`"POST /api/mod/(held|reports)/\{slug\}/\{no\}/\{post\}/([\w-]+)"`).FindAllStringSubmatch(string(routes), -1) {
 		there = append(there, match[1]+" "+match[2])
 	}
-	for _, match := range regexp.MustCompile("`/api/mod/(held|reports)/\\$\\{place\\}/([\\w-]+)`").FindAllStringSubmatch(decisions, -1) {
-		if decision := match[1] + " " + match[2]; !slices.Contains(used, decision) {
+	for _, match := range regexp.MustCompile("(?s)label: \"([^\"]+)\".*?`/api/mod/(held|reports)/\\$\\{place\\}/([\\w-]+)`").
+		FindAllStringSubmatch(decisions, -1) {
+		decision := match[2] + " " + match[3]
+		does = append(does, match[1]+": "+decision)
+		if !slices.Contains(used, decision) {
 			used = append(used, decision)
 		}
+	}
+	if want := []string{"Approve: held approve", "Reject: held reject", "Leave it up: reports keep", "Put it back: reports keep",
+		"Take it down: reports take-down", "Put it back: held put-back"}; !slices.Equal(does, want) {
+		t.Errorf("the buttons of mod.js decide %q, want %q", does, want)
 	}
 	slices.Sort(there)
 	slices.Sort(used)
@@ -1331,6 +1339,42 @@ func TestTheModeratorsPageFitsTogether(t *testing.T) {
 
 	if want := fmt.Sprintf(`/[0-9a-f]{%d}/`, 2*modSecretBytes); !strings.Contains(script, want) {
 		t.Errorf("mod.js no longer looks for a link's secret with %s", want)
+	}
+}
+
+// The button that decides stands where the one that only asked stood, so it takes
+// no press for a moment after it is drawn: a double press would decide the post.
+func TestADoublePressDecidesNothing(t *testing.T) {
+	script := modPageFile(t, "mod.js")
+	inOrder(t, "a card", squash(withoutComments(jsFunction(t, script, "cardFor"))),
+		"decision = decisionsFor(now)[choice.dataset.do]; askedAt = performance.now();",
+		`button("confirm").addEventListener("click", async () => { if (performance.now() - askedAt < SETTLE_MS) return;`,
+		`await call("POST", decision.path(place));`)
+	if !strings.Contains(script, "\nconst SETTLE_MS = 500;\n") {
+		t.Error("mod.js no longer waits half a second before a decision can be pressed")
+	}
+}
+
+// Nobody is told to keep a copy of a post, or to describe one to somebody else:
+// having some of them is a crime, and the post's own address is enough.
+func TestModeratorsAreToldToCopyNoPost(t *testing.T) {
+	page := squash(modPageFile(t, "mod.html"))
+	const never = "Never copy a post or take a picture of it: its board and number are enough."
+	if !strings.Contains(page, never) {
+		t.Errorf("mod.html does not say %q", never)
+	}
+	for name, text := range map[string]string{
+		"mod.html": strings.Replace(page, never, "", 1),
+		"mod.js":   squash(withoutComments(modPageFile(t, "mod.js"))),
+	} {
+		if found := regexp.MustCompile(`(?i)\bscreen ?(?:shot|grab)|\bphoto|\bpicture of (?:it|the post)\b|\b(?:keep|save|copy|send|download)\b[^.]{0,30}\b(?:copy|post|words)\b`).
+			FindString(text); found != "" {
+			t.Errorf("%s says %q, and may have a moderator keep a copy of a post", name, found)
+		}
+	}
+	if about := jsBlock(t, modPageFile(t, "mod.js"), "    reported: \"child_abuse\",\n", "  },"); !strings.Contains(about,
+		"Give them its board and number, and don't describe it.") {
+		t.Errorf("mod.js does not say what to pass on about a post reported as child abuse:\n%s", about)
 	}
 }
 
@@ -1349,15 +1393,21 @@ func TestTheModeratorsPageSaysHowLongEverythingIsKept(t *testing.T) {
 			t.Errorf("mod.html does not say %q", sentence)
 		}
 	}
-	if !strings.Contains(script, "You can undo that for "+inDays(undoFor)+".") {
-		t.Errorf("mod.js does not say, where it asks, that a removal can be undone for %s", inDays(undoFor))
+	if n := strings.Count(script, "? You can undo that for "+inDays(undoFor)+".`"); n != 2 {
+		t.Errorf("mod.js says in %d questions that a removal can be undone for %s, want both", n, inDays(undoFor))
 	}
-	// A sign-in lasts 30 days, which mod.html says as well.
-	known := []string{inDays(undoFor), inDays(removedKeptFor), inDays(decisionsKeptFor), "30 days"}
-	for _, text := range []string{script, page} {
-		for _, said := range regexp.MustCompile(`\d+\s+days`).FindAllString(text, -1) {
-			if !slices.Contains(known, strings.Join(strings.Fields(said), " ")) {
-				t.Errorf("the page says %q, which is none of %q", said, known)
+	// mod.js speaks of undoing alone. A sign-in lasts 30 days, which mod.html says
+	// as well.
+	for _, c := range []struct {
+		name, text string
+		known      []string
+	}{
+		{"mod.js", script, []string{inDays(undoFor)}},
+		{"mod.html", page, []string{inDays(undoFor), inDays(removedKeptFor), inDays(decisionsKeptFor), "30 days"}},
+	} {
+		for _, said := range regexp.MustCompile(`\d+\s+days`).FindAllString(c.text, -1) {
+			if !slices.Contains(c.known, strings.Join(strings.Fields(said), " ")) {
+				t.Errorf("%s says %q, which is none of %q", c.name, said, c.known)
 			}
 		}
 	}

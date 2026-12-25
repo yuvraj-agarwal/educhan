@@ -493,7 +493,8 @@ func TestATakenDownPostIsInNoPublicViewUntilItIsPutBack(t *testing.T) {
 	asha := h.volunteer("Asha")
 
 	// A thread that stays, with a reply in it to take down: it has a picture,
-	// it quotes a post, and another quotes it.
+	// it quotes a post, and another quotes it. A reply in the thread that goes
+	// quotes that same post, and is quoted from here in its turn.
 	stays := h.createThread("down", "staying", "", "a thread that stays")
 	quoted := h.reply("down", stays.ThreadNo, "", "a reply to be quoted", false)
 	upload := func(path, body, subject string) createdPost {
@@ -509,7 +510,8 @@ func TestATakenDownPostIsInNoPublicViewUntilItIsPutBack(t *testing.T) {
 	// A thread to take down by its opening post, with a picture in that and one
 	// in a reply nobody reports; and a thread to take down out of the archive.
 	goes := upload(threadsPath("down"), "markergoes", "markersubject")
-	inside := upload(repliesPath("down", goes.ThreadNo), "markerinside", "")
+	inside := upload(repliesPath("down", goes.ThreadNo), fmt.Sprintf(">>%d\nmarkerinside", quoted.No), "")
+	across := h.reply("down", stays.ThreadNo, "", fmt.Sprintf(">>%d quoting the other thread", inside.No), true)
 	old := h.createThread("down", "", "", "markerold")
 	h.archiveThread("down", old.ThreadNo, time.Hour)
 	last := h.createThread("down", "", "", "the newest thread")
@@ -531,6 +533,20 @@ func TestATakenDownPostIsInNoPublicViewUntilItIsPutBack(t *testing.T) {
 		if !strings.Contains(before, shown) {
 			t.Fatalf("before anything was taken down no view shows %q", shown)
 		}
+	}
+	// links counts the links that three posts of the thread that stays have to
+	// others and from others.
+	links := func() (found []int) {
+		t.Helper()
+		for _, p := range fetchThread(t, h, "down", stays.ThreadNo).Posts {
+			if p.No == quoted.No || p.No == quoting.No || p.No == across.No {
+				found = append(found, len(p.Quotes)+len(p.Backlinks))
+			}
+		}
+		return found
+	}
+	if got := links(); !slices.Equal(got, []int{2, 1, 1}) {
+		t.Fatalf("before anything was taken down the three posts have %v links, want 2, 1 and 1", got)
 	}
 	withoutReply := fetchThread(t, h, "down", stays.ThreadNo).Thread
 	withoutReply.Replies--
@@ -577,10 +593,8 @@ func TestATakenDownPostIsInNoPublicViewUntilItIsPutBack(t *testing.T) {
 	if got, want := fmt.Sprintf("%+v", stayed.Thread), fmt.Sprintf("%+v", withoutReply); got != want {
 		t.Errorf("the thread is now\n%s\nwant\n%s", got, want)
 	}
-	for _, p := range stayed.Posts {
-		if p.No == quoted.No && len(p.Backlinks) != 0 || p.No == quoting.No && len(p.Quotes) != 0 {
-			t.Errorf("post %d still links to the reply: %+v %+v", p.No, p.Quotes, p.Backlinks)
-		}
+	if got := links(); !slices.Equal(got, []int{0, 0, 0}) {
+		t.Errorf("the three posts still have %v links to what is hidden, want none", got)
 	}
 	// No picture is served to a reader, those of a hidden thread's replies
 	// included, and whoever holds the key still gets every one.

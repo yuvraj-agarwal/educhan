@@ -300,6 +300,45 @@ func TestARemovedPostIsPutBackOnlyOnPurpose(t *testing.T) {
 	}
 }
 
+// A thread's counts are taken again as it comes into view: while the filter held
+// it, its opening post counted for nothing, and what was removed from a thread
+// that was out of sight is not in it any more.
+func TestAThreadComesIntoViewWithItsCountsRight(t *testing.T) {
+	h := modServer(t)
+	h.addBoard("count")
+	asha := h.volunteer("Asha")
+	requireCounts := func(what string, threadNo int64, replies, images int) {
+		t.Helper()
+		thread := fetchThread(t, h, "count", threadNo)
+		if thread.Replies != replies || thread.Images != images || len(thread.Posts) != replies+1 ||
+			!thread.LastPostAt.Equal(thread.Posts[replies].CreatedAt) {
+			t.Errorf("%s: %d replies, %d pictures, the last post at %v, and the posts %+v; want %d and %d, and the time of the last one",
+				what, thread.Replies, thread.Images, thread.LastPostAt, thread.Posts, replies, images)
+		}
+	}
+
+	status, out := h.uploadMap(threadsPath("count"), map[string]string{"body": "kys"}, "a.png", pngBytes(t, 12, 12))
+	requireHeld(t, status, out, "count", 0)
+	held := h.heldQueue()[0]
+	if status, out := asha.decide("approve", "count", held.ThreadNo, held.No); status != http.StatusOK {
+		t.Fatalf("approve: status %d (%v)", status, out)
+	}
+	requireCounts("approved", held.ThreadNo, 0, 1)
+
+	thread := h.imageThread("count", "an opening post with a picture")
+	h.picture("count", thread.ThreadNo, "a reply that stays")
+	removed := h.picture("count", thread.ThreadNo, "a reply that is removed")
+	requireCounts("before", thread.ThreadNo, 2, 3)
+	h.takenDown(asha, "count", thread.ThreadNo, thread.No, "spam")
+	if status, out := h.keyDecides("remove", "count", thread.ThreadNo, removed.No); status != http.StatusOK {
+		t.Fatalf("removing a reply from a hidden thread: status %d (%v)", status, out)
+	}
+	if status, out := asha.decide("put-back", "count", thread.ThreadNo, thread.No); status != http.StatusOK {
+		t.Fatalf("put back: status %d (%v)", status, out)
+	}
+	requireCounts("put back", thread.ThreadNo, 1, 2)
+}
+
 // An approval that arrives while a rejection is under way waits for it, finds
 // the post removed, and leaves it so.
 func TestAnApprovalFindsWhatARejectionJustDid(t *testing.T) {
@@ -659,9 +698,13 @@ func TestAThreadPastItsDaysKeepsOnlyWhatWasRemoved(t *testing.T) {
 			h := modServer(t)
 			h.addBoard("trim")
 			asha := h.volunteer("Asha")
-			subject := func(threadNo int64) string {
+			// tells is what a thread's own row says about the posts in it.
+			tells := func(threadNo int64) string {
 				t.Helper()
-				return collect[string](h, `SELECT subject FROM threads WHERE no = $1`, threadNo)[0]
+				return collect[string](h, `
+					SELECT concat_ws(' ', subject, reply_count, image_count,
+					                 CASE WHEN last_post_at > created_at THEN 'and a last post' END)
+					FROM threads WHERE no = $1`, threadNo)[0]
 			}
 			made := func(what string) createdPost {
 				t.Helper()
@@ -710,13 +753,15 @@ func TestAThreadPastItsDaysKeepsOnlyWhatWasRemoved(t *testing.T) {
 			sweep(SweepReport{Threads: 1, Posts: 6, Attachments: 3, BlobsRemoved: 6})
 			stored("after the first sweep", append(slices.Clone(kept), waits.No, waits.No+1, removed, unread.No)...)
 			for _, op := range replies {
-				if got := subject(op.ThreadNo); got != "" {
-					t.Errorf("the subject of a thread whose opening post is gone is still %q", got)
+				if got := tells(op.ThreadNo); got != " 0 0" {
+					t.Errorf("a thread whose published posts are gone still says %q, want no subject and no posts", got)
 				}
 			}
-			for _, op := range []createdPost{whole, waits} {
-				if subject(op.ThreadNo) == "" {
-					t.Errorf("thread %d is kept whole and has lost its subject", op.ThreadNo)
+			for op, want := range map[createdPost]string{
+				whole: "opening post removed 1 1 and a last post", waits: "a reply nobody has read 1 1 and a last post",
+			} {
+				if got := tells(op.ThreadNo); got != want {
+					t.Errorf("a thread that is kept whole says %q, want %q", got, want)
 				}
 			}
 			if archive := fetchArchive(t, h, "trim"); len(archive.Threads) != 0 {

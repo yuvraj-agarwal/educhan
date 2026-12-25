@@ -3,12 +3,15 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // legalHold has whoever holds the key put a post under a legal hold (POST) or
@@ -394,6 +397,35 @@ func TestTheRecordKeepsWhatWasDecidedAboutAPostUnderALegalHold(t *testing.T) {
 	sweep("with the hold lifted")
 	if got := h.storedPosts("paper"); !slices.Equal(got, []int64{thread.No, held.No, free.No}) {
 		t.Errorf("the board has %v, want all three posts, whose own time is not over", got)
+	}
+}
+
+// The database holds two of these rules by itself, against code that forgets
+// them one day: a post under a legal hold cannot be deleted, by itself or with
+// its thread or its board, and one that was removed cannot be brought into view
+// as if it had not been.
+func TestTheDatabaseRefusesWhatWouldLoseOrShowARemovedPost(t *testing.T) {
+	h := modServer(t)
+	h.addBoard("guard")
+	thread := h.createThread("guard", "", "", "op")
+	marked := h.reply("guard", thread.ThreadNo, "", "a reply the police need", false)
+	h.marked("guard", thread.ThreadNo, marked.No)
+	removed := h.reply("guard", thread.ThreadNo, "", "a reply that was removed", false)
+	h.keyDecides("remove", "guard", thread.ThreadNo, removed.No)
+	for _, change := range []struct {
+		what, query string
+		no          int64
+		constraint  string
+	}{
+		{"deleting a post under a legal hold", `DELETE FROM posts WHERE no = $1`, marked.No, "legal_holds_post_id_fkey"},
+		{"deleting its thread", `DELETE FROM threads WHERE no = $1`, thread.ThreadNo, "legal_holds_post_id_fkey"},
+		{"deleting its board", `DELETE FROM boards WHERE id = (SELECT board_id FROM posts WHERE no = $1)`, marked.No, "legal_holds_post_id_fkey"},
+		{"showing a removed post", `UPDATE posts SET held_at = NULL, held_reason = '' WHERE no = $1`, removed.No, "posts_removed_hidden"},
+	} {
+		_, err := h.app.pool.Exec(context.Background(), change.query, change.no)
+		if refusal := (*pgconn.PgError)(nil); !errors.As(err, &refusal) || refusal.ConstraintName != change.constraint {
+			t.Errorf("%s: %v, want it refused by %s", change.what, err, change.constraint)
+		}
 	}
 }
 
