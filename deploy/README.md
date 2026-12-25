@@ -1178,13 +1178,28 @@ it carries, about a cent per GiB in each direction. The certificates, the SSL
 policy and the address, while a forwarding rule uses it, cost nothing extra.
 Prices move: Google's pricing pages for [Cloud Load
 Balancing](https://cloud.google.com/load-balancing/pricing) and [Cloud
-Armor](https://cloud.google.com/armor/pricing) have the current ones. A
-billing account still in its free trial can have no Cloud Armor allowance at
-all. The policy then fails with a quota error that names a limit of 0, and the
-script stops there, with the site still at the address it had; activating the
-full account is the thing to try. The address that run reserved stays
-reserved, and one that no forwarding rule uses is billed by the hour. A later
-run without `DOMAIN` notes it and says how to give it up safely.
+Armor](https://cloud.google.com/armor/pricing) have the current ones.
+
+**A Cloud Armor limit of 0.** A billing account still in its free trial can have
+no Cloud Armor allowance at all, and the load balancer needs one policy with two
+rules. So while there is no load balancer yet, the script reads the project's
+limits first, and stops before it makes or deploys anything when
+`SECURITY_POLICIES` or `SECURITY_POLICY_RULES` is 0. Activating the full account
+is the thing to try. If a limit is still 0 an hour later, ask Google to raise it
+on the console's [Quotas page](https://console.cloud.google.com/iam-admin/quotas),
+to at least 1 and 2, which can take some days. To look for yourself:
+
+```bash
+gcloud compute project-info describe --project PROJECT_ID \
+  --flatten='quotas[]' --format='table(quotas.metric,quotas.limit)' |
+  grep SECURITY_POLIC
+```
+
+A limit that the script could not read shows only later, when the policy fails
+with a quota error that names a limit of 0. That run stops with the site deployed
+and still at the address it had. The address it reserved for the load balancer
+stays reserved, and one that no forwarding rule uses is billed by the hour. A
+later run without `DOMAIN` notes it and says how to give it up safely.
 
 **Moving to another domain** is not a re-run, because the badge, the poster key
 and anything else a browser keeps belong to the address it was kept under, and

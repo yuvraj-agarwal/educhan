@@ -441,6 +441,44 @@ if [[ -n "$DOMAIN" ]]; then
       sleep 10
     done
   fi
+  # Cloud Armor's limits, read before anything is made. A project can have none
+  # of it, as while its billing account is on the free trial, and the run would
+  # then stop at the policy, far down: the site deployed, with no load balancer
+  # in front of it. Only a limit that reads 0 counts. One that can't be read, or
+  # that Google does not list, is left to that step to find out, and a site that
+  # is behind its load balancer gets its release whatever the limits say.
+  if [[ -z "$EDGE_DOMAIN" ]] && ! exists gcloud compute security-policies describe "$EDGE_POLICY" --global; then
+    armor_zero="$(gcloud compute project-info describe --flatten='quotas[]' \
+      --format='value(quotas.metric,quotas.limit)' </dev/null 2>/dev/null |
+      awk '($1 == "SECURITY_POLICIES" || $1 == "SECURITY_POLICY_RULES") && $2 != "" && $2 == 0 { print "  " $1 }' || true)"
+    if [[ -n "$armor_zero" ]]; then
+      cat >&2 <<EOF
+
+The load balancer for ${DOMAIN} needs Cloud Armor, one policy with two rules,
+and Google's limit for this project is 0 on:
+
+${armor_zero}
+
+So this run stops here, before it makes or deploys anything. A billing account
+that is still on the free trial is the usual reason. Activate the full account
+(the page shows Activate while it is on the trial):
+
+  https://console.cloud.google.com/welcome?project=${PROJECT_ID}
+
+If a limit is still 0 an hour later, ask Google to raise it, to 1 or more for
+SECURITY_POLICIES and to 2 or more for SECURITY_POLICY_RULES. That can take
+some days:
+
+  https://console.cloud.google.com/iam-admin/quotas?project=${PROJECT_ID}
+
+Then run this script again.
+EOF
+      if [[ "$INGRESS" != "$CLOSED" ]]; then
+        echo "Without DOMAIN the script puts the site on a run.app address meanwhile." >&2
+      fi
+      exit 1
+    fi
+  fi
   # An IPv4 address and no IPv6 one, for now. The app counts an IPv6 client by
   # its /64, but Cloud Armor's limit counts every address apart, and the count
   # of X-Forwarded-For entries has not been checked over IPv6
@@ -1016,11 +1054,16 @@ if [[ -n "$DOMAIN" ]]; then
 
   # Where the site answers at this point of the run, for the messages of a
   # step below that fails.
-  site_now() {
-    if [[ "$INGRESS" == "$CLOSED" ]]; then
-      echo "https://${DOMAIN}"
+  site_meanwhile() {
+    if [[ "$INGRESS" != "$CLOSED" ]]; then
+      printf 'Meanwhile the site is deployed, at\n%s\n' "${URL:-its run.app address}"
+    elif [[ -n "$EDGE_DOMAIN" ]]; then
+      printf 'Meanwhile the site is deployed, at\nhttps://%s\n' "$DOMAIN"
     else
-      echo "${URL:-its run.app address}"
+      cat <<EOF
+Meanwhile the site is deployed, and closed to everyone: run.app refuses
+visitors, and there is no load balancer in front of it yet.
+EOF
     fi
   }
 
@@ -1036,10 +1079,10 @@ if [[ -n "$DOMAIN" ]]; then
 If the error above says a SECURITY_POLICIES or SECURITY_POLICY_RULES quota is
 exceeded with a limit of 0, this project has no Cloud Armor allowance at all,
 which is reported for billing accounts still on the free trial. Activating the
-full account (console: Billing) is the fix to try; then run this script again.
+full account (console: Billing) is the fix to try, and the next is to ask for
+1 policy and 2 rules on the console's Quotas page. Then run this script again.
 
-Meanwhile the site is deployed, at
-$(site_now)
+$(site_meanwhile)
 EOF
     if [[ "$EDGE_ADDRESS_STATUS" != IN_USE && -z "$EDGE_DOMAIN" ]]; then
       cat >&2 <<EOF
@@ -1096,8 +1139,7 @@ has no flood limit at the edge:
 
   gcloud compute security-policies rules delete 1000 --security-policy ${EDGE_POLICY} --quiet
 
-Meanwhile the site is deployed, at
-$(site_now)
+$(site_meanwhile)
 EOF
         exit 1
       }
