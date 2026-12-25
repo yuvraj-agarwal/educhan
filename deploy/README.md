@@ -1537,9 +1537,9 @@ gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.serv
   sort | uniq -c | sort -rn | head -20
 ```
 
-- **A crowd** opens the site in browsers. Each new visitor asks once for `/app.js`
-  and `/app.css`, so those are near the top, among many different boards and
-  threads.
+- **A crowd** opens the site in browsers. Each of them asks for `/app.js` and
+  `/app.css` when it opens the site, so those are near the top, among many
+  different boards and threads.
 - **A script** asks for one path over and over, or for every thread in turn by its
   number, and hardly ever for `/app.js`.
 
@@ -1548,8 +1548,8 @@ lost. To have no more of these emails meanwhile, open the alert in the console,
 under Monitoring and then Alerting, and snooze it.
 
 **Closing the site** stops a script. Google then answers every request with a
-`404`, and none of them reaches the app, so the cost ends as well. It takes about
-a minute, and no post is lost:
+`404`, and none of them reaches the app, so nearly all of the cost ends as well.
+It takes about a minute, and no post is lost:
 
 ```bash
 gcloud run services update educhan --project YOUR_PROJECT_ID --region asia-south1 --ingress internal
@@ -1579,7 +1579,7 @@ fewer. Where Google does not allow it yet, one address was enough, so ask again.
 
 **What brings no email.** Requests that Cloud Armor or Cloud Run itself turns away
 are not counted, because they never reach the app. A script that stays under both
-numbers brings none either. It costs $20 a day at most.
+numbers brings none either. It can still cost up to about $30 a day.
 
 No line in the log can try this alert, as one can for held posts. To see its email
 once, on an open site, set the threshold of its first condition to 1 in the
