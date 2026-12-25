@@ -7,9 +7,10 @@
 #   bash deploy/moderators.sh PROJECT_ID remove NAME
 #   bash deploy/moderators.sh PROJECT_ID log
 #
-# A volunteer gets a link, never the moderation key. The link opens a page that
-# lists the held posts, where they approve or reject each one and can do nothing
-# else (deploy/README.md section 2.12).
+# A volunteer gets a link, never the moderation key. The link opens a page with
+# the posts that wait for a moderator, held or reported by a reader. There they
+# decide about each one, can put back what was removed in the last 14 days, and
+# can do nothing else (deploy/README.md section 2.12).
 #
 # The script reads the key from Secret Manager and asks the site, at the address
 # visitors use: a link and a sign-in are good for the host they were made on and
@@ -120,7 +121,7 @@ def find(answer):
 def log(answer):
     actions = answer["actions"]
     if not actions:
-        print("Nothing has been decided in the last 90 days.")
+        print("Nothing has been decided in the last 180 days.")
         return
     rows = []
     for a in actions:
@@ -213,7 +214,7 @@ case "$ACTION" in
     # 404 is somebody else having removed them since.
     [[ "$STATUS" == 404 ]] || answered
     echo "${FOUND#* } is no longer a moderator, and is signed out everywhere."
-    echo "What they decided stays in the log for 90 days."
+    echo "What they decided stays in the log for 180 days."
     exit
     ;;
 esac
