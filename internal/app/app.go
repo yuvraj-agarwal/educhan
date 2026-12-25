@@ -31,6 +31,8 @@ type App struct {
 	postLimiter   *cooldownLimiter
 	uploadLimiter *cooldownLimiter
 	verifyLimiter *cooldownLimiter
+	// revealSteps counts the steps each credential takes in mutual reveals.
+	revealSteps *actionMeter
 	// refusals counts the posts the content rules sent back to each client.
 	refusals *refusalBudget
 	// captcha issues and checks the captcha's puzzles; nil when the captcha is
@@ -39,9 +41,10 @@ type App struct {
 	captcha      captchaVerifier
 	captchaMeter *captchaMeter
 	// cooldownSweep drops the expired entries of the limiters, the refusal
-	// budget and the meter, which are client addresses: on a timer, and before
-	// a request when the timer has fallen behind. stopCooldownSweep stops the
-	// timer; Close calls it.
+	// budget and the meters, which are client addresses and, for revealSteps,
+	// hashes of credentials' ids: on a timer, and before a request when the
+	// timer has fallen behind. stopCooldownSweep stops the timer; Close calls
+	// it.
 	cooldownSweep     *cooldownSweep
 	stopCooldownSweep func()
 
@@ -130,6 +133,7 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 		postLimiter:   newCooldownLimiter(cfg.PostCooldown),
 		uploadLimiter: newCooldownLimiter(cfg.UploadCooldown),
 		verifyLimiter: newCooldownLimiter(cfg.VerifyCooldown),
+		revealSteps:   newActionMeter(revealStepLimit, revealMeterWindow),
 		refusals:      newRefusalBudget(cfg.RefusalLimit, refusalWindow),
 		captcha:       newCaptcha(cfg),
 		captchaMeter:  newCaptchaMeter(),
@@ -140,7 +144,8 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 		every = cooldownSweepInterval
 	}
 	a.cooldownSweep = newCooldownSweep(every,
-		a.threadLimiter, a.postLimiter, a.uploadLimiter, a.verifyLimiter, a.refusals, a.captchaMeter)
+		a.threadLimiter, a.postLimiter, a.uploadLimiter, a.verifyLimiter,
+		a.revealSteps, a.refusals, a.captchaMeter)
 	a.stopCooldownSweep = a.cooldownSweep.start()
 	return a, nil
 }
@@ -163,6 +168,9 @@ func (a *App) WarnServingSettings() {
 		a.log.Warn("EDUCHAN_VERIFY_SECRET is unset; institutional verification is disabled")
 	case a.cfg.Sender == nil:
 		a.log.Warn("EDUCHAN_MAIL_DEV is set; verification codes are printed to stdout with their address")
+	}
+	if a.cfg.RevealsEnabled && !a.verifyEnabled() {
+		a.log.Warn("EDUCHAN_REVEALS_ENABLED is set without EDUCHAN_VERIFY_SECRET; the mutual reveal stays off")
 	}
 	if !a.captchaEnabled() {
 		a.log.Warn("EDUCHAN_CAPTCHA_SECRET is unset; posts and verification code requests need no captcha")
@@ -288,6 +296,16 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("POST /api/verify/request", a.handleVerifyRequest)
 	mux.HandleFunc("POST /api/verify/confirm", a.handleVerifyConfirm)
 
+	// The mutual reveal: two badge holders in a thread, each agreeing to show
+	// the other their name.
+	mux.HandleFunc("GET /api/boards/{slug}/threads/{no}/reveal", a.handleRevealState)
+	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/reveal/open", a.handleRevealOpen)
+	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/reveal/close", a.handleRevealClose)
+	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/reveal/ask", a.handleRevealAsk)
+	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/reveal/withdraw", a.handleRevealWithdraw)
+	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/reveal/agree", a.handleRevealAgree)
+	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/reveal/decline", a.handleRevealDecline)
+
 	// Thread routes keyed by primary key, kept for callers that hold an ID from
 	// an earlier revision of the API.
 	mux.HandleFunc("GET /api/threads/{id}", a.handleGetThreadByID)
@@ -304,6 +322,21 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("DELETE /api/boards/{slug}/threads/{no}/posts/{post}", a.handleDeletePost)
 	mux.HandleFunc("GET /api/held", a.handleListHeld)
 	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/posts/{post}/approve", a.handleApprovePost)
+
+	// Who the volunteer moderators are, guarded by the same key.
+	mux.HandleFunc("GET /api/moderators", a.handleListModerators)
+	mux.HandleFunc("POST /api/moderators", a.handleLinkModerator)
+	mux.HandleFunc("DELETE /api/moderators/{id}", a.handleRemoveModerator)
+	mux.HandleFunc("GET /api/moderators/actions", a.handleModActions)
+
+	// What a volunteer moderator may do, guarded by their sign-in and never by
+	// the key: read the held posts and decide them. Their cookie is sent to
+	// these paths alone.
+	mux.HandleFunc("POST /api/mod/session", a.handleModSignIn)
+	mux.HandleFunc("DELETE /api/mod/session", a.handleModSignOut)
+	mux.HandleFunc("GET /api/mod/held", a.handleModQueue)
+	mux.HandleFunc("POST /api/mod/held/{slug}/{no}/{post}/approve", a.handleModApprove)
+	mux.HandleFunc("POST /api/mod/held/{slug}/{no}/{post}/reject", a.handleModReject)
 
 	mux.HandleFunc("GET /media/original/{path...}", a.handleMediaOriginal)
 	mux.HandleFunc("GET /media/thumb/{path...}", a.handleMediaThumb)

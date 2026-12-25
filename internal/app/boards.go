@@ -85,6 +85,9 @@ type createBoardRequest struct {
 	ThreadLimit *int `json:"thread_limit"`
 	ImageLimit  *int `json:"image_limit"`
 	ArchiveDays *int `json:"archive_days"`
+	// Reveals offers the mutual reveal in the board's threads. Omitted, it
+	// stays off: a moderator decides that a board suits it.
+	Reveals bool `json:"reveals"`
 }
 
 func (a *App) handleCreateBoard(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +104,7 @@ func (a *App) handleCreateBoard(w http.ResponseWriter, r *http.Request) {
 		ThreadLimit: defaultBoardThreadLimit,
 		ImageLimit:  defaultBoardImageLimit,
 		ArchiveDays: defaultBoardArchiveDays,
+		Reveals:     req.Reveals,
 	}
 	var ok bool
 	if board.Slug, ok = boardSlug(w, req.Slug); !ok {
@@ -165,6 +169,7 @@ type updateBoardRequest struct {
 	ThreadLimit *int    `json:"thread_limit"`
 	ImageLimit  *int    `json:"image_limit"`
 	ArchiveDays *int    `json:"archive_days"`
+	Reveals     *bool   `json:"reveals"`
 }
 
 func (a *App) handleUpdateBoard(w http.ResponseWriter, r *http.Request) {
@@ -180,7 +185,7 @@ func (a *App) handleUpdateBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var settings BoardSettings
+	settings := BoardSettings{Reveals: req.Reveals}
 	if req.Name != nil {
 		name, ok := boardName(w, *req.Name)
 		if !ok {

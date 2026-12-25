@@ -144,3 +144,20 @@ func TestServingWarningsAreTheServersAlone(t *testing.T) {
 		t.Errorf("%d warnings, want 4:\n%s", got, out)
 	}
 }
+
+// The mutual reveal needs the badge, so switching it on alone does nothing.
+// The log says so; the server doesn't leave its operator to find out.
+func TestRevealsWithoutVerificationAreWarnedAbout(t *testing.T) {
+	for _, secret := range []string{"", "a-secret"} {
+		var logs syncBuffer
+		h := testServerLogging(t, func(cfg *Config) {
+			cfg.RevealsEnabled = true
+			cfg.VerifySecret = secret
+			cfg.MailDev = true
+		}, &logs)
+		h.app.WarnServingSettings()
+		if got := strings.Contains(logs.String(), "the mutual reveal stays off"); got != (secret == "") {
+			t.Errorf("with the verification secret %q, warned = %t:\n%s", secret, got, logs.String())
+		}
+	}
+}

@@ -13,8 +13,9 @@ import (
 )
 
 // The sweeper deletes archived threads once their board's archive_days have
-// passed, media included, and spent captcha answers once their day has passed.
-// A thread with a held reply is the exception: it leaves public view then
+// passed, media included, spent captcha answers once their day has passed, and
+// the moderators' ended sign-ins and old decisions (Store.PruneModeration). A
+// thread with a held reply is the exception: it leaves public view then
 // (ExpireHeld sets expired_at) and is deleted by a later sweep once the reply is
 // decided: the first that finds it past its board's archive_days, which may
 // have been raised since. The sweeper runs as `educhan -sweep`, a one-shot mode
@@ -46,17 +47,22 @@ import (
 // keep their own transaction ids until the next sweep too; and a backup taken
 // meanwhile holds both (the README's "Transaction ids, and the nightly
 // rewrite"). Last it deletes the spent captcha answers past their day, which
-// the rewrite leaves alone (sweep says why).
+// the rewrite leaves alone (sweep says why), and prunes the moderators' tables.
+//
+// Before all of that it drops the sealed names of every mutual reveal past
+// its day (Store.WipeExpiredReveals).
 
 // sweepBatchSize bounds one sweep transaction: how many threads it deletes and
 // how long it holds their row locks.
 const sweepBatchSize = 100
 
-// spentPruneTimeout bounds the sweep's last step, the one DELETE of the spent
-// captcha answers past their day, which runs even on a sweep that was stopped.
-// Every spend prunes the table as it goes, so it holds a day or two of answers
-// and the DELETE, by an index, takes a fraction of a second; one that overran
-// the bound would roll back and fail the sweep, leaving the rows to the next.
+// spentPruneTimeout bounds the sweep's last step, the DELETE of the spent
+// captcha answers past their day and the three that prune the moderators'
+// tables after it, which run even on a sweep that was stopped. Every spend
+// prunes its table as it goes, so that one holds a day or two of answers, and
+// the moderators' hold a few rows for each of them and ninety days of
+// decisions: the four take a fraction of a second, and one that overran the
+// bound would roll back and fail the sweep, leaving its rows to the next.
 // The bound is for a stop: SIGTERM, which a Cloud Run Job gets at its task
 // timeout, is followed ten seconds later by SIGKILL. A stopped sweep finishes
 // the file in hand, or has PostgreSQL cancel the statement of the rewrite or
@@ -117,6 +123,9 @@ type SweepReport struct {
 	// sweep deleted: the ones no later post or code request came along to
 	// prune.
 	SpentCaptchas int
+	// Reveals is how many reveals past their day had their sealed names
+	// dropped.
+	Reveals int
 }
 
 // Sweep deletes every archived thread that has outlived its board's
@@ -147,6 +156,9 @@ type SweepReport struct {
 // failure, a batch's or the files' own, has left the rest to the next sweep:
 // its error is that failure, with the prune's beside it if the prune could not
 // finish.
+//
+// Straight after the spent answers, on the same terms and within the same
+// bound, the prune goes through the moderators' tables (Store.PruneModeration).
 func (a *App) Sweep(ctx context.Context) (SweepReport, error) {
 	return a.sweep(ctx, time.Now(), sweepBatchSize)
 }
@@ -162,6 +174,21 @@ func (a *App) sweep(ctx context.Context, asOf time.Time, batch int) (SweepReport
 	// When the sweep was stopped, for the prune's bound to count from then.
 	stopped := make(chan time.Time, 1)
 	defer context.AfterFunc(ctx, func() { stopped <- time.Now() })()
+	// The mutual reveal's sealed names go first, and whether or not the
+	// feature is still on: what two people showed each other for a week should
+	// not outlast it because a setting changed, and the statement is one short
+	// UPDATE by an index. It holds nothing else up. A sweep already stopped
+	// leaves it to the next, like everything but the spent answers; the names
+	// are not served past their day whether they have been dropped or not
+	// (Store.RevealState).
+	var revealErr error
+	if ctx.Err() == nil {
+		report.Reveals, revealErr = a.store.WipeExpiredReveals(ctx, asOf)
+		if ctx.Err() != nil {
+			// The stop has its own error, from the step after this one.
+			revealErr = nil
+		}
+	}
 	var archiveErr error
 	// Threads the batches below will skip for a held reply leave public view
 	// first, at the moment the rest are deleted. If they cannot, nothing is
@@ -244,15 +271,21 @@ func (a *App) sweep(ctx context.Context, asOf time.Time, batch int) (SweepReport
 		}
 	}
 	pruneCtx, cancelPrune := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	defer cancelPrune()
 	spent, err := a.store.PruneSpentCaptchas(pruneCtx, asOf)
-	cancelPrune()
 	var pruneErr error
 	if err != nil {
 		pruneErr = fmt.Errorf("sweep spent captchas: %w", err)
 	}
 	report.SpentCaptchas = spent
+	// The moderators' tables have nothing to do with any of the rest either.
+	// What went from them is in no report: how many sign-ins ended is a count
+	// of what two or three known people did.
+	if err := a.store.PruneModeration(pruneCtx); err != nil {
+		pruneErr = errors.Join(pruneErr, fmt.Errorf("sweep moderators' tables: %w", err))
+	}
 	a.logSweep(report)
-	return report, errors.Join(archiveErr, mediaErr, rewriteErr, pruneErr)
+	return report, errors.Join(revealErr, archiveErr, mediaErr, rewriteErr, pruneErr)
 }
 
 // removeQueuedMedia works through media_deletions once, removing each file and
@@ -337,5 +370,6 @@ func (a *App) logSweep(report SweepReport) {
 		"blob_failures", report.BlobFailures,
 		"blobs_missing", report.BlobsMissing,
 		"credentials_rewritten", report.Credentials,
-		"spent_captchas", report.SpentCaptchas)
+		"spent_captchas", report.SpentCaptchas,
+		"reveals_wiped", report.Reveals)
 }

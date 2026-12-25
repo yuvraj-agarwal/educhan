@@ -6,9 +6,9 @@ by PostgreSQL. Boards, anonymous posting (tripcodes, per-thread poster IDs), ima
 attachments, a paginated index, a catalog view, a per-board archive, threads with quote
 links and post markup (spoilers, highlighted code, maths, cross-board links), per-client
 flood control, a self-hosted proof-of-work captcha, content rules that send back or hold
-posts (with a moderator queue for the held ones), key-authenticated moderation and board
-management, and optional institutional verification badges are implemented. Janitor
-accounts, bans, and reports are not.
+posts (with a page where volunteer moderators decide the held ones), key-authenticated
+moderation and board management, and optional institutional verification badges are
+implemented. Bans and reports are not.
 
 ## Stack & layout
 
@@ -18,14 +18,16 @@ accounts, bans, and reports are not.
 - `cmd/server` — entrypoint (config, logger, graceful shutdown), plus the one-shot
   `-sweep` mode that deletes archived threads past their board's archive period (one
   with a held reply leaves public view instead, until the reply is decided), rewrites
-  and vacuums the verification tables, deletes spent captcha answers past their day, and
-  exits.
+  and vacuums the verification tables, deletes spent captcha answers, the sealed names
+  of mutual reveals past their day and old moderation records, and exits.
 - `internal/app`
   - `app.go` — wiring and routes; `config.go` — environment configuration.
   - `handlers.go` — HTTP handlers, validation, JSON responses.
   - `attachments.go` — upload parsing, media serving.
   - `moderation.go` — moderation key check, the sticky/lock/delete handlers, and the
-    held-post queue and approval.
+    held-post queue and approval; `moderators.go` — the volunteer moderators: adding and
+    removing them with the key, their one-time links and sign-in, and the routes their
+    page uses.
   - `filter.go` — the content filter: normalisation, the rule tables and validators, and
     `checkContent`, which every post goes through before it is stored;
     `testdata/filter_corpus/` — the labelled made-up posts `TestFilterCorpus` runs
@@ -43,19 +45,23 @@ accounts, bans, and reports are not.
   - `sweep.go` — the archive sweeper behind `educhan -sweep`.
   - `verify.go` — institutional verification: handlers, credential format, cookies;
     `verify_domains.go` + `verify_domains.txt` — the academic domain allowlist.
+  - `reveal.go` — the mutual reveal: its handlers, the check on a typed name, the
+    sealing, and the meter on steps (`actionMeter`); `reveal_store.go` — its SQL. The
+    page's half is `web/reveal.js` and `web/reveal.css`.
   - `captcha.go` — the captcha (build plan 2.6): ALTCHA-format challenges, checking
     answers, and the per-address challenge meter; spent answers are `SpendCaptcha` in
     `store.go`.
-  - `store.go` — all SQL; `models.go` — the JSON-facing types.
+  - `store.go` — all other SQL; `models.go` — the JSON-facing types.
   - `identity.go` — anonymous names, tripcodes, the poster key, poster IDs; `text.go` —
     post text rules, including where `[code]`, `[math]`, `[eqn]` and `[spoiler]` tags
     pair (`markupBlocks`), which the front end's `parseMarkup` mirrors.
   - `middleware.go` — logging, panic recovery, security headers, client IP.
   - `ratelimit.go` — per-client flood control, and the sweep that forgets expired entries.
   - `migrate.go` + `migrations/*.sql` — versioned migrations.
-  - `web/` — the embedded single-page UI (`index.html`, `app.css`, `app.js`), plus
-    third-party browser builds under `web/lib/` (highlight.js, KaTeX, ALTCHA's PBKDF2
-    worker).
+  - `web/` — the embedded single-page UI (`index.html`, `app.css`, `app.js`, and
+    `reveal.js` with `reveal.css` for the mutual reveal), the moderators' page
+    (`mod.html`, `mod.css`, `mod.js`), plus third-party browser builds under `web/lib/`
+    (highlight.js, KaTeX, ALTCHA's PBKDF2 worker).
 - `internal/media` — image validation, thumbnailing, and the blob-storage interface with
   its two implementations: the local filesystem (`local.go`) and Google Cloud Storage
   (`gcs.go`), selected by `EDUCHAN_MEDIA_BACKEND`. `conformance_test.go` is one suite run
@@ -304,8 +310,8 @@ properties and needs a browser check before the test changes.
 - **No inline styles or scripts.** The CSP in `middleware.go` has no `unsafe-inline`
   exception, so `<style>`, `style="…"`, and inline `<script>` are all refused by the
   browser. `TestWebAssetsHaveNoInlineStylesOrScripts` in `web_test.go` catches them first,
-  in `index.html` and in the markup `app.js` builds as strings (it scans `app.js` and
-  `app.css` too). Setting `element.style.left` from JavaScript is fine — CSP governs
+  in both pages' HTML and in the markup `app.js` builds as strings (it scans the scripts
+  and styles too). Setting `element.style.left` from JavaScript is fine — CSP governs
   markup, not the CSSOM — which is how the quote preview positions itself, and how KaTeX
   lays out maths. `setAttribute("style", …)` is not fine: the browser refuses it like a
   `style="…"` in markup.
@@ -777,8 +783,13 @@ properties and needs a browser check before the test changes.
   feature is on. The header's Verify link stays regardless: `/verify` also holds Forget
   this browser.
 - The verification credential lives in `localStorage` under `educhan:credential` and is
-  attached to exactly one request in the whole application: the badged post, in
-  `submit`. `readBadge()` decodes its claims locally to decide what to show — the
+  attached in two places in the whole application: to the badged post, in `submit`, and,
+  through `withBadge`, the one way `reveal.js` is given to send it, to the three steps
+  of a mutual reveal the other person relies on (open, ask, agree). The key made for the
+  first of them is stored before it goes and dropped only when the server refuses it,
+  never on a `404` or a failure, which a step still on its way or already taken can meet
+  (`TestRevealKeepsItsKeyUntilTheStepIsRefused`).
+  `readBadge()` decodes its claims locally to decide what to show — the
   signature is the server's to check, and it re-derives the label from its own record on
   every badged post, so a forged local claim buys a 403 and nothing else. A posting
   form's badge box sits in a slot that names the badge it offers (`data-badge-option`, a
@@ -930,8 +941,10 @@ properties and needs a browser check before the test changes.
   values; `submit` sets the field after `form.reset()`).
 - "Forget this browser" on `/verify` (`forgetBrowser`), shown in every state — the
   code-entry step included (`TestEveryVerifyStateOffersToForgetTheBrowser`) — removes
-  the credential, the poster key and the remembered name, and leaves the age answer. It
-  also cancels what is on its way: a code request still waiting on its turn or its
+  the credential, the poster key, the remembered name and every thread's mutual reveal
+  (`educhan:reveal:` and the thread, which holds the token and the private key that
+  opens the names: `TestForgettingTheBrowserForgetsItsReveals`), and leaves the
+  age answer. It also cancels what is on its way: a code request still waiting on its turn or its
   puzzle, or a post still waiting on its puzzle, for its first send or for the second
   after a refused answer, is not sent, and one whose first send has gone is not sent
   again when its answer is refused after the forget (a post's form is released with its
@@ -1207,13 +1220,46 @@ written on, not just the code. Section numbers are design-recommendations.md's.
   as an opt-in: moving a child from a public thread into a private conversation is how
   grooming usually starts, and having nowhere private to move to is educhan's biggest
   safety asset (§3.4 item 1). The rules and the posting form say so in as many words.
-- **The credential gates three things and nothing else**: the badge on a post, skipping
-  the captcha, and posting on `/u/` boards, the last not built yet. Anything more behind
-  it starts to make the badge an account, and accounts are what Australia's under-16 law
-  and the US state laws on minors' accounts attach to (§4.5, §4.6).
-  `TestCredentialIsReadOnlyOnTheBadgePath` and `TestCredentialHasNoEffectOffTheBadgePath`
-  hold the code to the badge path: the captcha is skipped only by a post that asks for
-  the badge and gets it, never by holding a credential (`TestBadgedPostsSkipTheCaptcha`).
+  The mutual reveal, next, is the one thing two people can do out of a thread's sight,
+  and it is not a channel: one short name crosses, once each way, and there is nothing
+  to answer it with.
+- **The mutual reveal shows a name and nothing else.** The project's owner chose this on
+  24 December 2026, over showing the address a badge was issued to, knowing that the
+  site is open from 13 and that the 18+ box is the ticker's own word. Every limit below
+  is part of what was agreed, and lifting one is the owner's decision, not a code
+  change:
+  - What each sees is a name of at most 40 characters, beside the institution already on
+    the other's posts. No email address, link, number, picture or message, and no field
+    that could carry one: any of them is a way to go on talking somewhere nobody else
+    can see, which is the rule above broken (`TestRevealTakesANameAndNothingElse`,
+    `TestRevealPageAsksForANameAlone`). The content rules read the name as they read a
+    post (`revealNameAllowed`, `TestRevealNamesAreReadByTheContentRules`).
+  - Both hold a badge, both have posted with it in the thread in public view, and both
+    tick 18 or over on every step that opens, asks or agrees; the box is never ticked
+    for them and never called a check of age (`TestRevealNeedsAGoodCredential`,
+    `TestRevealNeedsABadgedPostInTheThread`, `TestRevealNeedsTheBoxTicked`,
+    `TestRevealAgeBoxIsNeverTickedForTheReader`).
+  - Nobody can be asked who has not said, in that thread, that they may be, and one ID
+    asks another once, whatever became of it (`TestRevealAsksOnlyWhoIsOpen`,
+    `TestRevealTakesOneRequestBetweenTwoPeople`). Whoever said so can take it back at
+    any time, with the badge or after it has run out
+    (`TestRevealDoorCanBeShutWithoutItsBadge`). A no is not told apart from silence
+    (`TestDecliningIsNotToldApartFromSilence`).
+  - Nobody hears of a request who is not looking at the thread: no mail, no
+    notification, no count in the header, no page that lists them.
+  - It is off unless `EDUCHAN_REVEALS_ENABLED` is set, off on Admissions, Exams and
+    Advice, where school students gather, and off on a new board until a moderator says
+    otherwise (`TestRevealIsOffUnlessSwitchedOn`, `TestWhichBoardsOfferReveals`). Before
+    a public site switches it on it needs a real mail sender, a way to report somebody,
+    and a fresh look at the law on minors where the site is read.
+- **The credential gates four things and nothing else**: the badge on a post, skipping
+  the captcha, the mutual reveal, and posting on `/u/` boards, the last not built yet.
+  Anything more behind it starts to make the badge an account, and accounts are what
+  Australia's under-16 law and the US state laws on minors' accounts attach to (§4.5,
+  §4.6). `TestCredentialIsReadOnlyOnTheBadgePath` and
+  `TestCredentialHasNoEffectOffTheBadgePath` hold the code to those paths: the captcha
+  is skipped only by a post that asks for the badge and gets it, never by holding a
+  credential (`TestBadgedPostsSkipTheCaptcha`).
 - **Bump order only.** The index and the catalog list stickies, then threads by their
   last bump, and nothing else moves a thread: no "popular", "trending" or "hot", and no
   ranking by views, likes, replies or images, because ranking by popularity is what
@@ -1361,7 +1407,8 @@ between the two, and what has to stay true.
   digit, a roll or student number ends in zeroes, and a Steam friend code is past what
   32 bits hold. No test can check the last rule: a number meant to be blocked is never
   given with a name, a school or a handle.
-- **API contract** (`refuseContent`, `heldResponse`). `support_seen` is a JSON boolean,
+- **API contract** (`refuseContent`, `heldResponse`; `readContent` reads the name typed
+  into a mutual reveal, which waits its turn among the posts). `support_seen` is a JSON boolean,
   or a multipart field read through `isTruthy`. A post is read the same with a badge as
   without one (`TestBadgedPostsAreFilteredAlike`). The rules come after every check of
   the request, the captcha answer and the cooldowns included, and before the answer is
@@ -1435,6 +1482,35 @@ between the two, and what has to stay true.
   in the same transaction, as `CreateThread` does. A post that is not held is
   `409 post is not held` (`errNotHeld`). Rejecting a held post is deleting it, by the
   routes that delete any other.
+- **The volunteer moderators** (`moderators.go`, `0019_moderators.sql`) decide held
+  posts on a page of their own, `/mod`, each signed in as themselves, and never get the
+  key. The README's **The moderators' page** says how it works; what has to stay true:
+  - **A sign-in opens `/api/mod/…` and nothing else, and the key opens none of that**
+    (`TestTheKeyAndTheSignInOpenOnlyTheirOwnRoutes`, which reads the routes out of
+    `app.go`). A new right for moderators is a new route there, behind
+    `signedInModerator`; never let one through `authorizeMod`.
+  - **A moderator decides only what is held.** `RejectHeld` looks for the hold in the
+    transaction that deletes the post, so one approved a moment before stays
+    (`TestARejectionFindsWhatAnApprovalJustDid`).
+  - **The cookie goes to `/api/mod` alone**, so nothing a moderator posts or reads can
+    be tied to them (`TestAModeratorsCookieStaysOffEverythingElse`). Never widen its
+    path, and never read it anywhere else. Every request under it also needs the
+    `X-Educhan-Mod` header (`fromModPage`), which another site cannot send.
+  - **No secret is stored or logged, and no word of a post is recorded.** The database
+    has only the SHA-256 of a link's or a cookie's secret. `mod_actions` has who decided
+    which post and when, written in the transaction that decides it, for the key's
+    decisions too (`recordDecisions`, `TestEveryDecisionIsRecordedOnce`), and neither it
+    nor the log says what the post said or which rule it met. The log does not say who,
+    either (`TestModerationKeepsNoWordsAndNoSecrets`).
+  - **The page writes no markup.** It puts a stranger's words in front of somebody who
+    can publish them, so `mod.js` sets `textContent` and has none of `app.js`'s HTML
+    strings (`TestTheModeratorsPageWritesNoMarkup`).
+  - **Rejecting deletes the only copy of a post**, and a report to the police needs it.
+    So the page's guidance on a threat and on grooming (`REASONS` in `mod.js`) opens
+    with leaving one that could be real where it is, and any sexual talk with or about
+    a child, and telling whoever sent the link (`TestTheModeratorsPageFitsTogether`).
+  - **It cannot show a held post's picture yet**, only say that there is one, and offers
+    no way to approve such a post. Build that before uploads are switched on.
 - **Not built**: reports, and a place of their own in storage for held images. The app
   tells no moderator that a post is held, threats included, so somebody has to read the
   queue. `deploy/first-deploy.sh` can have Google Cloud send an email (`ALERT_EMAILS`,
@@ -1458,6 +1534,8 @@ curl -s -X POST localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO/approve \
   -H 'X-Mod-Key: dev-mod-key'                # publish it
 curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO \
   -H 'X-Mod-Key: dev-mod-key'                # or reject it
+curl -s -X POST localhost:8080/api/moderators -H 'X-Mod-Key: dev-mod-key' \
+  -H 'Content-Type: application/json' -d '{"name":"Asha"}'   # or do both at this link
 ```
 
 ### Attachments
@@ -1579,7 +1657,10 @@ curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO \
   archived first, with only the start of each opening post read from the database. A new
   query over threads has to decide which set it means.
 - **The sweeper** (`educhan -sweep`, `sweep.go`) deletes archived threads once their
-  board's `archive_days` have passed. It is a one-shot mode rather than a timer because
+  board's `archive_days` have passed. Before them it drops the sealed names of mutual
+  reveals past their day (`WipeExpiredReveals`), whether or not the reveal is still
+  switched on (`TestSweepWipesRevealsPastTheirDay`).
+  It is a one-shot mode rather than a timer because
   Cloud Run only gives a service CPU during requests; in production it is a Cloud Run
   Job on a Cloud Scheduler trigger, which `deploy/README.md` section 2.9 sets up.
   `SweepArchived` in `store.go` takes batches of `sweepBatchSize` (100) with `FOR UPDATE
@@ -1717,7 +1798,11 @@ curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO \
   archived thread that has a held post in it, however long ago it was archived, so a
   held threat cannot vanish before a moderator reads it. **Legal holds (build plan 2.10)
   are not built**; when they are, `SweepArchived` must skip held threads the same way,
-  and its comment says so.
+  and its comment says so. Straight after `PruneSpentCaptchas`, on the same context and
+  in what is left of the same five seconds, `PruneModeration` deletes the moderators'
+  ended links and sign-ins, their decisions once those are ninety days old, and a
+  moderator removed that long ago (`TestTheSweepForgetsOldModeration`). Its failure
+  joins the prune's in the error.
 - **Poster IDs** are `posterID(salt, source, thread id)`, and `posterSourceFor` in
   `identity.go` picks the source: on a badged post the credential's random id, otherwise
   the browser's poster key, otherwise the client address. The poster key is 16 random
@@ -1746,7 +1831,9 @@ curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO \
     uses the poster key either, or a badged post and an unbadged reply from one browser
     would share an ID and tie the reply to the institution. `postBadge` returns the id in
     `badgeGrant.CredentialID`; `TestCredentialIDOnlyFeedsThePosterID` pins that only
-    `postBadge` and `posterSourceFor` touch it, and
+    `postBadge` and `posterSourceFor` touch it, and that besides `posterSourceFor` only
+    `revealPosterID` makes a source from a credential, for the ID its holder's badged
+    posts have in the thread of a mutual reveal, and
     `TestBadgedPosterIDCannotBeRecomputedFromTheDatabase` tries every plausible
     derivation from the verification tables, with the true one as its positive control.
   - Header absent means the address fallback; present but not exactly 22 base64url
@@ -1812,9 +1899,10 @@ curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO \
   `allow` (`TestImagesRefusedByTheirHeaderStartNoCooldown` pins both sides). Nor is a
   change to the thread after `ReplyRefusal` read it, archived, locked or deleted
   meanwhile, or its last image slot taken by a racing reply, which `CreateReply` refuses
-  after `allow` too. State is per process and in memory, the refusal budget and the
-  captcha's challenge count (`captchaMeter`) included — a shared backend means replacing
-  `cooldownLimiter` and `refusalBudget`, which nothing else depends on, and the meter.
+  after `allow` too. State is per process and in memory, the refusal budget, the
+  captcha's challenge count (`captchaMeter`) and the mutual reveal's count of each
+  credential's steps (`actionMeter`) included — a shared backend means replacing
+  `cooldownLimiter` and `refusalBudget`, which nothing else depends on, and the meters.
   The client is whatever `clientIP` returns, and that is what "client address" means
   everywhere in the code and the docs: an IPv4 address as it is, or an IPv6 address cut by
   `addressKey` in `middleware.go` to the first address of its /64 (`2001:db8:1:2::`),
@@ -1832,8 +1920,9 @@ curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO \
   or a /48, still has many /64s, and so many keys: a known limit, stated in the README,
   that the code does not close.
   The keys carry client addresses, so the limiters are also a privacy surface: `New`
-  builds a `cooldownSweep` over all four limiters, the refusal budget and the captcha's
-  challenge meter (`captchaMeter`; anything with `sweepExpired` is `expiring`) and
+  builds a `cooldownSweep` over all four limiters, the refusal budget, the captcha's
+  challenge meter (`captchaMeter`) and the mutual reveal's step meter, which holds no
+  address (anything with `sweepExpired` is `expiring`), and
   starts its timer, which drops every expired entry each `cooldownSweepInterval` (one
   minute), and `Close` stops it. The meter counts in one-minute windows of the clock and
   the budget in a minute that starts at an address's first refusal; each forgets the
@@ -1868,9 +1957,9 @@ curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO \
   falls back to the peer address. Setting it higher than what they append hands clients
   control of their own rate-limit bucket, their captcha challenge count, and their
   poster ID when they send no poster key.
-- Moderation is one shared key rather than accounts: `authorizeMod` in `moderation.go`
-  is the single gate, so replacing it with real janitor roles later touches only that
-  file. Deleting a post or thread removes the attachment blobs after the transaction
+- Moderation is one shared key, but for the volunteers who decide held posts (**Content
+  rules and held posts**): `authorizeMod` in `moderation.go` is the single gate to all
+  the rest. Deleting a post or thread removes the attachment blobs after the transaction
   commits; a failure there is logged and leaves an orphaned file rather than a broken
   post, and `serveMedia` answers that file `404` to all but a moderator, because no row
   names it. `removeBlobs` ignores the caller's cancellation, because the rows are
@@ -1900,7 +1989,7 @@ curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO \
   `TestUIReservesTheSameTopLevelWordsAsTheServer` that the two agree. An institution board is stored as
   `u-<name>` and shown at `/u/<name>/`: the UI does the mapping, and the server needs no
   alias because `webHandler` serves the shell for every path that is not an asset, an
-  API route, or media (`TestPageLoadsServeTheShell`). The API only ever takes the
+  API route, media or `/mod` (`TestPageLoadsServeTheShell`). The API only ever takes the
   stored slug. A post link — `/<board>/post/<no>`, which is where `>>>/slug/123` in post
   text points — names no thread, so the UI asks `GET /api/boards/{slug}/posts/{no}`
   (`handleResolvePost`) for the thread number before opening it at `#p<no>`. It answers
@@ -2193,22 +2282,30 @@ curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO \
     `TestVerificationTablesKeepNoStatistics` hold it.
   - **The credential is a header, not a cookie, and this is load-bearing.** It is
     returned by `/api/verify/confirm`, kept by the client in `localStorage`, and sent in
-    `X-Educhan-Credential` only on posts that ticked the badge box. A cookie would be
+    `X-Educhan-Credential` only on posts that ticked the badge box and on opening to,
+    asking for or agreeing to a mutual reveal. A cookie would be
     attached to every request to the origin, which would turn the badge into a stable
     identifier for a poster's whole session whether or not they ever used it. Never add a
-    cookie fallback, and never read the credential from a handler that is not creating a
-    post — `TestCredentialIsReadOnlyOnTheBadgePath` parses this package and pins the call
-    graph (header read in `credential`, called only by `postBadge`, called only by the
-    two posting handlers), and `TestCredentialHasNoEffectOffTheBadgePath` sends a valid
+    cookie fallback, and never read the credential from a handler that is neither
+    creating a post nor taking one of those three steps —
+    `TestCredentialIsReadOnlyOnTheBadgePath` parses this package and pins the call graph
+    (header read in `credential`, called only by `postBadge`, called only by the two
+    posting handlers, and by `revealStep`, called only by `handleRevealOpen`,
+    `handleRevealAsk` and `handleRevealAgree`),
+    and `TestCredentialHasNoEffectOffTheBadgePath` sends a valid
     credential with a thread and a reply that ask for no badge, which get none, and with a
     `GET` to each of ten read-only endpoints, whose answers it must not change
     (`TestCredentialHasNoEffectOnTheCaptcha` for `GET /api/captcha`, whose challenges are
     random). In particular `GET /api/verify` reports whether the feature is configured
     and nothing about the caller: answering "am I verified?" would mean the credential
     travelling off the badge path. The client reads its own label and expiry out of the
-    credential locally. The one thing besides the label that leaves the badge path is the
-    credential's random id, and only as far as the badged post's poster ID (see **Poster
-    IDs** above).
+    credential locally. Looking at a reveal, declining, withdrawing and closing the door
+    go by a random token the browser makes for that thread (`X-Educhan-Reveal`, stored
+    as its hash), so a page view never carries the credential. The one thing besides the
+    label that leaves the badge path is the credential's random id, and only as far as
+    the badged post's poster ID, which a reveal works out again (see **Poster IDs**
+    above), and the hash of it that `revealSteps` counts steps by, in memory, for up to
+    an hour and a sweep.
   - The trade-off `localStorage` buys that with is documented in the README: it is
     JS-readable where an HttpOnly cookie was not, which is acceptable because the CSP
     forbids inline scripts (`TestWebAssetsHaveNoInlineStylesOrScripts` keeps it that
@@ -2298,13 +2395,15 @@ curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO \
   so no proxy process and no code change. Details and the caveats in `deploy/README.md`.
 - Integration tests (`internal/app/api_test.go`, `internal/app/attachments_api_test.go`,
   `internal/app/moderation_test.go`, `internal/app/boards_test.go`,
+  `internal/app/moderators_test.go`,
   `internal/app/archive_test.go`, `internal/app/imagelimit_test.go`,
   `internal/app/sweep_test.go`, `internal/app/poster_id_test.go`,
   `internal/app/verify_api_test.go`, `internal/app/verify_transport_test.go`,
   `internal/app/migrate_test.go`, `internal/app/markup_api_test.go`,
   `internal/app/logging_test.go`, `internal/app/media_backend_test.go`,
   `internal/app/captcha_api_test.go`, `internal/app/filter_api_test.go`,
-  `internal/app/held_alert_test.go`, and `TestClientKnowsTheServersImageRefusals`,
+  `internal/app/held_alert_test.go`, `internal/app/reveal_api_test.go`, and
+  `TestClientKnowsTheServersImageRefusals`,
   `TestClientReadsTheContentRulesAnswersTheServerGives`,
   `TestClientKnowsWhenNoCodeIsPending` and `TestAnExpiredCodeIsSaidToHaveExpired` in
   `internal/app/web_invariants_test.go`) run the whole app against an isolated schema in

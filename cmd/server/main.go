@@ -63,7 +63,8 @@ func run(args []string, logs io.Writer) error {
 	flags.SetOutput(io.Discard)
 	sweep := flags.Bool("sweep", false,
 		"delete archived threads past their board's archive_days, with their media, "+
-			"rewrite the verification credentials, delete spent captcha answers past their day, then exit")
+			"rewrite the verification credentials, delete spent captcha answers past their day "+
+			"and the moderators' ended sign-ins and old decisions, then exit")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			flags.SetOutput(logs)
