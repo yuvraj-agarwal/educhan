@@ -73,13 +73,27 @@ h1:focus-visible { outline: none; }
   border-radius: var(--radius);
 }
 
-.card.threat { border-left-color: var(--danger); }
+.card.urgent { border-left-color: var(--danger); }
 .card.decided { border-left-color: var(--border); opacity: 0.6; }
 
 .card h2 { margin: 0 0 4px; font-size: 15px; line-height: 1.4; }
 .card .reason { color: var(--warn); }
-.card.threat .reason { color: var(--danger); }
+.card.urgent .reason { color: var(--danger); }
 .card.decided .reason { color: inherit; }
+
+/* Whether readers can see it, on a line of its own over the rest of the heading:
+   what to do about a post that is up is not what to do about one that is not. */
+.card .state {
+  display: block;
+  width: fit-content;
+  margin-bottom: 6px;
+  padding: 1px 9px;
+  color: var(--muted);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--pill);
+  font-size: 12.5px;
+}
+.card.up .state { color: var(--text); background: var(--panel-3); }
 .card p { margin: 0 0 10px; }
 
 .card .by {
@@ -108,8 +122,9 @@ h1:focus-visible { outline: none; }
   overflow: hidden;
 }
 
-.card .help { color: var(--muted); font-size: 14px; }
-.card .picture { color: var(--warn); font-size: 14px; }
+.card .note { color: var(--warn); font-size: 14px; }
+/* A post can be reported for more than one thing, with a paragraph for each. */
+.card .help { color: var(--muted); font-size: 14px; white-space: pre-line; }
 .card .failed { color: var(--danger); font-size: 14px; }
 
 .card .choose, .card .ask { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }

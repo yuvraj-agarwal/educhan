@@ -473,8 +473,9 @@ func (m *captchaMeter) sweepExpired() {
 func (a *App) captchaEnabled() bool { return a.captcha != nil }
 
 // handleCaptcha issues a challenge. The client asks for one only on something
-// done in or to a posting form or the code request form that needs it, focus
-// moving into a box to write in most often, never when a page is drawn.
+// done in or to a posting form, the code request form or a report's dialog that
+// needs it, focus moving into a box to write in most often, never when a page is
+// drawn.
 func (a *App) handleCaptcha(w http.ResponseWriter, r *http.Request) {
 	if !a.captchaEnabled() {
 		writeError(w, http.StatusNotFound, "the captcha is not switched on here")
@@ -545,22 +546,23 @@ func (a *App) checkCaptcha(w http.ResponseWriter, r *http.Request, payload strin
 // another request started meanwhile (one from the same client address, or, for
 // a code request, one for the same email address from anywhere), an image whose
 // pixels fail to decode, a thread that filled up or was archived, locked or
-// deleted while the post was on its way, a code that could not be sent, or a
-// server error. The one exception is a spend the database applied but whose
-// reply was lost: spendCaptcha then answers 500 "could not check the captcha"
-// without the header, though the answer is spent. The client keeps its answer
-// through any other refusal without it (the captcha's own refusals carry none,
-// and drop it), though only while the answer is good and until it holds
-// another, one a puzzle started meanwhile solves, before the refusal or after
-// it, say. So after that 500 the first request whose checkCaptcha looks up the
-// answer it kept, and can, is refused as used, and the client solves again. One
-// refused before checkCaptcha, such as a reply to a thread locked meanwhile or
-// an image whose header does not read, or by a lookup there that fails, a 500
-// again with no header, does not learn the answer was used and keeps it again,
-// on the same terms; and one checked after the secret was rotated is refused as
-// invalid, and the client solves again too. While the request's form is still
-// on screen, and the browser has not been forgotten since the press, it solves
-// the next puzzle as soon as a refusal with the header arrives.
+// deleted while the post was on its way, a post removed while a report of it
+// was, a code that could not be sent, or a server error. The one exception is a
+// spend the database applied but whose reply was lost: spendCaptcha then
+// answers 500 "could not check the captcha" without the header, though the
+// answer is spent. The client keeps its answer through any other refusal
+// without it (the captcha's own refusals carry none, and drop it), though only
+// while the answer is good and until it holds another, one a puzzle started
+// meanwhile solves, before the refusal or after it, say. So after that 500 the
+// first request whose checkCaptcha looks up the answer it kept, and can, is
+// refused as used, and the client solves again. One refused before
+// checkCaptcha, such as a reply to a thread locked meanwhile or an image whose
+// header does not read, or by a lookup there that fails, a 500 again with no
+// header, does not learn the answer was used and keeps it again, on the same
+// terms; and one checked after the secret was rotated is refused as invalid,
+// and the client solves again too. While the request's form is still on screen,
+// and the browser has not been forgotten since the press, it solves the next
+// puzzle as soon as a refusal with the header arrives.
 const captchaSpentHeader = "Educhan-Captcha"
 
 // spendCaptcha marks a checked answer used, refusing a second use of it. It
