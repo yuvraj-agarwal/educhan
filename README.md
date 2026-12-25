@@ -1240,21 +1240,23 @@ The JSON API (`-d '{"body":"…"}'`) still works for text-only posts.
 
 ## Front end
 
-The UI is three files served from the Go binary — `index.html`, `app.css`, `app.js` in
-`internal/app/web/` — with no build step and no framework, plus a vendored highlight.js
-and KaTeX, each fetched only when a post that needs it is on screen, and ALTCHA's PBKDF2
-worker, started only by something done in or to a form that needs it (see
-[Captcha](#captcha)), never when a page is drawn. `app.js` renders the JSON API into
+The UI is a few files served from the Go binary — `index.html`, `app.css` and `app.js` in
+`internal/app/web/`, with `compose.js` and `compose.css` for the page the Post button
+opens and `reveal.js` and `reveal.css` for the mutual reveal — with no build step and no
+framework, plus a vendored highlight.js and KaTeX, each fetched only when a post that
+needs it is on screen, and ALTCHA's PBKDF2 worker, started only by something done in or
+to a form that needs it (see [Captcha](#captcha)), never when a page is drawn. `app.js`
+renders the JSON API into
 routes that mirror it (`/`, `/{slug}/`, `/{slug}/catalog`, `/{slug}/archive`,
 `/{slug}/thread/{no}`), so every view is a shareable link and the back button works.
 `/{slug}/post/{no}` names a post by number alone: it asks the server which thread the
 post is in and replaces itself with that thread, scrolled to the post, so Back does not
 land on it twice. Institution boards are stored as `u-{name}` and live at `/u/{name}/`,
-with the same routes beneath. The top-level words kept for pages — `verify`, `mod`, `u`,
-`rules`, `faq`, `legal`, `terms`, `privacy`, `dmca`, `report`, `archive`, `safety`, and
-the server's own `api`, `media`, `healthz`, and `lib` — are never read as boards.
-`/verify`, `/rules`, and `/faq` are pages; a word without a page yet shows the not-found
-view. `/mod` is a document of its own (`mod.html`, `mod.js` and `mod.css`), for the
+with the same routes beneath. The top-level words kept for pages — `post`, `verify`,
+`mod`, `u`, `rules`, `faq`, `legal`, `terms`, `privacy`, `dmca`, `report`, `archive`,
+`safety`, and the server's own `api`, `media`, `healthz`, and `lib` — are never read as
+boards. `/post`, `/verify`, `/rules`, and `/faq` are pages; a word without a page yet
+shows the not-found view. `/mod` is a document of its own (`mod.html`, `mod.js` and `mod.css`), for the
 volunteer moderators, and nothing on the site links to it (see [The moderators'
 page](#the-moderators-page)).
 
@@ -1287,8 +1289,8 @@ page](#the-moderators-page)).
   disclosure. `/faq` covers what educhan is, who it is for, why it asks when you were
   born, why there are no accounts or private messages, whether posts are checked before
   they appear, what anonymity here does and does not hide, the badge, the mutual reveal,
-  the anti-spam check, tripcodes, per-thread IDs, markup, and the bump limit, image cap,
-  and archive. Both end with the same fixed list of helplines (US, UK and Ireland, India,
+  the anti-spam check, tripcodes, per-thread IDs, how to post, markup, and the bump
+  limit, image cap, and archive. Both end with the same fixed list of helplines (US, UK and Ireland, India,
   Australia, and Find A Helpline for everyone else), which is static text: nothing works
   out where the reader is. What either says of the mutual reveal goes when `/api/site`
   says the server has it off. The footer links to both on every view; its invitation to
@@ -1327,6 +1329,20 @@ page](#the-moderators-page)).
   - A tag pairs with the first closing tag of its kind after it; one that never closes,
     an empty pair, or a `[spoiler]` opened inside another shows as the text that was
     typed.
+- **The Post button**: the header of every page has a **Post** button. It opens `/post`,
+  one form for every topic, with the cursor already in the message. The topics are a row of
+  buttons under the message; from a board, the button brings that board's topic already
+  chosen (`/post?to=math`). Typing `/` or `#` at the start of a word narrows the row to the
+  topics that match (`/ma`, `#comp`), and Enter, Tab, the arrow keys or a tap picks one
+  without leaving the sentence. A topic at the very start of the message is taken as its
+  address and comes out of the text; one inside a sentence stays in it, and chooses only
+  when nothing is chosen yet. A post is never sent to a topic its writer did not choose:
+  with none, the form asks. A board's own rules show above the button once it is chosen.
+  Subject, name and image are folded under one line, open when the browser remembers a
+  name. On `/post` the header's button sends what is written; on any other page with
+  something half written, the first press says it has not been posted yet and goes to it,
+  and the second leaves it. Nothing typed is kept in the browser, or sent before **Post**
+  is pressed.
 - **Posting**: labelled fields, an image picker that previews the chosen file with its
   name and size, and drag-and-drop anywhere on the form. On a server with uploads switched
   off, which the page learns from `GET /api/site`, the form has no image field at all and

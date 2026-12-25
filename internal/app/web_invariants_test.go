@@ -1524,11 +1524,13 @@ func TestARequestGoesOnlyFromAFormOnScreen(t *testing.T) {
 	// (TestForgettingTheBrowserCancelsWhatIsOnItsWay).
 	submit := squash(withoutComments(submitHandler(t, script)))
 	// The post's route and board are those of the page its form was drawn on,
-	// not state.route, which a link pressed just before has moved on; the
+	// not state.route, which a link pressed just before has moved on, but for
+	// the posting page's, whose board is the one its reader chose, read from
+	// the form at the press (TestAPostGoesOnlyWhereItsReaderChose); the
 	// submit handler asks only whether the reader is on /verify, to draw it
 	// again there (panelRedrawn).
 	inOrder(t, "the submit handler", submit, "const route = drawnFor.route;",
-		"path = `/api/boards/${encodeURIComponent(route.slug)}/threads`;",
+		"path = `/api/boards/${encodeURIComponent(composing ? topic : route.slug)}/threads`;",
 		"path = `/api/boards/${encodeURIComponent(route.slug)}/threads/${form.dataset.thread}/posts`;",
 		"const onScreen = () => formOnScreen(form, route);")
 	if n := strings.Count(submit, "state.route"); n != 0 || strings.Count(submit, panelRedrawn) != 1 {
@@ -2549,7 +2551,7 @@ func TestABadgeTakenFromUnderAFormIsSaidAtItsNextPress(t *testing.T) {
 
 // A posting form's badge box is drawn for the badge the page holds as it is
 // drawn: its slot names that badge (badgeOffered), written by formHTML as
-// renderIndex or renderThread draws the page, and by drawBadgeOption as it
+// renderIndex, renderThread or renderCompose draws the page, and by drawBadgeOption as it
 // draws the box again. A press sends the credential only while the page still
 // holds that badge: a box ticked for one badge never sends another, stored
 // since in this tab or another. A press that finds the page holding another
@@ -2576,12 +2578,16 @@ func TestAFormSendsOnlyTheBadgeItWasDrawnFor(t *testing.T) {
 	}
 	// Written in the same template as the form, so the badge the slot names is
 	// the one formHTML drew the box for.
-	for _, view := range []string{"renderIndex", "renderThread"} {
+	for view, draws := range map[string]string{
+		"renderIndex": "${formHTML({", "renderThread": "${formHTML({",
+		// Or the words for a site with no boards to post on.
+		"renderCompose": "state.boards.length > 0 ? formHTML({",
+	} {
 		fn := squash(withoutComments(jsFunction(t, script, view)))
-		inOrder(t, view, fn, "el.main.innerHTML = `", "${formHTML({")
+		inOrder(t, view, fn, "el.main.innerHTML = `", draws)
 	}
-	if strings.Count(code, "formHTML(") != 3 {
-		t.Error("a posting form is drawn somewhere besides renderIndex and renderThread")
+	if strings.Count(code, "formHTML(") != 4 {
+		t.Error("a posting form is drawn somewhere besides renderIndex, renderThread and renderCompose")
 	}
 
 	// The press: the box's badge, or none, before anything reads the credential,
@@ -3368,10 +3374,13 @@ func TestARefusalOnScreenIsWordedAgainForWhatChanges(t *testing.T) {
 	// Called where the badge box is drawn again, the browser forgotten, and the
 	// form drawn again by a redraw, and nowhere else. The words on screen are
 	// read by forgetOnThisPage too, which takes off what the content rules said
-	// of a post (TestContentRulesAnswersReachTheFormOnScreen).
+	// of a post (TestContentRulesAnswersReachTheFormOnScreen), and, with what the
+	// form holds, by postHere, to say once that something half written has not
+	// gone (TestPostTakesTheReaderToWrite). compose.js is handed rewordRefusal,
+	// uncalled, for the refusal a chosen topic answers.
 	if forget := squash(withoutComments(jsFunction(t, script, "forgetForm"))); !strings.HasSuffix(forget,
 		"clearFormNotice(form); } forgottenAt.set(form, browserForgets); rewordRefusal(form); }") ||
-		strings.Count(code, "rewordRefusal(") != 4 || strings.Count(code, "noticeSaid()") != 6 || strings.Count(code, "formHolds(") != 3 {
+		strings.Count(code, "rewordRefusal(") != 4 || strings.Count(code, "noticeSaid()") != 7 || strings.Count(code, "formHolds(") != 4 {
 		t.Error("rewordRefusal is no longer called by forgetForm, once the form is forgotten, by withdrawBadgeOption and " +
 			"by restoreDraft alone, or the words on screen or what a form holds are read somewhere new")
 	}
@@ -3439,14 +3448,17 @@ func TestAPressRefusedBeforeSendingIsSaidOnTheFormDrawn(t *testing.T) {
 		"if (!body.trim() && !file) { "+
 			`refuseUnsent(form, (on, text, image) => (text || image ? "" : emptyPostNotice(on)), false, false); `+
 			`(field(form, "body") || form).focus(); return; }`,
+		// The posting page's press with no topic chosen, worded for the form it is
+		// said to, so a topic chosen takes it off.
+		`refuseUnsent(form, (on) => (chosenTopic(on) ? "" : NO_TOPIC), Boolean(body.trim()), Boolean(file));`,
 		"refuseUnsent(form, badgeNoteWords(withdrawn), Boolean(body.trim()), Boolean(file));",
 		"const release = holdForm(form);",
 	)
-	if strings.Count(code, "refuseUnsent(") != 3 || strings.Count(code, "emptyPostNotice(") != 2 ||
+	if strings.Count(code, "refuseUnsent(") != 4 || strings.Count(code, "emptyPostNotice(") != 2 ||
 		strings.Count(code, "badgeNoteWords(") != 2 || strings.Count(code, ".unsent") != 2 ||
 		strings.Count(code, "Write something or attach an image.") != 1 {
-		t.Error("a refusal before anything is sent is said or kept somewhere besides the empty press and the badge's note, " +
-			"or read as unsent somewhere besides restoreDraft and unsentOnScreen")
+		t.Error("a refusal before anything is sent is said or kept somewhere besides the empty press, one with no topic chosen and " +
+			"the badge's note, or read as unsent somewhere besides restoreDraft and unsentOnScreen")
 	}
 	// It is that form's refusal on screen only while it is the notice on screen
 	// in the words it was last told: dismissed, or another notice said in its
@@ -4439,19 +4451,19 @@ func TestOnlyKnownPlacesTellWhetherABadgeIsHeld(t *testing.T) {
 		// across a re-render, the badge box ticked, whether the form needs the
 		// anti-spam puzzle (a Verify form is answered by its data-verify,
 		// before any badge box is read), and the post sent.
-		"function formHTML({ kind, slug, thread = null, open = false }) {":      5,
-		"function badgeOptionHTML(held) {":                                      1,
-		"function badgeOffered(form) {":                                         2,
-		"function drawBadgeOption(form) {":                                      5,
-		"function withdrawBadgeOption(form, startNothing) {":                    2,
-		"function badgeWithdrawnNotice(form, { key }) {":                        2,
-		"function badgeNoteWords(withdrawn) {":                                  1,
-		"function badgeReplacedNotice(form, { hasText, hasImage, imageOff }) {": 4,
-		"function formDraft(form) {":                                            6,
-		"function restoreDraft(draft) {":                                        7,
-		"function captchaFormNeedsIt(form) {":                                   4,
-		`el.main.addEventListener("change", (event) => {`:                       1,
-		`el.main.addEventListener("submit", async (event) => {`:                 14,
+		"function formHTML({ kind, slug, thread = null, open = false, compose = false }) {": 5,
+		"function badgeOptionHTML(held) {":                                                  1,
+		"function badgeOffered(form) {":                                                     2,
+		"function drawBadgeOption(form) {":                                                  5,
+		"function withdrawBadgeOption(form, startNothing) {":                                2,
+		"function badgeWithdrawnNotice(form, { key }) {":                                    2,
+		"function badgeNoteWords(withdrawn) {":                                              1,
+		"function badgeReplacedNotice(form, { hasText, hasImage, imageOff }) {":             4,
+		"function formDraft(form) {":                                                        6,
+		"function restoreDraft(draft) {":                                                    7,
+		"function captchaFormNeedsIt(form) {":                                               4,
+		`el.main.addEventListener("change", (event) => {`:                                   1,
+		`el.main.addEventListener("submit", async (event) => {`:                             14,
 		// What another tab did to the badge or the browser, heard here: a
 		// change of the badge storage holds (followCredentialStorage,
 		// readStoredBadge) and a forget (forgetOnThisPage). Each takes a code
@@ -5342,11 +5354,14 @@ func TestVerifyButtonsLetGoAPressAimedAtTheStepBefore(t *testing.T) {
 	// (TestVerifyStepsAreShownClearOfTheHeader): showVerifyField,
 	// showHeldBadge, confirmBrowserForgotten and Forget this credential's
 	// branch of the page's click listener. A new place that scrolls it is one
-	// to ask whether it moves a step already on screen, as a refusal does. Two
+	// to ask whether it moves a step already on screen, as a refusal does. Five
 	// places scroll a posting form instead, which the Verify page does not
 	// have: pointAtMatch, to the text the content rules sent back, and Go
 	// back's branch of the click listener, to the message under the support
-	// panel it closed (TestClientReadsTheContentRulesAnswersTheServerGives).
+	// panel it closed (TestClientReadsTheContentRulesAnswersTheServerGives);
+	// and, for the header's Post button and the page it leads to, focusMessage,
+	// to the message, postHere, to the button that says how the post is getting
+	// on, and askForTopic, to the topics a press left unchosen.
 	var scrollers []string
 	for name, callees := range jsCallGraph(t, script) {
 		if callees["revealClearOfHeader"] {
@@ -5354,14 +5369,15 @@ func TestVerifyButtonsLetGoAPressAimedAtTheStepBefore(t *testing.T) {
 		}
 	}
 	slices.Sort(scrollers)
-	want := []string{"confirmBrowserForgotten", "pointAtMatch", "refuseVerification", "showHeldBadge", "showVerifyField"}
+	want := []string{"askForTopic", "confirmBrowserForgotten", "focusMessage", "pointAtMatch", "postHere",
+		"refuseVerification", "showHeldBadge", "showVerifyField"}
 	if !slices.Equal(scrollers, want) {
 		t.Errorf("the functions that bring something into view clear of the header are %v; this test knows %v, of "+
-			"which pointAtMatch works in a posting form and, on the Verify page, refuseVerification alone moves a "+
+			"which askForTopic, focusMessage, pointAtMatch and postHere work in a posting form and, on the Verify page, refuseVerification alone moves a "+
 			"step already on screen and starts the wait again", scrollers, want)
 	}
-	if n := strings.Count(code, "revealClearOfHeader("); n != 8 {
-		t.Errorf("app.js names revealClearOfHeader( %d times; this test knows eight: its declaration, the five "+
+	if n := strings.Count(code, "revealClearOfHeader("); n != 11 {
+		t.Errorf("app.js names revealClearOfHeader( %d times; this test knows eleven: its declaration, the eight "+
 			"functions above and two branches of the page's click listener, Forget this credential's and the support "+
 			"panel's Go back", n)
 	}
