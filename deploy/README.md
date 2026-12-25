@@ -101,9 +101,10 @@ that domain, behind a load balancer with Cloud Armor, and closes `run.app` to
 the public once the domain answers (section 2.10).
 
 With `ALERT_EMAILS=you@example.com` in front, it also has Google Cloud send an
-email when the content rules hold a post for a moderator. Section 2.11 says how
-to read the held posts, which somebody has to do every day with or without that
-email, and which posts bring none.
+email when the content rules hold a post for a moderator, and when far more
+traffic than usual reaches the site. Section 2.11 says how to read the held
+posts, which somebody has to do every day with or without that email, and which
+posts bring none. Section 2.13 says what to do about a flood.
 
 It runs builds as a service account of its own (`educhan-build`) rather than
 the project's default build account, so the build grants below are the same in
@@ -1248,16 +1249,8 @@ and a fast home line can draw some 1,000 GiB in a day, about $130 at the prices 
 December 2026. What Google's load balancer does by itself, with or without a
 policy, is absorb attacks on the network underneath.
 
-To stop such a flood, close the site. Google then answers every request with a
-`404`, and none of them reaches the app. The second command opens the site again:
-
-```bash
-REGION=asia-south1
-gcloud run services update educhan --region "$REGION" --ingress internal
-gcloud run services update educhan --region "$REGION" --ingress internal-and-cloud-load-balancing
-```
-
-While the first is in force the script stops at once and leaves the site closed.
+To stop such a flood, close the site. Section 2.13 says how, how to open it again,
+and how an email can tell you in time.
 
 **Moving to another domain** is not a re-run, because the badge, the poster key
 and anything else a browser keeps belong to the address it was kept under, and
@@ -1392,9 +1385,11 @@ ALERT_EMAILS=you@example.com,friend@example.com bash deploy/first-deploy.sh YOUR
 Run it in Cloud Shell, which has the part of `gcloud` that this needs (`gcloud
 beta`). The script makes an alert policy in Cloud Monitoring, which watches the
 service's log for the line that a held post leaves, and a notification channel
-for each address. Later runs without `ALERT_EMAILS` leave them as they are. A
-run with it sets them again, and the list it is given is the whole list: an
-address that is no longer on it gets no more emails, and its channel is deleted.
+for each address. It makes a second policy for the same addresses, which writes
+when the site is flooded (section 2.13). Later runs without `ALERT_EMAILS` leave
+them as they are. A run with it sets them again, and the list it is given is the
+whole list: an address that is no longer on it gets no more emails, and its
+channel is deleted.
 
 The email comes from `alerting-noreply@google.com`. Look in the spam folder for
 the first one, and have a group address accept mail from that sender. It says
@@ -1422,16 +1417,19 @@ gcloud logging write educhan-alert-test '{"msg":"request","method":"POST","path"
   --monitored-resource-labels=project_id=YOUR_PROJECT_ID,service_name=educhan,configuration_name=educhan,revision_name=alert-test,location=asia-south1
 ```
 
-Put a volunteer's address on the list only if they agree to it. The script keeps
-the addresses in this Google Cloud project alone. One that is taken off the list
-is deleted with its channel, but the project's audit log can still show it for
-400 days, and that log cannot be switched off.
+Put a volunteer's address on the list only if they agree to it. They then get
+the email about a flood as well, which asks them to tell you at once if they
+can't close the site. The script keeps the addresses in this Google Cloud project
+alone. One that is taken off the list is deleted with its channel, but the
+project's audit log can still show it for 400 days, and that log cannot be
+switched off.
 
-To stop the emails, delete what the script made. The policy goes first, because
-Google does not delete a channel that a policy still uses:
+To stop the emails, these and the ones about a flood, delete what the script made.
+The policies go first, because Google does not delete a channel that a policy
+still uses:
 
 ```bash
-for policy in $(gcloud monitoring policies list --filter='userLabels.educhan="held-posts"' --format='value(name)'); do
+for policy in $(gcloud monitoring policies list --filter='userLabels.educhan=("held-posts" "flood")' --format='value(name)'); do
   gcloud monitoring policies delete "$policy" --quiet
 done
 for channel in $(gcloud beta monitoring channels list --filter='userLabels.educhan="held-posts"' --format='value(name)'); do
@@ -1439,8 +1437,8 @@ for channel in $(gcloud beta monitoring channels list --filter='userLabels.educh
 done
 ```
 
-It costs nothing for now: Google says that it will not charge for alerts before
-1 September 2027, and lists well under a dollar a month for one like this after
+The alerts cost nothing for now: Google says that it will not charge for them
+before 1 September 2027, and lists about a dollar a month for these two after
 that ([prices](https://cloud.google.com/products/observability/pricing)).
 
 ### 2.12 Volunteer moderators
@@ -1503,6 +1501,92 @@ then add them again.
 
 A site that has no domain, and is in another region than `asia-south1`, needs
 `REGION=` in front of each of these commands, as `first-deploy.sh` does.
+
+### 2.13 When the site is flooded
+
+Somebody shares a link and a crowd comes, or somebody with a script asks for
+pages as fast as they can. Both make every page slow, and both cost money for as
+long as they last. Cloud Run's processor time is capped (`--max-instances 4`, at
+about $9 a day), but what the site sends out is not, at about $0.13 a GiB. At the
+prices of December 2026 a script on a fast home line can cost about $5 an hour,
+and one on a rented server ten times that.
+
+**An email when it happens.** The run that sets up the email about held posts
+(section 2.11) sets up this one too, for the same addresses:
+
+```bash
+ALERT_EMAILS=you@example.com,friend@example.com bash deploy/first-deploy.sh YOUR_PROJECT_ID
+```
+
+It goes by what Cloud Run counts, not by the log. It comes when more than 7,500
+requests have reached the app within five minutes, which is 25 a second, or when
+more than 1 GiB has gone out within ten. Allow ten minutes from the start of a
+flood. The email comes again every hour for as long as the flood goes on, and
+gives the command that closes the site.
+
+Do not count on a billing budget for this. Its email can be hours late, and a
+budget stops nothing.
+
+**A crowd or a script?** No log holds a visitor's address (section 2.8), so go by
+what is asked for. In Cloud Shell, this counts the paths of the latest 2,000
+requests:
+
+```bash
+gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="educhan" AND jsonPayload.msg="request"' \
+  --project YOUR_PROJECT_ID --freshness=10m --limit=2000 --format='value(jsonPayload.path)' |
+  sort | uniq -c | sort -rn | head -20
+```
+
+- **A crowd** opens the site in browsers. Each of them asks for `/app.js` and
+  `/app.css` when it opens the site, so those are near the top, among many
+  different boards and threads.
+- **A script** asks for one path over and over, or for every thread in turn by its
+  number, and hardly ever for `/app.js`.
+
+For a crowd, leave the site open. It is slow until they have gone, and nothing is
+lost. To have no more of these emails meanwhile, open the alert in the console,
+under Monitoring and then Alerting, and snooze it.
+
+**Closing the site** stops a script. Google then answers every request with a
+`404`, and none of them reaches the app, so nearly all of the cost ends as well.
+It takes about a minute, and no post is lost:
+
+```bash
+gcloud run services update educhan --project YOUR_PROJECT_ID --region asia-south1 --ingress internal
+```
+
+While the site is closed this way, `first-deploy.sh` stops at once and leaves it
+closed.
+
+**Opening it again** is the same command with another ending. Take care which: on
+a site with a domain, `all` would let visitors go round the load balancer, past
+Cloud Armor and with any address they care to claim (section 2.10).
+
+```bash
+# a site on a domain of its own
+gcloud run services update educhan --project YOUR_PROJECT_ID --region asia-south1 --ingress internal-and-cloud-load-balancing
+# a site on its run.app address
+gcloud run services update educhan --project YOUR_PROJECT_ID --region asia-south1 --ingress all
+```
+
+Try it after an hour or two. If the flood is still there the email comes again,
+and you close the site again.
+
+**Afterwards**, look at Cloud Armor (section 2.10). Where the site has it, no
+address gets more than 1,200 requests a minute through, so the flood came from
+several at once, and `EDGE_RATE=300` in front of a run lets each of them make
+fewer. Where Google does not allow it yet, one address was enough, so ask again.
+
+**What brings no email.** Requests that Cloud Armor or Cloud Run itself turns away
+are not counted, because they never reach the app. A script that stays under both
+numbers brings none either. It can still cost up to about $30 a day.
+
+No line in the log can try this alert, as one can for held posts. To see its email
+once, on an open site, set the threshold of its first condition to 1 in the
+console, open the site a few times, and wait ten minutes. A run with
+`ALERT_EMAILS` then puts the number back, as it does with anything else that was
+changed there by hand. The numbers are in `first-deploy.sh` (`when_flooded`), for a
+site that has grown out of them.
 
 ---
 
