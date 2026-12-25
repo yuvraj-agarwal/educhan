@@ -1159,9 +1159,10 @@ routes that mirror it (`/`, `/{slug}/`, `/{slug}/catalog`, `/{slug}/archive`,
 post is in and replaces itself with that thread, scrolled to the post, so Back does not
 land on it twice. Institution boards are stored as `u-{name}` and live at `/u/{name}/`,
 with the same routes beneath. The top-level words kept for pages — `verify`, `mod`, `u`,
-`rules`, `faq`, `legal`, `terms`, `privacy`, `dmca`, `report`, `archive`, `safety`, and
-the server's own `api`, `media`, `healthz`, and `lib` — are never read as boards.
-`/verify`, `/rules`, and `/faq` are pages; a word without a page yet shows the not-found
+`rules`, `faq`, `legal`, `terms`, `privacy`, `dmca`, `report`, `archive`, `safety`,
+`contact`, and the server's own `api`, `media`, `healthz`, and `lib` — are never read as
+boards. `/verify`, `/rules`, and `/faq` are pages of the app; `/privacy` and `/contact` are
+documents of their own, with no script; a word without a page yet shows the not-found
 view.
 
 - **Age screen**: educhan is open to anyone aged 13 and over (`MIN_AGE` in `app.js`; below

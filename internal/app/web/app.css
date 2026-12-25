@@ -1417,6 +1417,21 @@ a.thumb-link.loading::before {
 .page code { padding: 1px 5px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 5px; }
 .page .badge { vertical-align: 1px; }
 
+/* What it is on the left, what happens to it on the right: the privacy policy
+   and the contact page. */
+.page table { width: 100%; margin: 0 0 14px; border-collapse: collapse; font-size: 14px; line-height: 1.5; }
+.page th, .page td {
+  width: 50%;
+  padding: 9px 12px 9px 0;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.page tbody th { font-weight: 600; }
+.page thead th { color: var(--muted); font-size: 13px; }
+.page th code { display: table; margin-top: 4px; font-weight: 400; overflow-wrap: anywhere; }
+.callout > :last-child { margin-bottom: 0; }
+
 .rules-list > li { padding-left: 4px; }
 
 .callout {

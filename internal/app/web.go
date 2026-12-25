@@ -118,6 +118,12 @@ func contentETag(body []byte, suffix string) string {
 	return `"` + hex.EncodeToString(sum[:16]) + suffix + `"`
 }
 
+// staticPages are the pages that are documents of their own rather than views of
+// the app: /privacy is web/privacy.html. They have no script, so they can be read
+// with JavaScript off, and before the age screen is answered. app.js knows them
+// as STATIC_PATHS and leaves a link to one to the browser.
+var staticPages = []string{"privacy", "contact"}
+
 // webHandler serves the embedded assets and falls back to the single-page app
 // for client-side routes such as /math/, /math/thread/12, or /math/post/12.
 // That fallback is also what serves an institution board's /u/iitb/ routes:
@@ -131,6 +137,9 @@ func (a *App) webHandler() http.Handler {
 		panic(err)
 	}
 	shell := assets["index.html"]
+	for _, page := range staticPages {
+		assets[page] = assets[page+".html"]
+	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
