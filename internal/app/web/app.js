@@ -174,9 +174,9 @@ async function api(path, options = {}) {
 // itself (imageTakenOff). A form holds what it sent at the answer, but for what
 // release took off; a notice worded later, by a redraw or in place
 // (rewordRefusal), reads what the reader has left in it since, its text erased,
-// say, or its image taken out. action is what was refused — "post", or "code"
-// for a verification code request — so a cooldown tells the reader to do that
-// again, not something they were not doing. kept is false for a refusal said
+// say, or its image taken out. action is what was refused — "post", "code" for a
+// verification code request, or "report" — so a cooldown tells the reader to do
+// that again, not something they were not doing. kept is false for a refusal said
 // over a form that was not the one sent, and so does not hold what was written:
 // a Verify step drawn again while its request was out (sayVerifyRefusal).
 function errorMessage(err, { hasText = true, hasImage = true, imageOff = "", action = "post", kept = true } = {}) {
@@ -201,6 +201,9 @@ function errorMessage(err, { hasText = true, hasImage = true, imageOff = "", act
       return err.message;
     }
     const wait = plural(seconds, "second", "seconds");
+    if (action === "report") {
+      return `Reports can't be sent that often. Wait ${wait}, then send it again.`;
+    }
     return action === "code"
       ? `Codes can't be requested that often. Wait ${wait}, then request a code again.`
       : `Flood control: wait ${wait} and post again.`;
@@ -230,6 +233,9 @@ function errorMessage(err, { hasText = true, hasImage = true, imageOff = "", act
   if (err.status === 403 && err.payload && err.payload.captcha) {
     if (action === "code") {
       return "The anti-spam check didn't go through, so no code was sent. Request a code again.";
+    }
+    if (action === "report") {
+      return "The anti-spam check didn't go through, so nothing was sent. Send it again.";
     }
     if (nothingLeft) {
       return "The anti-spam check didn't go through, so nothing was posted.";
@@ -1398,8 +1404,14 @@ function postHTML(post, context) {
     if (badges) head.push(badges);
   }
 
+  // The number and the Report button wrap onto a new line together. Every reader
+  // can report every post, so nothing here decides whether the button is drawn.
   const numberAttrs = quotable ? ` data-quote="${post.no}" title="Quote this post"` : "";
-  head.push(`<a class="no mono" href="${threadPath(slug, post.thread_no)}#p${post.no}"${numberAttrs}>No.&nbsp;${post.no}</a>`);
+  head.push(`<span class="post-tools">
+        <a class="no mono" href="${threadPath(slug, post.thread_no)}#p${post.no}"${numberAttrs}>No.&nbsp;${post.no}</a>
+        <button class="report" type="button" data-report="${post.no}" data-board="${esc(slug)}"
+                aria-haspopup="dialog" aria-label="Report post ${post.no}">Report</button>
+      </span>`);
 
   return `
     <article class="post ${post.op ? "op" : "reply"}" id="p${post.no}">
@@ -3353,8 +3365,10 @@ function audienceText() {
 // link that leaves the site opens in a new tab: this list is also the support
 // panel's, over a post the poster has not sent yet, and following the link in
 // the same tab would take that draft with it.
+const DANGER_HTML =
+  '<p class="callout">If someone is in danger right now, call your local emergency number.</p>';
 const HELPLINES_HTML = `
-  <p class="callout">If someone is in danger right now, call your local emergency number.</p>
+  ${DANGER_HTML}
   <p>If something here upsets or worries you, step away and talk to someone you trust. If
     you're having a hard time, or you're worried about someone else, you can also call one of
     these helplines:</p>
@@ -3362,7 +3376,8 @@ const HELPLINES_HTML = `
     <li><strong>US:</strong> call or text <a href="tel:988">988</a></li>
     <li><strong>UK and Ireland:</strong> Samaritans, <a href="tel:116123">116 123</a></li>
     <li><strong>UK:</strong> Childline, <a href="tel:08001111">0800 1111</a></li>
-    <li><strong>India:</strong> Tele-MANAS, <a href="tel:14416">14416</a></li>
+    <li><strong>India:</strong> Tele-MANAS, <a href="tel:14416">14416</a>, and Child
+      Helpline, <a href="tel:1098">1098</a></li>
     <li><strong>Australia:</strong> Lifeline, <a href="tel:131114">13 11 14</a>, and Kids
       Helpline, <a href="tel:1800551800">1800 55 1800</a></li>
     <li><strong>Anywhere else:</strong> find one near you at
@@ -4968,6 +4983,279 @@ function insertQuote(no) {
   textarea.selectionStart = textarea.selectionEnd = textarea.value.length;
 }
 
+/* Reports ------------------------------------------------------------------ */
+
+// Every post has a Report button (postHTML). It opens one dialog, which asks for
+// one reason and sends it with the post's board and number: nothing about who
+// sends it, and nothing is kept in this browser. The server puts the post on the
+// moderators' list and, for some that are about the reader, hides it until a
+// moderator has decided (reports.go).
+
+// REPORT_REASONS are the server's, in its order (reportCategories), and the
+// moderators' page gives each the same words (KINDS in mod.js).
+const REPORT_REASONS = [
+  { category: "child_abuse", name: "Child abuse, or anything sexual about someone under 18" },
+  { category: "threat", name: "A threat to hurt someone" },
+  { category: "self_harm", name: "Someone may hurt or kill themselves" },
+  { category: "about_me", name: "It's about me, or pretends to be me" },
+  { category: "sexual", name: "Sexual in any other way" },
+  { category: "contact", name: "Asks for contact details, or to talk somewhere else" },
+  { category: "personal_info", name: "Shares someone's personal information" },
+  { category: "harassment", name: "Bullying or hate" },
+  { category: "spam", name: "Spam or adverts" },
+  { category: "other", name: "Something else that breaks the rules" },
+];
+
+// The reasons that may be about the reader, or someone they are afraid for. The
+// thank-you gives the helplines after these.
+const REPORT_HELPLINES = new Set(["child_abuse", "self_harm", "about_me", "harassment"]);
+
+// The dialog, made for the first report and kept. reporting is what it is open
+// for, a new object at each opening, so that the answer to a report whose dialog
+// has been closed since, or opened again for another post, is known from the one
+// the reader is waiting for. reportDrawnAt is when the dialog last changed under
+// the reader's finger (pressedTooSoon).
+let reportDialog = null;
+let reporting = null;
+let reportDrawnAt = -Infinity;
+
+function reportFormHTML({ no }) {
+  const reasons = REPORT_REASONS.map(
+    ({ category, name }) => `
+        <label class="report-reason"><input type="radio" name="category" value="${category}">
+          <span>${esc(name)}</span></label>`
+  ).join("");
+  return `
+    <form class="report-form" method="dialog" novalidate>
+      <h2 class="report-title" id="report-title">Report post No.&nbsp;${no}</h2>
+      <fieldset class="report-reasons">
+        <legend>What's wrong with it?</legend>${reasons}
+      </fieldset>
+      <p class="muted">Nothing about you is saved with a report.</p>
+      <p class="report-error" id="report-error" role="alert" hidden></p>
+      <div class="report-actions">
+        <button class="btn primary" type="submit">Send report</button>
+        <button class="btn secondary" type="button" data-action="report-close">Cancel</button>
+      </div>
+    </form>`;
+}
+
+// reportEndHTML is what the dialog says once there is nothing left to choose.
+// Its title takes the focus and is described by the first words under it, so a
+// screen reader says both.
+function reportEndHTML(title, words, more = "") {
+  return `
+    <div class="report-form">
+      <h2 class="report-title" id="report-title" tabindex="-1" aria-describedby="report-words">${title}</h2>
+      <p id="report-words">${words}</p>${more}
+      <div class="report-actions">
+        <button class="btn primary" type="button" data-action="report-close">Close</button>
+      </div>
+    </div>`;
+}
+
+// reportSentHTML thanks the reader and says what happens to the post, without
+// promising a time. A reader who wants an answer is sent to the contact page, on
+// a site that has one: the footer links it there.
+function reportSentHTML(sent, category, hidden) {
+  const next = hidden
+    ? hiddenWords(sent)
+    : "A moderator will look at this post as soon as they can. It stays up until then.";
+  const contact = document.querySelector('.site-footer a[href="/contact"]')
+    ? `
+      <p>We can't reply to a report, because we don't know who sent it. If you want an answer,
+        <a href="/contact" target="_blank" rel="noopener">write to us<span class="sr-only"> (opens
+        in a new tab)</span></a>. Every message gets a reference number.</p>`
+    : "";
+  return reportEndHTML(
+    "Report sent",
+    `Thank you. ${next}`,
+    `${contact}
+      ${REPORT_HELPLINES.has(category) ? HELPLINES_HTML : DANGER_HTML}`
+  );
+}
+
+function hiddenWords({ opening }) {
+  return `${opening ? "This thread" : "This post"} is hidden until a moderator has looked at it.`;
+}
+
+// openReport asks what is wrong with a post. The dialog is outside <main>, so a
+// page still loading as it opens is drawn under it, and it is drawn afresh each
+// time, with nothing chosen. The anti-spam puzzle is solved while the reader
+// chooses.
+function openReport(button) {
+  if (!reportDialog) {
+    reportDialog = document.createElement("dialog");
+    reportDialog.className = "report-dialog";
+    reportDialog.setAttribute("aria-labelledby", "report-title");
+    // Escape closes the dialog and does nothing else: the page's own Escape
+    // folds up an open image, which may be behind it.
+    reportDialog.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") event.stopPropagation();
+    });
+    reportDialog.addEventListener("close", reportClosed);
+    reportDialog.addEventListener("submit", sendReport);
+    reportDialog.addEventListener("change", () => sayReportError(""));
+    document.body.append(reportDialog);
+  }
+  reporting = {
+    no: Number(button.dataset.report),
+    board: button.dataset.board,
+    opening: Boolean(button.closest(".post.op")),
+    note: null,
+  };
+  drawReport(reportFormHTML(reporting), "input");
+  if (state.site.captcha) {
+    prepareCaptcha();
+  }
+}
+
+function drawReport(html, first) {
+  reportDialog.innerHTML = html;
+  if (!reportDialog.open) {
+    reportDialog.showModal();
+  }
+  reportDialog.scrollTop = 0;
+  reportDialog.querySelector(first).focus();
+  reportDrawnAt = performance.now();
+}
+
+function sayReportError(message) {
+  const error = reportDialog.querySelector("#report-error");
+  if (error) {
+    error.textContent = message;
+    error.hidden = !message;
+  }
+}
+
+function closeReport() {
+  if (reportDialog && reportDialog.open) {
+    reportDialog.close();
+  }
+}
+
+// reportClosed tidies up however the dialog was closed: Cancel, Close, Escape or
+// Back. The browser gives the focus back to the button that opened it, if that is
+// still there. If its post has been hidden, the note in its place takes the focus
+// instead, and if the page has been drawn again, the post's new button does.
+function reportClosed() {
+  if (reportDialog.open || !reporting) {
+    return;
+  }
+  const { note } = reporting;
+  const next = note && note.isConnected ? note : reportButton(reporting);
+  reporting = null;
+  reportDialog.innerHTML = "";
+  if (next) {
+    next.focus({ preventScroll: true });
+  }
+}
+
+// reportButton is the Report button of a post on the page, if it is there.
+function reportButton({ no, board }) {
+  return [...el.main.querySelectorAll("[data-report]")].find(
+    (button) => Number(button.dataset.report) === no && button.dataset.board === board
+  );
+}
+
+// sendReport sends the reason chosen. Closing the dialog calls off a report that
+// is still waiting for its puzzle (sendWithCaptcha). One on its way can't be
+// called off, so Cancel waits with the other controls, and Escape, which only
+// closes, still does. Its answer then says nothing, except that a post it hid
+// leaves the page.
+async function sendReport(event) {
+  event.preventDefault();
+  const form = event.target;
+  const reasons = form.querySelector("fieldset");
+  const button = form.querySelector('button[type="submit"]');
+  const cancel = form.querySelector('[data-action="report-close"]');
+  const chosen = form.querySelector("input:checked");
+  if (!chosen) {
+    sayReportError("Choose a reason first.");
+    form.querySelector("input").focus();
+    return;
+  }
+
+  const category = chosen.value;
+  const sent = reporting;
+  const onScreen = () => reporting === sent && reportDialog.open;
+  const sending = (solving) => {
+    button.textContent = solving ? "Checking…" : "Sending…";
+    cancel.disabled = !solving;
+  };
+  sayReportError("");
+  reasons.disabled = true;
+  button.disabled = true;
+  sending(false);
+  try {
+    const said = await sendWithCaptcha(
+      () => state.site.captcha,
+      (answer) => {
+        const request = { board: sent.board, post: sent.no, category };
+        if (answer) {
+          request.captcha = answer;
+        }
+        return api("/api/reports", {
+          method: "POST",
+          signal: verifyDeadline(),
+          body: JSON.stringify(request),
+        });
+      },
+      sending,
+      onScreen
+    );
+    if (said.hidden) {
+      sent.note = hideReported(sent);
+    }
+    if (onScreen()) {
+      drawReport(reportSentHTML(sent, category, said.hidden), "#report-title");
+    }
+  } catch (err) {
+    if (!onScreen()) {
+      return;
+    }
+    if (err.status === 404) {
+      drawReport(
+        reportEndHTML("That post has gone", "It isn't on the site any more, so there's nothing to report."),
+        "#report-title"
+      );
+      return;
+    }
+    reasons.disabled = false;
+    button.disabled = false;
+    cancel.disabled = false;
+    button.textContent = "Send report";
+    sayReportError(errorMessage(err, { action: "report", hasText: false, hasImage: false }));
+    button.focus();
+  }
+}
+
+// hideReported takes a post that its report has hidden off the page, as the
+// server has taken it off the site, and a whole thread with the post that opened
+// it. A note takes its place. Nothing else is drawn again, so what the reader has
+// written or opened on the page stays. It returns the note, or null when the page
+// no longer shows the post.
+function hideReported(sent) {
+  const button = reportButton(sent);
+  if (!button) {
+    return null;
+  }
+  const gone = button.closest(sent.opening ? ".thread" : ".post");
+  const focused = gone.contains(document.activeElement);
+  if (expandedLink && gone.contains(expandedLink)) {
+    expandedLink = null;
+  }
+  const note = document.createElement("p");
+  note.className = "report-hidden";
+  note.tabIndex = -1;
+  note.textContent = hiddenWords(sent);
+  gone.replaceChildren(note);
+  if (focused) {
+    note.focus({ preventScroll: true });
+  }
+  return note;
+}
+
 /* Events ------------------------------------------------------------------- */
 
 function isInternalLink(anchor) {
@@ -4985,13 +5273,16 @@ function isInternalLink(anchor) {
 // drawn, or moved by a refusal said in it; a click let go on the attestation
 // leaves the box as it was, unticked. And it is anything in what the content
 // rules answered in a posting form, the support panel or the form's notice,
-// once that has opened (contentAnswerAt). The event's time is when the reader
+// once that has opened (contentAnswerAt), and anything in a report's dialog,
+// once that has opened or changed (reportDrawnAt): the second press of a double
+// press on Report would choose a reason. The event's time is when the reader
 // pressed, which is before the drawing, or the answer, when the press was
 // waiting behind it.
 function pressedTooSoon(event) {
   const moved = event.target.closest(VERIFY_MOVES) || event.target.closest(VERIFY_ATTESTATION);
   const answer = event.target.closest("[data-support], [data-form-notice]");
-  const since = moved ? verifyShown.at : answer ? contentAnswerAt : -Infinity;
+  const report = event.target.closest(".report-dialog");
+  const since = moved ? verifyShown.at : answer ? contentAnswerAt : report ? reportDrawnAt : -Infinity;
   return event.timeStamp - since < VERIFY_SETTLE_MS;
 }
 
@@ -5018,6 +5309,20 @@ document.addEventListener("click", (event) => {
   if (event.target.closest('[data-action="dismiss-notice"]')) {
     event.preventDefault();
     clearNotice();
+    return;
+  }
+
+  const reportPost = event.target.closest("[data-report]");
+  if (reportPost) {
+    event.preventDefault();
+    hideQuotePreview();
+    openReport(reportPost);
+    return;
+  }
+
+  if (event.target.closest('[data-action="report-close"]')) {
+    event.preventDefault();
+    closeReport();
     return;
   }
 
@@ -5200,6 +5505,7 @@ let drawnFor = { path: null, route: null, thread: null };
 // its highlight are all it needs. Back and Forward between such entries are the
 // same.
 window.addEventListener("popstate", () => {
+  closeReport();
   if (window.location.pathname + window.location.search === renderedPath) {
     focusHash();
     return;
@@ -5668,8 +5974,8 @@ const SUPPORT_ELSEWHERE =
 
 /* Captcha ----------------------------------------------------------------- */
 
-// The captcha (build plan 2.6) is a puzzle the browser solves before a post,
-// or a request for a verification code, goes out. educhan serves it itself:
+// The captcha (build plan 2.6) is a puzzle the browser solves before a post, a
+// report or a request for a verification code goes out. educhan serves it itself:
 // GET /api/captcha hands out a challenge the server signed, ALTCHA's worker,
 // vendored under /lib/altcha/, finds the counter whose PBKDF2 key starts with
 // the prefix the challenge gives, and the request carries the answer. Nothing
@@ -5691,9 +5997,10 @@ const SUPPORT_ELSEWHERE =
 // the form a redraw draws in its place, noted or told of the refusal), and the
 // press then refused once to say so, of a form with something written or
 // attached; a refusal saying it spent the answer, while the form is on screen;
-// and a press with no good answer held and none being solved. By the time a
-// post is written its puzzle is usually solved. The answer is kept in memory
-// only, never in storage or a draft, and is good for one request.
+// and a press with no good answer held and none being solved. A report's dialog
+// starts it as it opens, while the reader chooses a reason. By the time a post
+// is written its puzzle is usually solved. The answer is kept in memory only,
+// never in storage or a draft, and is good for one request.
 const CAPTCHA_WORKER_SRC = "/lib/altcha/pbkdf2.js";
 // The server sets this header, to "spent", on every response to a request whose
 // answer it has used up, a refusal included, but one: a 500 for a spend whose
@@ -5716,8 +6023,8 @@ const CAPTCHA_LIFETIME_MS = 25 * 60 * 1000;
 // at most a minute for a slow phone at 4 ms an attempt, half of this
 // (TestClientAndServerAgreeOnTheCaptcha).
 const CAPTCHA_TIMEOUT_MS = 2 * 60 * 1000;
-// What a post or a code request says when the browser could not solve the
-// puzzle: it has no Web Worker or Web Crypto, or the worker would not run.
+// What a post, a report or a code request says when the browser could not solve
+// the puzzle: it has no Web Worker or Web Crypto, or the worker would not run.
 const CAPTCHA_FAILED =
   "Your browser couldn't finish the anti-spam check, so nothing was sent. Try again, or try another browser.";
 // What it says on a page that is not a secure context, plain HTTP to anywhere
@@ -6026,7 +6333,8 @@ function runCaptchaWorkers(challenge, signal) {
 // but whose reply was lost, which carries no header though the answer is spent.
 // solving(true) and solving(false) bracket the time spent on the puzzle.
 // onScreen() says whether the form the request came from is still on screen
-// (formOnScreen), and the browser not forgotten since the press. A request
+// (formOnScreen), and the browser not forgotten since the press, or whether the
+// dialog a report came from is still open for it (sendReport). A request
 // whose form has gone, because the reader went to another page, or that Forget
 // this browser cancelled meanwhile, is not sent, the first time or once more
 // after a refused answer. That is asked once it has waited for the puzzle,
