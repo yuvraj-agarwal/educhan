@@ -103,6 +103,13 @@
           phone number out, show you where to get help, or keep your post back until a moderator
           has read it. A person, not the computer, decides what happens to a post that is kept
           back. Nothing you write is sent to another company to be checked.</p>
+        <p><strong>If you use a mutual reveal,</strong> where the site has it switched on, you type
+          a name for one other person to see. It's only for people aged 18 or over with a verified
+          badge. Our server looks through the name as it does a post, locks it so that only the
+          other person's browser can open it, and saves only the locked copy. They see it only if
+          you both agree, beside the university or college on your badge. We can't take it back
+          from them after that. Your email address is never shown. The
+          <a href="/faq#faq-reveal">FAQ</a> says more.</p>
         <p><strong>The anti-spam check</strong> is a small maths puzzle your browser solves. It
           comes from our own server, and it doesn't look at who you are.</p>
       </section>
@@ -146,17 +153,25 @@
             </tr>
             <tr>
               <th scope="row">Your verified badge <code>educhan:credential</code></th>
-              <td>Only if you got one. It's sent only with the posts you tick it on.</td>
+              <td>Only if you got one. It's sent only with the posts you tick it on, and when you
+                ask for or agree to a mutual reveal, or let people ask you for one.</td>
+            </tr>
+            <tr>
+              <th scope="row">Your mutual reveals, one for each thread <code>educhan:reveal:</code></th>
+              <td>Only if you took part in one. It's the key that opens the names you were shown, so
+                anyone who uses this browser can read them until they run out.</td>
             </tr>
           </tbody>
         </table>
         <p>These stay until you remove them. <strong>Forget this browser</strong> on the
-          <a href="/verify#forget-browser">Verify</a> page removes the name, the key and the
+          <a href="/verify#forget-browser">Verify</a> page removes the name, the keys and the
           badge. Clearing this site's data in your browser's settings removes everything. On a
           shared computer, do one of them before you leave.</p>
         <p><strong>Cookies.</strong> Reading and posting set no cookies. Asking for a badge code
           sets one, <code>educhan_verify_pending</code>, so that the site knows which code is
-          yours. It lasts 15 minutes at most.</p>
+          yours. It lasts 15 minutes at most. Moderators get one more, <code>educhan_mod</code>, when
+          they sign in. It goes only to the moderators' page, and lasts until they sign out or
+          haven't opened that page for 30 days.</p>
         <p>Like any website, educhan's pages can also stay in your browser's history and saved
           files, where anyone who uses your device could see them.</p>
       </section>
@@ -203,6 +218,12 @@
                 did</th>
               <td>30 days. It has no IP addresses and none of the words you post.</td>
             </tr>
+            <tr data-tables="mods mod_sessions mod_actions">
+              <th scope="row">About our moderators: the name we gave each of them, scrambled codes for
+                their sign-in, and what they decided about which post</th>
+              <td>Each decision for 90 days, without the words of the post. The name until 90 days
+                after they stop, and the codes until the sign-in ends.</td>
+            </tr>
             <tr data-tables="captcha_spent">
               <th scope="row">Anti-spam puzzles already used</th>
               <td>A day or so. It's a scrambled code that says nothing about you.</td>
@@ -219,6 +240,14 @@
                 the name of your university or college, and the day it runs out</th>
               <td>Only when the badge is switched on. It runs out after 180 days, and is deleted the
                 next time anyone gets a badge after that.</td>
+            </tr>
+            <tr data-tables="reveal_parties reveal_requests">
+              <th scope="row">Mutual reveals: the locked names, which IDs in a thread let people ask
+                them, who asked whom, and whether they agreed</th>
+              <td>Only when the mutual reveal is switched on. A locked name that is waiting for an
+                answer stops working after about three days, and one you both agreed to show after
+                about a week. Both are deleted in the next nightly clean-up. The rest is deleted with
+                the thread.</td>
             </tr>
             <tr data-tables="boards vacuum_probe">
               <th scope="row">The list of boards, and an empty table used to test the nightly
@@ -249,6 +278,9 @@
         <ul>
           <li><strong>Everyone.</strong> Posts are public. Other people, search engines and other
             sites can copy them, and we can't delete those copies.</li>
+          <li><strong>The other person in a mutual reveal</strong> sees the name you typed, once you
+            have both agreed. They can write it down or photograph it, and we can't delete
+            that.</li>
           <li><strong>Our moderators</strong> see posts that are waiting or were removed. They
             can't see your IP address or your email address, because the site doesn't have
             them.</li>
