@@ -302,7 +302,38 @@ func TestBoardsAreSeeded(t *testing.T) {
 		case b.BumpLimit != defaultBoardBumpLimit || b.ThreadLimit != defaultBoardThreadLimit ||
 			b.ImageLimit != defaultBoardImageLimit || b.ArchiveDays != defaultBoardArchiveDays:
 			t.Errorf("/%s/ does not have the default limits: %+v", b.Slug, b)
+		case utf8.RuneCountInString(b.Rules) > maxBoardRulesLen || normalizeBody(b.Rules) != b.Rules:
+			t.Errorf("/%s/ has unusable rules %q", b.Slug, b.Rules)
+		case b.Reminder == "" || utf8.RuneCountInString(b.Reminder) > maxBoardReminderLen ||
+			strings.TrimSpace(collapseControl(b.Reminder)) != b.Reminder:
+			t.Errorf("/%s/ has an unusable reminder %q", b.Slug, b.Reminder)
 		}
+	}
+}
+
+// Eight of the boards open with a rule of their own, each with its reason, and
+// the rest with none: 0023 is where the words are.
+func TestSeededBoardsWithRulesOfTheirOwn(t *testing.T) {
+	c := testServer(t, nil)
+	var out struct {
+		Boards []Board `json:"boards"`
+	}
+	c.get("/api/boards", &out)
+
+	var ruled []string
+	for _, b := range out.Boards {
+		if b.Rules == "" {
+			continue
+		}
+		ruled = append(ruled, b.Slug)
+		for _, rule := range strings.Split(b.Rules, "\n\n") {
+			if lines := strings.Split(rule, "\n"); len(lines) != 2 || !strings.HasPrefix(lines[1], "Why: ") {
+				t.Errorf("/%s/ has a rule without its reason on a line of its own: %q", b.Slug, rule)
+			}
+		}
+	}
+	if want := []string{"chem", "cs", "med", "law", "econ", "adm", "abroad", "adv"}; !slices.Equal(ruled, want) {
+		t.Errorf("the boards with rules of their own are %q, want %q", ruled, want)
 	}
 }
 

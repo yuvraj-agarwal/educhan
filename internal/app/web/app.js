@@ -1464,6 +1464,14 @@ function fileFieldHTML(blocked = "") {
     </div>`;
 }
 
+// reminderHTML is a board's tip for whoever starts a thread there, or nothing for
+// a board without one. It stands above the button, apart from the board's rules
+// (boardHeadHTML), because nothing comes down for passing it over.
+function reminderHTML(slug) {
+  const board = state.boards.find((b) => b.slug === slug);
+  return board && board.reminder ? `<p class="reminder" id="f-reminder">${esc(board.reminder)}</p>` : "";
+}
+
 // formHTML is the posting form for a board (kind "thread") or for one thread
 // (kind "reply", with that thread passed in so the form can follow its state).
 function formHTML({ kind, slug, thread = null, open = false }) {
@@ -1480,6 +1488,7 @@ function formHTML({ kind, slug, thread = null, open = false }) {
   const threadNo = thread ? thread.no : null;
 
   const isThread = kind === "thread";
+  const reminder = isThread ? reminderHTML(slug) : "";
   const name = storageGet(NAME_STORAGE_KEY) || "";
   const subject = isThread
     ? `<div class="field">
@@ -1531,7 +1540,7 @@ function formHTML({ kind, slug, thread = null, open = false }) {
         </div>
         <div class="field">
           <label class="label" for="${FIELD_IDS.body}">${isThread ? "Message" : "Reply"}</label>
-          <textarea id="${FIELD_IDS.body}" name="body" maxlength="8000" aria-describedby="f-body-hint f-contact-hint"
+          <textarea id="${FIELD_IDS.body}" name="body" maxlength="8000" aria-describedby="f-body-hint f-contact-hint${reminder ? " f-reminder" : ""}"
                     placeholder="${isThread ? "What's on your mind?" : "Write a reply. Use >>123 to quote a post."}"></textarea>
           <p class="hint body-hint" id="f-body-hint"><code>[spoiler]…[/spoiler]</code> hides text,
             <code>[code]…[/code]</code> shows code, <code>[math]…[/math]</code> typesets maths,
@@ -1541,6 +1550,7 @@ function formHTML({ kind, slug, thread = null, open = false }) {
             purpose.</p>
         </div>
         ${image}
+        ${reminder}
         <div class="form-notice" id="${FORM_NOTICE_ID}" data-form-notice role="alert" hidden></div>
         <div class="actions">
           <button class="btn primary" type="submit">${isThread ? "Create thread" : "Post reply"}</button>
@@ -3407,8 +3417,31 @@ function renderRules() {
     <article class="page" aria-labelledby="page-title">
       <h1 id="page-title">Rules</h1>
       <p class="lede">These rules are for everyone, on every board. educhan is open to
-        ${audienceText()}, school students included, so keep everything you post fit for a
-        school student to read.</p>
+        ${audienceText()}, so nothing here can be sexual or gory.</p>
+      <h2>Say what you think</h2>
+      <p>We don't take a post down for:</p>
+      <ul>
+        <li>an opinion, however unpopular, on any subject, politics and religion included</li>
+        <li>being honestly wrong</li>
+        <li>swearing, bad taste or a bad joke</li>
+        <li>being rude about an idea, a book, a course, a company, a government, a university or
+          educhan itself</li>
+        <li>being short, basic, badly written, or asked a hundred times before</li>
+      </ul>
+      <p>If you disagree with a post, answer it or scroll past it. <strong>Report</strong> is for
+        posts that break a rule or the law, or that are about you.</p>
+      <p>A post that breaks one of the rules below comes down, even if it is also an opinion or a
+        joke. So does a post that is against the law, or that a court or an authority with the
+        power to do so orders us to remove. If the post that opened a thread comes down, its
+        replies go with it. The automatic checks make mistakes, so a post that breaks no rule is
+        sometimes sent back to you, or waits until a moderator has read it. It can also be hidden
+        for a while because somebody said that it was about them.${
+          hasContactPage()
+            ? ` If you think we got it wrong, <a href="/contact#wrong">tell us</a> and we'll look
+        again.`
+            : ""
+        }</p>
+      <h2>What isn't allowed</h2>
       <ol class="rules-list">
         <li><strong>Nothing sexual.</strong> No porn, nudity or sexual posts, and never any
           sexual talk with or about anyone under 18. Not as a joke, and not behind a
@@ -3418,10 +3451,14 @@ function renderRules() {
           asking for help: see <a href="#help">where to get help</a>.</li>
         <li><strong>Never tell anyone to kill themselves.</strong> &ldquo;kys&rdquo; is not
           allowed here, not even as a joke.</li>
-        <li><strong>No bullying.</strong> Don't pick on, insult, mock or gang up on
-          anyone.</li>
+        <li><strong>No bullying.</strong> Argue as hard as you like with what someone says, but
+          don't go after the person: no humiliating or degrading anyone, no mocking someone
+          who's having a hard time, no piling on, and no following someone from thread to
+          thread. One post can be enough. A rude word in an argument isn't bullying.</li>
         <li><strong>No hate.</strong> Don't attack people for who they are, such as their
-          race, religion, nationality, sex, gender, sexuality or disability.</li>
+          race, religion, caste, nationality, sex, gender, sexuality or disability. You can
+          criticise any religion, belief, culture, country or government, and say that it's
+          wrong.</li>
         <li><strong>No threats.</strong> Don't threaten to hurt anyone, or to attack a school
           or anywhere else, not even as a joke.</li>
         <li><strong>No violence or gore.</strong> Don't encourage anyone to seriously hurt
@@ -3437,7 +3474,8 @@ function renderRules() {
         <li><strong>Don't name or point out real people you know.</strong> Never name a
           classmate, teacher or anyone else from your own life, or describe them so they could
           be recognised. You can ask for advice about a friend or teacher, as long as nobody
-          could tell who they are.</li>${
+          could tell who they are. You can name people in public life, such as politicians,
+          authors and the head of a university, about what they do in that job.</li>${
           revealsPossible()
             ? `
         <li><strong>Don't push anyone to say who they are, and keep what you're shown to
@@ -3448,11 +3486,15 @@ function renderRules() {
         }
         <li><strong>Nothing illegal.</strong> Don't post or link to anything that breaks the
           law.</li>
-        <li><strong>No spam.</strong> No ads, no posting the same thing again and again, and no
-          filling threads with junk.</li>
+        <li><strong>No leaked exams, and no essays for sale.</strong> Don't post anything from an
+          exam that somebody still has to sit. Don't buy, sell or swap essays or coursework, or
+          pay someone to sit a test. Homework questions are welcome.</li>
+        <li><strong>No spam.</strong> No ads, no flooding, and no posting the same thing again
+          and again. A short post or a simple question isn't spam.</li>
         <li><strong>Don't pretend to be someone you're not.</strong> Don't pretend to speak for
           a school, a university or anyone else, and don't fake the verified badge.</li>
-        <li><strong>Stay on topic.</strong> Post on the board your post belongs on.</li>
+        <li><strong>Stay on topic.</strong> Post on the board your post belongs on. Threads can
+          wander.</li>
       </ol>
       <p>A board can add rules of its own. You'll find them under <strong>Rules</strong> at
         the top of the board.</p>
