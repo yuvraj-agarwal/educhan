@@ -922,13 +922,16 @@ credential does not travel for that.
 opened to a reveal, which asked which, and whether they agreed. Those are IDs the
 thread already shows, tied to no credential, address or account, and dated only to the
 day they run out, though, as everywhere, the transaction id on a row places it among the
-posts. Not the names: those take the other person's browser, and an operator who changes
-the page can take them from there. The sealing is done by the server, not the sender's browser, because the content rules
-have to read the name, so **a name does reach the server**, over TLS, and a server that
-has been changed, or that records its requests, reads it. The request log never carries it. Once a reveal's day has passed the server stops serving it, the
-next [sweep](#the-archive-sweeper) deletes the sealed copies, and what is left of
-them in the table's dead rows, the write-ahead log and backups still needs a key only
-the other browser held.
+posts. The request log has a line for each step, as it does for every request: the
+thread, the step and the moment, for as long as the log is kept, and not whose it was.
+Not the names: those take the other person's browser, and an operator who changes
+the page can take them from there. The sealing is done by the server, not the sender's
+browser, because the content rules have to read the name, so **a name does reach the
+server**, over TLS, and a server that has been changed, or that records what it is sent,
+reads it. The request log never carries it. Once a reveal's day has passed the server
+stops serving it, the next [sweep](#the-archive-sweeper) deletes the sealed copies, and
+what is left of them in the table's dead rows, the write-ahead log and backups still
+needs a key only the other browser held.
 
 **What it cannot prevent.** Anyone can type a name that is not theirs, or tick the 18+
 box when they are younger. Anyone can write down or photograph the name they are shown,
