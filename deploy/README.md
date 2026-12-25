@@ -230,7 +230,8 @@ gcloud sql instances create educhan-db \
   --tier=db-f1-micro \
   --region="$REGION" \
   --storage-size=10GB \
-  --backup --backup-start-time=05:00 --retained-backups-count=7
+  --backup --backup-start-time=05:00 \
+  --backup-location="$REGION" --retained-backups-count=7
 
 gcloud sql databases create educhan --instance=educhan-db
 
@@ -268,8 +269,8 @@ print nothing about it:
 gcloud sql instances describe educhan-db --format='value(settings.databaseFlags)'
 ```
 
-**Backups.** The three backup flags spell out the backup schedule and how many
-backups are kept, rather than leaning on defaults. The instance keeps a daily
+**Backups.** The four backup flags spell out the schedule, how many backups are
+kept and where, rather than leaning on defaults. The instance keeps a daily
 backup, the last seven of them, so a deleted row can sit in a backup for about a
 week. Each backup starts somewhere in a four-hour window opening at 05:00 UTC,
 after the archive sweeper's run at 03:17 and its one retry (section 2.9), so a
@@ -281,8 +282,26 @@ root README's [Transaction ids, and the nightly
 rewrite](../README.md#transaction-ids-and-the-nightly-rewrite) says why. So move
 none of the three times without the others: section 2.9 says how far the
 schedule may move. On an instance that already has backups on, re-running
-`first-deploy.sh` moves the window to 05:00 and changes nothing else; it leaves
-alone an instance whose backups were turned off.
+`first-deploy.sh` moves the window to 05:00, has the backups made from then on
+kept in `$REGION`, and changes nothing else; it leaves alone an instance whose
+backups were turned off.
+
+The backups are kept in the database's own region, so that what people post
+stays in one place that can be named. Without `--backup-location`, Cloud SQL
+would put them in the multi-region closest to the instance: for `asia-south1`,
+Mumbai, that is `asia`, any of [Google's data centers in
+Asia](https://cloud.google.com/sql/docs/postgres/locations) outside Hong Kong
+and Indonesia. The price is that whatever takes the whole region takes the
+backups with the database, where a multi-region would have kept a copy to
+restore elsewhere. To choose the other way, change `BACKUP_LOCATION` in
+`first-deploy.sh`, since a re-run puts back a place changed only on the
+instance, and correct whatever the site tells people about where their posts are
+kept. A change moves no backup already made: each stays where it is until it is
+dropped, about a week later. This shows where each one is:
+
+```bash
+gcloud sql backups list --instance=educhan-db --format='table(windowStartTime,location)'
+```
 
 Point-in-time recovery is off: `gcloud sql instances create` leaves it off for
 the Enterprise edition, where the Console would have turned it on. It would keep
