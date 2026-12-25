@@ -275,6 +275,14 @@ func TestPrivacyPolicyGivesTheRealFigures(t *testing.T) {
 	if !strings.Contains(string(script), "--retained-backups-count=7") || !strings.Contains(policy, "We make one a day and keep the last seven") {
 		t.Error("privacy.html and first-deploy.sh disagree on how many daily backups are kept")
 	}
+	for _, want := range []string{`${REGION:-asia-south1}`, `BACKUP_LOCATION="$REGION"`, `--backup-location="$BACKUP_LOCATION"`} {
+		if !strings.Contains(string(script), want) {
+			t.Errorf("first-deploy.sh no longer has %s, so check where privacy.html says the server, the database and the backups are", want)
+		}
+	}
+	if !strings.Contains(policy, "The server, the database and its backups are in Mumbai, India") {
+		t.Error("privacy.html does not say that the server, the database and its backups are in Mumbai, which is where first-deploy.sh puts them")
+	}
 }
 
 // The pages are written before the owner has chosen whose name and address go on
