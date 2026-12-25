@@ -1265,9 +1265,10 @@ curl -sS -X POST "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST/approve" -H
 curl -sS -X DELETE "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST" -H "X-Mod-Key: ${MOD_KEY}"
 ```
 
-Leave two kinds of post where they are: a threat that may be real, and a post by
-somebody who may really be after a child. Deleting one destroys the only copy,
-and one that waits is hidden from every reader. Report it straight away:
+Leave three kinds of post where they are: a threat that may be real, a post by
+somebody who may really be after a child, and sexual talk with or about somebody
+under 18. Deleting one destroys the only copy, and one that waits is hidden from
+every reader. Report it straight away:
 
 - **If somebody may be in danger now**, call the emergency number, which is
   [112](https://112.gov.in/about) in India. For a place in another country, call
@@ -1379,10 +1380,11 @@ The rest has to come from you:
 
 - **Look every day.** Nothing tells them that a post is waiting, unless they
   agree to have their address on the alert's list (section 2.11).
-- **Leave a post that could be real where it is**: a threat, or somebody who may
-  really be after a child. Rejecting it destroys the only copy, which the police
-  may need. They tell you at once which board and number it is, and never copy
-  the post or take a picture of it.
+- **Leave a serious post where it is**: a threat that could be real, somebody
+  who may really be after a child, or sexual talk with or about somebody under
+  18. Rejecting it destroys the only copy, which the police may need. They tell
+  you at once which board and number it is, and never copy the post or take a
+  picture of it.
 - **How to reach you**, at any hour. If somebody may be in danger now, they do
   not wait for you: they call the emergency number themselves, which is 112 in
   India.
