@@ -264,10 +264,16 @@ func TestPrivacyPolicyGivesTheRealFigures(t *testing.T) {
 		"It lasts " + strconv.Itoa(int(defaultVerifyCodeTTL/time.Minute)) + " minutes at most",
 		"It stops working after " + strconv.Itoa(int(defaultVerifyCodeTTL/time.Minute)) + " minutes",
 		"It runs out after " + strconv.Itoa(int(defaultVerifyCredentialTTL/(24*time.Hour))) + " days",
+		"For " + strconv.Itoa(int(undoFor/(24*time.Hour))) + " days any moderator can put them back",
+		"They are deleted for good after " + strconv.Itoa(int(removedKeptFor/(24*time.Hour))) + " days",
+		"Each decision for " + strconv.Itoa(int(decisionsKeptFor/(24*time.Hour))) + " days",
 	} {
 		if !strings.Contains(policy, want) {
 			t.Errorf("privacy.html does not say %q", want)
 		}
+	}
+	if contact := pageText(legalPage(t, "contact")); hiddenByReports != 5 || !strings.Contains(contact, "At most five posts are hidden that way at a time") {
+		t.Errorf("contact.html does not say that a report hides %d posts at most", hiddenByReports)
 	}
 
 	script, err := os.ReadFile("../../deploy/first-deploy.sh")

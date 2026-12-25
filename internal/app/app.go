@@ -31,6 +31,7 @@ type App struct {
 	postLimiter   *cooldownLimiter
 	uploadLimiter *cooldownLimiter
 	verifyLimiter *cooldownLimiter
+	reportLimiter *cooldownLimiter
 	// revealSteps counts the steps each credential takes in mutual reveals.
 	revealSteps *actionMeter
 	// refusals counts the posts the content rules sent back to each client.
@@ -133,6 +134,7 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 		postLimiter:   newCooldownLimiter(cfg.PostCooldown),
 		uploadLimiter: newCooldownLimiter(cfg.UploadCooldown),
 		verifyLimiter: newCooldownLimiter(cfg.VerifyCooldown),
+		reportLimiter: newCooldownLimiter(cfg.ReportCooldown),
 		revealSteps:   newActionMeter(revealStepLimit, revealMeterWindow),
 		refusals:      newRefusalBudget(cfg.RefusalLimit, refusalWindow),
 		captcha:       newCaptcha(cfg),
@@ -144,7 +146,7 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 		every = cooldownSweepInterval
 	}
 	a.cooldownSweep = newCooldownSweep(every,
-		a.threadLimiter, a.postLimiter, a.uploadLimiter, a.verifyLimiter,
+		a.threadLimiter, a.postLimiter, a.uploadLimiter, a.verifyLimiter, a.reportLimiter,
 		a.revealSteps, a.refusals, a.captchaMeter)
 	a.stopCooldownSweep = a.cooldownSweep.start()
 	return a, nil
@@ -173,7 +175,7 @@ func (a *App) WarnServingSettings() {
 		a.log.Warn("EDUCHAN_REVEALS_ENABLED is set without EDUCHAN_VERIFY_SECRET; the mutual reveal stays off")
 	}
 	if !a.captchaEnabled() {
-		a.log.Warn("EDUCHAN_CAPTCHA_SECRET is unset; posts and verification code requests need no captcha")
+		a.log.Warn("EDUCHAN_CAPTCHA_SECRET is unset; posts, reports and verification code requests need no captcha")
 	}
 }
 
@@ -287,6 +289,7 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("GET /api/boards/{slug}/threads/{no}", a.handleGetThread)
 	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/posts", a.handleCreatePost)
 	mux.HandleFunc("GET /api/boards/{slug}/posts/{no}", a.handleResolvePost)
+	mux.HandleFunc("POST /api/reports", a.handleReport)
 
 	// Institutional verification. Nothing here is addressed by anything a post
 	// carries, which is the point.
@@ -322,6 +325,11 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("DELETE /api/boards/{slug}/threads/{no}/posts/{post}", a.handleDeletePost)
 	mux.HandleFunc("GET /api/held", a.handleListHeld)
 	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/posts/{post}/approve", a.handleApprovePost)
+	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/posts/{post}/remove", a.handleRemovePost)
+	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/posts/{post}/put-back", a.handlePutBack)
+	mux.HandleFunc("GET /api/legal-holds", a.handleListLegalHolds)
+	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/posts/{post}/legal-hold", a.handlePlaceLegalHold)
+	mux.HandleFunc("DELETE /api/boards/{slug}/threads/{no}/posts/{post}/legal-hold", a.handleLiftLegalHold)
 
 	// Who the volunteer moderators are, guarded by the same key.
 	mux.HandleFunc("GET /api/moderators", a.handleListModerators)
@@ -330,13 +338,17 @@ func (a *App) Routes() http.Handler {
 	mux.HandleFunc("GET /api/moderators/actions", a.handleModActions)
 
 	// What a volunteer moderator may do, guarded by their sign-in and never by
-	// the key: read the held posts and decide them. Their cookie is sent to
-	// these paths alone.
+	// the key: read the held and the reported posts and decide them. Their
+	// cookie is sent to these paths alone.
 	mux.HandleFunc("POST /api/mod/session", a.handleModSignIn)
 	mux.HandleFunc("DELETE /api/mod/session", a.handleModSignOut)
 	mux.HandleFunc("GET /api/mod/held", a.handleModQueue)
 	mux.HandleFunc("POST /api/mod/held/{slug}/{no}/{post}/approve", a.handleModApprove)
 	mux.HandleFunc("POST /api/mod/held/{slug}/{no}/{post}/reject", a.handleModReject)
+	mux.HandleFunc("POST /api/mod/held/{slug}/{no}/{post}/put-back", a.handleModPutBack)
+	mux.HandleFunc("GET /api/mod/reports", a.handleModReports)
+	mux.HandleFunc("POST /api/mod/reports/{slug}/{no}/{post}/keep", a.handleModKeep)
+	mux.HandleFunc("POST /api/mod/reports/{slug}/{no}/{post}/take-down", a.handleModTakeDown)
 
 	mux.HandleFunc("GET /media/original/{path...}", a.handleMediaOriginal)
 	mux.HandleFunc("GET /media/thumb/{path...}", a.handleMediaThumb)

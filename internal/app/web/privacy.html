@@ -92,12 +92,12 @@
           ID, your browser sends a random key with your post. The server uses the key and forgets
           it. If your browser sends no key, the server makes the ID from your IP address instead,
           and doesn't save the address.</p>
-        <p><strong>Your IP address.</strong> When you post, start the anti-spam check or ask for a
-          badge code, the server holds your IP address in its memory so that nobody can do any of
-          these too often. It isn't written to the log or the database. The server clears it out
-          a minute or two after it stops needing it, or, if nobody is using the site just then,
-          when the next visitor arrives or the server shuts down. For a newer (IPv6) address it
-          holds only the first part.</p>
+        <p><strong>Your IP address.</strong> When you post, report a post, start the anti-spam
+          check or ask for a badge code, the server holds your IP address in its memory so that
+          nobody can do any of these too often. It isn't written to the log or the database. The
+          server clears it out a minute or two after it stops needing it, or, if nobody is using
+          the site just then, when the next visitor arrives or the server shuts down. For a newer
+          (IPv6) address it holds only the first part.</p>
         <p><strong>Automatic checks.</strong> Before a post goes up, our own server looks through
           it for certain words and number patterns. It can send your post back so you can take a
           phone number out, show you where to get help, or keep your post back until a moderator
@@ -197,8 +197,19 @@
             </tr>
             <tr data-tables="posts">
               <th scope="row">Posts a moderator removed or didn't let through</th>
-              <td>Nobody else can see them from that moment. They are deleted for good after 180
-                days.</td>
+              <td>Hidden from everyone else from that moment. For 14 days any moderator can put them
+                back. After that only the person who runs educhan can. They are deleted for good
+                after 180 days.</td>
+            </tr>
+            <tr data-tables="legal_holds">
+              <th scope="row">Posts that the police or a court may need, and a mark that keeps
+                them</th>
+              <td>Until they no longer need the post. Then the times above count again.</td>
+            </tr>
+            <tr data-tables="reports">
+              <th scope="row">Reports: which post, the reason picked, how many times, and since when it
+                has been waiting</th>
+              <td>As long as the post. Nothing about who reported it is saved.</td>
             </tr>
             <tr>
               <th scope="row">Posts our checks sent back to you</th>
@@ -214,14 +225,14 @@
                 <a href="#posting">above</a>.</td>
             </tr>
             <tr>
-              <th scope="row">The server's log: pages asked for, errors, and what moderators
-                did</th>
+              <th scope="row">The server's log: pages asked for, errors, that a report is
+                waiting, and what moderators did</th>
               <td>30 days. It has no IP addresses and none of the words you post.</td>
             </tr>
             <tr data-tables="mods mod_sessions mod_actions">
               <th scope="row">About our moderators: the name we gave each of them, scrambled codes for
                 their sign-in, and what they decided about which post</th>
-              <td>Each decision for 90 days, without the words of the post. The name until 90 days
+              <td>Each decision for 180 days, without the words of the post. The name until 180 days
                 after they stop, and the codes until the sign-in ends.</td>
             </tr>
             <tr data-tables="captcha_spent">
@@ -281,7 +292,7 @@
           <li><strong>The other person in a mutual reveal</strong> sees the name you typed, once you
             have both agreed. They can write it down or photograph it, and we can't delete
             that.</li>
-          <li><strong>Our moderators</strong> see posts that are waiting or were removed. They
+          <li><strong>Our moderators</strong> see posts that are waiting, reported or removed. They
             can't see your IP address or your email address, because the site doesn't have
             them.</li>
           <li><strong>Google Cloud</strong> runs the servers and the database for us. Everything you

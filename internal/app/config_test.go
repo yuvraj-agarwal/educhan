@@ -25,7 +25,7 @@ func TestConfigFromEnvDefaults(t *testing.T) {
 		t.Errorf("TrustedProxyHops = %d, want 0: proxy headers must not be trusted by default",
 			cfg.TrustedProxyHops)
 	}
-	if cfg.ThreadCooldown <= 0 || cfg.PostCooldown <= 0 || cfg.UploadCooldown <= 0 {
+	if cfg.ThreadCooldown <= 0 || cfg.PostCooldown <= 0 || cfg.UploadCooldown <= 0 || cfg.ReportCooldown <= 0 {
 		t.Errorf("flood control must be on by default, got %+v", cfg)
 	}
 	// Verification is opt-in: without a secret there is nothing to sign a
@@ -66,6 +66,7 @@ func TestConfigFromEnvOverrides(t *testing.T) {
 	t.Setenv("EDUCHAN_THREAD_COOLDOWN", "45")
 	t.Setenv("EDUCHAN_POST_COOLDOWN", "1500ms")
 	t.Setenv("EDUCHAN_UPLOAD_COOLDOWN", "20")
+	t.Setenv("EDUCHAN_REPORT_COOLDOWN", "25")
 	t.Setenv("EDUCHAN_LOG_FORMAT", "json")
 	t.Setenv("EDUCHAN_VERIFY_SECRET", " verify-me ")
 	t.Setenv("EDUCHAN_VERIFY_CODE_TTL", "300")
@@ -107,6 +108,9 @@ func TestConfigFromEnvOverrides(t *testing.T) {
 	}
 	if cfg.UploadCooldown != 20*time.Second {
 		t.Errorf("UploadCooldown = %s, want 20s", cfg.UploadCooldown)
+	}
+	if cfg.ReportCooldown != 25*time.Second {
+		t.Errorf("ReportCooldown = %s, want 25s", cfg.ReportCooldown)
 	}
 	if cfg.LogFormat != "json" {
 		t.Errorf("LogFormat = %q, want json", cfg.LogFormat)

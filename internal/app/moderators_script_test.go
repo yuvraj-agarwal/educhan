@@ -249,10 +249,10 @@ func TestTheModeratorsScriptTakesAVolunteerInAndOut(t *testing.T) {
 		t.Fatalf("the key deletes: status %d", status)
 	}
 	said = o.does("log")
-	first := regexp.MustCompile(fmt.Sprintf(`(?m)^\d.* the key +reject +%s/general/thread/%d#p%d$`, regexp.QuoteMeta(h.base), bad.ThreadNo, bad.No)).FindStringIndex(said)
+	first := regexp.MustCompile(fmt.Sprintf(`(?m)^\d.* the key +delete +%s/general/thread/%d#p%d$`, regexp.QuoteMeta(h.base), bad.ThreadNo, bad.No)).FindStringIndex(said)
 	last := regexp.MustCompile(fmt.Sprintf(`(?m)^\d.* Asha +approve +%s/u/iitb/thread/%d#p%d$`, regexp.QuoteMeta(h.base), good.ThreadNo, good.No)).FindStringIndex(said)
 	if first == nil || last == nil || first[0] > last[0] {
-		t.Errorf("the log, want the key's reject and then Asha's approve, each with the post's address:\n%s", said)
+		t.Errorf("the log, want what the key deleted and then Asha's approve, each with the post's address:\n%s", said)
 	}
 	if strings.Contains(said, "newest") {
 		t.Errorf("the log is whole, and says it is not:\n%s", said)

@@ -650,6 +650,14 @@ func (a *App) fail(w http.ResponseWriter, r *http.Request, err error, msg string
 		writeError(w, http.StatusForbidden, "image limit reached")
 	case errors.Is(err, errNotHeld):
 		writeError(w, http.StatusConflict, "post is not held")
+	case errors.Is(err, errNotReported):
+		writeError(w, http.StatusConflict, "post has no report waiting")
+	case errors.Is(err, errRemoved):
+		writeError(w, http.StatusConflict, "post is already removed")
+	case errors.Is(err, errNotRemoved):
+		writeError(w, http.StatusConflict, "post is not removed")
+	case errors.Is(err, errLegalHold):
+		writeError(w, http.StatusConflict, "post is under a legal hold")
 	case errors.Is(err, context.Canceled), errors.Is(r.Context().Err(), context.Canceled):
 		// The client went away; there is nobody left to answer.
 	default:
