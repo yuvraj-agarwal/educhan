@@ -914,8 +914,16 @@ fi
 #
 # Google sends one of these emails in five minutes at most, its shortest wait,
 # and sends none later for a post held in between. Hence the email's last line.
+#
+# The email opens the moderators' page (section 2.12) on the site's domain. A
+# site without one gets no address there: run.app's stops answering once the
+# site moves to a domain, and the email would go on giving it.
 held_post_alert() {
   local channels policies policy address id label ids=() change=(create)
+  local page="the site's address, with /mod after it"
+  if [[ -n "$DOMAIN" ]]; then
+    page="https://${DOMAIN}/mod"
+  fi
   channels="$(try_read gcloud beta monitoring channels list \
     --format='value[separator="|"](name,userLabels.educhan,enabled,labels.email_address)')" || return 1
   # An address keeps the channel it has, unless somebody switched that one off.
@@ -964,7 +972,11 @@ documentation:
     A post on educhan is being held until a moderator has read it. It may be a
     threat, and one meant for today.
 
-    Please read the held posts now. This page says how:
+    Please read the held posts now, on the moderators' page:
+    ${page}
+
+    What to do about one that could be real, and how to read them with the
+    moderation key instead:
     https://github.com/yuvraj-agarwal/educhan/blob/main/deploy/README.md#211-held-posts
 
     Then look once more five minutes after this email came. If another post was
