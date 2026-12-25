@@ -191,17 +191,19 @@ func (s *GCSStore) Get(ctx context.Context, key string) (io.ReadSeekCloser, Obje
 	if contentType == "" {
 		contentType = ContentTypeForExt(path.Ext(key))
 	}
-	return &gcsReader{
-			ctx: ctx,
-			// Pinning the generation keeps every range read on the rendition
-			// that was stat'ed, rather than racing a concurrent overwrite.
-			obj:  obj.Generation(attrs.Generation),
-			size: attrs.Size,
-		}, Object{
-			ContentType: contentType,
-			Size:        attrs.Size,
-			ModTime:     attrs.Updated,
-		}, nil
+	reader := &gcsReader{
+		ctx: ctx,
+		// Pinning the generation keeps every range read on the rendition
+		// that was stat'ed, rather than racing a concurrent overwrite.
+		obj:  obj.Generation(attrs.Generation),
+		size: attrs.Size,
+	}
+	object := Object{
+		ContentType: contentType,
+		Size:        attrs.Size,
+		ModTime:     attrs.Updated,
+	}
+	return reader, object, nil
 }
 
 // Delete removes an object, ignoring keys that are already gone.

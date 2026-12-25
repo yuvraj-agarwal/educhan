@@ -43,9 +43,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The Go release that the Dockerfile builds the image with, and its newest
+      # patch, so that what is tested is what is deployed. go.mod names only the
+      # oldest release that can build this.
+      - name: Read the image's Go version
+        id: image
+        run: |
+          version="$(sed -n 's/^ARG GO_VERSION=//p' Dockerfile)"
+          if [ -z "$version" ]; then
+            echo "::error::The Dockerfile has no ARG GO_VERSION= line to take the Go version from."
+            exit 1
+          fi
+          echo "go=$version" >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: ${{ steps.image.outputs.go }}
+          check-latest: true
           cache: true
 
       - name: Verify formatting
