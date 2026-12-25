@@ -321,10 +321,11 @@ func TestReportsAtOnceHideFivePostsAtMost(t *testing.T) {
 	told := make([]bool, len(posts))
 	var wg sync.WaitGroup
 	for i, p := range posts {
+		reader := h.browser()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, out := h.report("rush", p.No, "about_me")
+			_, out := reader.report("rush", p.No, "about_me")
 			told[i], _ = out["hidden"].(bool)
 		}()
 	}
