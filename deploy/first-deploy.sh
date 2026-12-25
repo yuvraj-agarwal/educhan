@@ -21,8 +21,9 @@
 # keep the service behind it without DOMAIN.
 #
 # With ALERT_EMAILS it also has Google Cloud send an email when the content rules
-# hold a post for a moderator (deploy/README.md section 2.11). Later runs leave
-# that alert as it is without ALERT_EMAILS.
+# hold a post for a moderator, and one when a reader's report is urgent
+# (deploy/README.md section 2.11). Later runs leave those alerts as they are
+# without ALERT_EMAILS.
 #
 # It switches the posting captcha on: its secret (EDUCHAN_CAPTCHA_SECRET) is made
 # once, in Secret Manager, like the poster-ID salt and the moderation key.
@@ -56,10 +57,10 @@ DOMAIN="${DOMAIN:-}"
 # there is left exactly as it stands. Set, every part of the rule is set again,
 # with this limit.
 EDGE_RATE="${EDGE_RATE:-}"
-# Who gets an email when a post is held: one address, or several with a comma
-# and no space between them. Unset, no alert is made, and one that is there is
-# left exactly as it stands. Set, the whole alert is made or put back, for these
-# addresses and no others.
+# Who gets an email when a post is held or a report is urgent: one address, or
+# several with a comma and no space between them. Unset, no alert is made, and
+# one that is there is left exactly as it stands. Set, both alerts are made or
+# put back, for these addresses and no others.
 ALERT_EMAILS="${ALERT_EMAILS:-}"
 if [[ -z "$PROJECT_ID" ]]; then
   echo "usage: [DOMAIN=example.org] bash deploy/first-deploy.sh PROJECT_ID [REGION]" >&2
@@ -863,25 +864,69 @@ else
   gcloud scheduler jobs create http "$SWEEP_SCHEDULE" "${SCHEDULE_ARGS[@]}" >/dev/null
 fi
 
-# An email to each of ALERT_EMAILS when a post is held (deploy/README.md section
-# 2.11): an alert policy of Cloud Monitoring's, which goes by the service's log,
-# and one notification channel for each address. All of them carry the label
-# educhan=held-posts, and later runs find them by it. One without the label was
-# made by somebody else, and is never used, changed or deleted here.
+# Emails to each of ALERT_EMAILS when something urgent waits for a moderator
+# (deploy/README.md section 2.11): two alert policies of Cloud Monitoring's,
+# which go by the service's log, and one notification channel for each address,
+# which both write to. One policy is for held posts, and one for urgent reports,
+# where a reader says that a post on the site is child abuse, a threat, about
+# self-harm or about them. Later runs find the policies by their labels,
+# educhan=held-posts and educhan=urgent-reports, and the channels by the first of
+# the two, which they had before there was a second alert. Whatever has no such
+# label was made by somebody else, and is never used, changed or deleted here.
+#
+# For one policy Google sends one email in five minutes at most, its shortest
+# wait, and sends none later for what came in between. Hence the last line of
+# each email, and hence two policies: with one for both, a report could keep the
+# email about a held threat from going out, and a held post the one about a report.
 #
 # The app logs nothing about a held post but the line that every request leaves.
 # A held post's is a POST answered 202, and the only other such request asks for
-# a badge's code, so the filter leaves that path out. held_alert_test.go holds
-# this filter to what the app logs.
+# a badge's code, so the filter leaves that path out. An urgent report leaves a
+# line of its own, which says no more than that. held_alert_test.go holds the
+# filters to what the app logs.
 #
-# Google sends one of these emails in five minutes at most, its shortest wait,
-# and sends none later for a post held in between. Hence the email's last line.
-#
-# The email opens the moderators' page (section 2.12) on the site's domain. A
+# The emails open the moderators' page (section 2.12) on the site's domain. A
 # site without one gets no address there: run.app's stops answering once the
-# site moves to a domain, and the email would go on giving it.
-held_post_alert() {
-  local channels policies policy address id label ids=() change=(create)
+# site moves to a domain, and the emails would go on giving it.
+
+# moderator_alert LABEL SUBJECT CONDITION FILTER: makes the policy that has this
+# label, or puts it back. The email's text comes on standard input. It is only
+# for moderator_alerts, whose policies and channels (ids) it reads.
+moderator_alert() {
+  local policy text change=(create)
+  policy="$(awk -F'|' -v label="$1" '$2 == label && !n++ { print $1 }' <<<"$policies")"
+  if [[ -n "$policy" ]]; then
+    change=(update "$policy")
+  fi
+  text="$(sed 's/^./    &/')"
+  gcloud monitoring policies "${change[@]}" --policy-from-file=- >/dev/null <<EOF
+displayName: "educhan: $2"
+userLabels:
+  educhan: $1
+combiner: OR
+enabled: true
+conditions:
+- displayName: $3
+  conditionMatchedLog:
+    filter: >-
+      resource.type="cloud_run_revision"
+      AND resource.labels.service_name="${SERVICE}"
+      AND $4
+alertStrategy:
+  notificationRateLimit:
+    period: 300s
+  autoClose: 1800s
+notificationChannels:
+$(printf -- '- %s\n' "${ids[@]}")
+documentation:
+  mimeType: text/markdown
+  subject: "educhan: $2"
+  content: |
+${text}
+EOF
+}
+moderator_alerts() {
+  local channels policies address id label ids=()
   local page="the site's address, with /mod after it"
   if [[ -n "$DOMAIN" ]]; then
     page="https://${DOMAIN}/mod"
@@ -901,51 +946,40 @@ held_post_alert() {
   done
   policies="$(try_read gcloud monitoring policies list \
     --format='value[separator="|"](name,userLabels.educhan)')" || return 1
-  policy="$(awk -F'|' '$2 == "held-posts" && !n++ { print $1 }' <<<"$policies")"
-  if [[ -n "$policy" ]]; then
-    change=(update "$policy")
-  fi
-  gcloud monitoring policies "${change[@]}" --policy-from-file=- >/dev/null <<EOF || return 1
-displayName: "educhan: a post is waiting for a moderator"
-userLabels:
-  educhan: held-posts
-combiner: OR
-enabled: true
-conditions:
-- displayName: A post was held
-  conditionMatchedLog:
-    filter: >-
-      resource.type="cloud_run_revision"
-      AND resource.labels.service_name="${SERVICE}"
-      AND jsonPayload.msg="request"
-      AND jsonPayload.method="POST"
-      AND jsonPayload.status=202
-      AND jsonPayload.path!="/api/verify/request"
-alertStrategy:
-  notificationRateLimit:
-    period: 300s
-  autoClose: 1800s
-notificationChannels:
-$(printf -- '- %s\n' "${ids[@]}")
-documentation:
-  mimeType: text/markdown
-  subject: "educhan: a post is waiting for a moderator"
-  content: |
-    A post on educhan is being held until a moderator has read it. It may be a
-    threat, and one meant for today.
+  moderator_alert held-posts "a post is waiting for a moderator" "A post was held" \
+    'jsonPayload.msg="request" AND jsonPayload.method="POST" AND jsonPayload.status=202 AND jsonPayload.path!="/api/verify/request"' \
+    <<EOF || return 1
+A post on educhan is being held until a moderator has read it. It may be a
+threat, and one meant for today.
 
-    Please read the held posts now, on the moderators' page:
-    ${page}
+Please read the held posts now, on the moderators' page:
+${page}
 
-    What to do about one that could be real, and how to read them with the
-    moderation key instead:
-    https://github.com/yuvraj-agarwal/educhan/blob/main/deploy/README.md#211-held-posts
+What to do about one that could be real, and how to read them with the
+moderation key instead:
+https://github.com/yuvraj-agarwal/educhan/blob/main/deploy/README.md#211-held-posts
 
-    Then look once more five minutes after this email came. If another post was
-    held in those minutes, no email says so.
+Then look once more five minutes after this email came. If another post was
+held in those minutes, no email says so.
 EOF
-  # The addresses that are no longer on the list, now that the policy has let go
-  # of their channels.
+  moderator_alert urgent-reports "a reader reported something urgent" "A report is urgent" \
+    'jsonPayload.msg="report waiting" AND jsonPayload.urgent=true' \
+    <<EOF || return 1
+A reader has reported a post on educhan. They say that it is child abuse or a
+threat, that somebody may hurt or kill themselves, or that the post is about
+them. It may be on the site now, where everybody can read it.
+
+Please read the reported posts now, on the moderators' page:
+${page}
+
+What to do about one that could be real:
+https://github.com/yuvraj-agarwal/educhan/blob/main/deploy/README.md#211-held-posts
+
+Then look once more five minutes after this email came. If another report came
+in those minutes, no email says so.
+EOF
+  # The addresses that are no longer on the list, now that both policies have let
+  # go of their channels.
   while IFS='|' read -r id label _; do
     if [[ "$label" == held-posts && " ${ids[*]} " != *" $id "* ]]; then
       gcloud beta monitoring channels delete "$id" --quiet </dev/null || return 1
@@ -954,14 +988,14 @@ EOF
 }
 ALERT_FAILED=""
 if [[ -n "$ALERT_EMAILS" ]]; then
-  step "An email to ${ALERT_EMAILS//,/, } when a post is held"
+  step "Emails to ${ALERT_EMAILS//,/, } when a post is held or a report is urgent"
   # Never a reason to stop: the site is up, and may still have to move to its
   # domain. The end of the run says what is missing.
-  if held_post_alert; then
+  if moderator_alerts; then
     echo "ok"
   else
     ALERT_FAILED=1
-    echo "The alert is not finished (the error is above). The run goes on without it." >&2
+    echo "The alerts are not finished (the error is above). The run goes on without them." >&2
   fi
 fi
 
@@ -1748,10 +1782,10 @@ fi
 if [[ -n "$ALERT_FAILED" ]]; then
   cat >&2 <<EOF
 
-WARNING: this run could not finish setting up the email alert for held posts.
-The error is further up, under "An email to". Until a run with the same
-ALERT_EMAILS has gone through, do not count on an email: read the held posts
-yourself, every day (deploy/README.md section 2.11).
+WARNING: this run could not finish setting up the email alerts.
+The error is further up, under "Emails to". Until a run with the same
+ALERT_EMAILS has gone through, do not count on an email: read the held and the
+reported posts yourself, every day (deploy/README.md section 2.11).
 EOF
 fi
 if [[ -n "$LEFTOVER" ]]; then
@@ -1848,16 +1882,20 @@ if [[ -n "$ALERT_EMAILS" && -z "$ALERT_FAILED" ]]; then
   cat <<EOF
 
 An email goes to ${ALERT_EMAILS//,/, } when a post is held for a
-moderator: one in five minutes at most, and 20 a day. Try it once. Wait a few
-minutes, then log a line like the one that a held post leaves:
+moderator, and another when a reader's report is urgent: one of each in five
+minutes at most, and 20 of each a day. Try both once. Wait a few minutes, then
+log a line like the one that each of them leaves:
 
-  gcloud logging write educhan-alert-test '{"msg":"request","method":"POST","path":"/alert-test","status":202}' \\
-    --payload-type=json --monitored-resource-type=cloud_run_revision \\
-    --monitored-resource-labels=project_id=${PROJECT_ID},service_name=${SERVICE},configuration_name=${SERVICE},revision_name=alert-test,location=${REGION}
+  for line in '{"msg":"request","method":"POST","path":"/alert-test","status":202}' \\
+      '{"msg":"report waiting","urgent":true}'; do
+    gcloud logging write educhan-alert-test "\$line" \\
+      --payload-type=json --monitored-resource-type=cloud_run_revision \\
+      --monitored-resource-labels=project_id=${PROJECT_ID},service_name=${SERVICE},configuration_name=${SERVICE},revision_name=alert-test,location=${REGION}
+  done
 
-The email comes from alerting-noreply@google.com within a few minutes; look in
-the spam folder too. deploy/README.md section 2.11 says how to read the held
-posts, and how to change the addresses or stop the emails.
+Two emails come from alerting-noreply@google.com within a few minutes; look in
+the spam folder too. deploy/README.md section 2.11 says how to read the posts,
+and how to change the addresses or stop the emails.
 EOF
 fi
 if [[ -n "$COUNT_UP" ]]; then

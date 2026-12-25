@@ -101,9 +101,10 @@ that domain, behind a load balancer with Cloud Armor, and closes `run.app` to
 the public once the domain answers (section 2.10).
 
 With `ALERT_EMAILS=you@example.com` in front, it also has Google Cloud send an
-email when the content rules hold a post for a moderator. Section 2.11 says how
-to read the held posts, which somebody has to do every day with or without that
-email, and which posts bring none.
+email when the content rules hold a post for a moderator, and when a reader
+reports something urgent. Section 2.11 says how to read the held posts, which
+somebody has to do every day with or without those emails, and which posts bring
+none.
 
 It runs builds as a service account of its own (`educhan-build`) rather than
 the project's default build account, so the build grants below are the same in
@@ -1308,45 +1309,57 @@ is an offence in itself in India ([IT
 Act](https://www.indiacode.nic.in/bitstream/123456789/13116/1/it_act_2000_updated.pdf),
 section 67B). Leave it where it is, and ask the police how they want it.
 
-**An email when a post is held.** Without one, nothing tells anyone that a post
-is waiting. To get one, run the script with the addresses to write to, up to 16,
-with a comma and no space between them:
+**Emails when something waits.** Without them, nothing tells anyone that a post
+is held, or that a reader has reported one. To get them, run the script with the
+addresses to write to, up to 16, with a comma and no space between them:
 
 ```bash
 ALERT_EMAILS=you@example.com,friend@example.com bash deploy/first-deploy.sh YOUR_PROJECT_ID
 ```
 
 Run it in Cloud Shell, which has the part of `gcloud` that this needs (`gcloud
-beta`). The script makes an alert policy in Cloud Monitoring, which watches the
-service's log for the line that a held post leaves, and a notification channel
-for each address. Later runs without `ALERT_EMAILS` leave them as they are. A
-run with it sets them again, and the list it is given is the whole list: an
-address that is no longer on it gets no more emails, and its channel is deleted.
+beta`). The script makes two alert policies in Cloud Monitoring, which watch the
+service's log, and a notification channel for each address, which both write to:
 
-The email comes from `alerting-noreply@google.com`. Look in the spam folder for
-the first one, and have a group address accept mail from that sender. It says
-that a post is waiting and may be a threat, and links to the moderators' page
-and to this section. It has none of the post's words, because the log it goes by
-has none. It cannot say which rule held the post either: the site does not log
-that. The link to the page is on the domain that the site had in the last run
-with `ALERT_EMAILS`, so once that changes (section 2.10), make another such run.
+- **A post is held.** This one goes by the line that a held post leaves.
+- **A report is urgent.** This one goes by the line that the site logs when a
+  reader says that a post is child abuse or a threat, that somebody may hurt or
+  kill themselves, or that the post is about them. Any other report brings no
+  email.
 
-It does not take the place of reading the held posts every day:
+Later runs without `ALERT_EMAILS` leave them as they are. A run with it sets
+them again, and the list it is given is the whole list: an address that is no
+longer on it gets no more emails, and its channel is deleted.
 
-- **One email in five minutes at most**, the shortest wait Google allows, and
-  none later for a post that was held in between. So read them again five
+The emails come from `alerting-noreply@google.com`. Look in the spam folder for
+the first ones, and have a group address accept mail from that sender. Each says
+what is waiting, and links to the moderators' page and to this section. It has
+none of the post's words, because the log it goes by has none. It cannot say
+which rule held the post, or what the reader reported it for, either: the site
+does not log that. The link to the page is on the domain that the site had in
+the last run with `ALERT_EMAILS`, so once that changes (section 2.10), make
+another such run.
+
+They do not take the place of looking every day:
+
+- **One email in five minutes at most** for each of the two, the shortest wait
+  Google allows, and none later for what came in between. So look again five
   minutes after an email came.
-- **20 emails a day at most.** After that nothing comes until Google starts its
-  count again, however many posts are held.
+- **20 emails a day at most** for each. After that nothing comes until Google
+  starts its count again, however many posts are held or reported.
 - **No reminder.** A post that nobody reads is not mentioned twice.
 
-Give a new alert a few minutes to start, then try it once. This logs a line like
-the one that a held post leaves, in a log of its own, and makes no post:
+Give new alerts a few minutes to start, then try them once. This logs a line
+like the one that each of them waits for, in a log of its own, and makes no post
+and no report. Two emails should come:
 
 ```bash
-gcloud logging write educhan-alert-test '{"msg":"request","method":"POST","path":"/alert-test","status":202}' \
-  --payload-type=json --monitored-resource-type=cloud_run_revision \
-  --monitored-resource-labels=project_id=YOUR_PROJECT_ID,service_name=educhan,configuration_name=educhan,revision_name=alert-test,location=asia-south1
+for line in '{"msg":"request","method":"POST","path":"/alert-test","status":202}' \
+    '{"msg":"report waiting","urgent":true}'; do
+  gcloud logging write educhan-alert-test "$line" \
+    --payload-type=json --monitored-resource-type=cloud_run_revision \
+    --monitored-resource-labels=project_id=YOUR_PROJECT_ID,service_name=educhan,configuration_name=educhan,revision_name=alert-test,location=asia-south1
+done
 ```
 
 Put a volunteer's address on the list only if they agree to it. The script keeps
@@ -1354,11 +1367,11 @@ the addresses in this Google Cloud project alone. One that is taken off the list
 is deleted with its channel, but the project's audit log can still show it for
 400 days, and that log cannot be switched off.
 
-To stop the emails, delete what the script made. The policy goes first, because
+To stop the emails, delete what the script made. The policies go first, because
 Google does not delete a channel that a policy still uses:
 
 ```bash
-for policy in $(gcloud monitoring policies list --filter='userLabels.educhan="held-posts"' --format='value(name)'); do
+for policy in $(gcloud monitoring policies list --filter='userLabels.educhan=("held-posts" "urgent-reports")' --format='value(name)'); do
   gcloud monitoring policies delete "$policy" --quiet
 done
 for channel in $(gcloud beta monitoring channels list --filter='userLabels.educhan="held-posts"' --format='value(name)'); do
@@ -1366,9 +1379,9 @@ for channel in $(gcloud beta monitoring channels list --filter='userLabels.educh
 done
 ```
 
-It costs nothing for now: Google says that it will not charge for alerts before
-1 September 2027, and lists well under a dollar a month for one like this after
-that ([prices](https://cloud.google.com/products/observability/pricing)).
+They cost nothing for now: Google says that it will not charge for alerts before
+1 September 2027, and lists under a dollar a month for the two of them after that
+([prices](https://cloud.google.com/products/observability/pricing)).
 
 ### 2.12 Volunteer moderators
 
@@ -1398,7 +1411,7 @@ domain first (section 2.10): after a move, every volunteer needs a new link.
 The rest has to come from you:
 
 - **Look every day.** Nothing tells them that a post is waiting, unless they
-  agree to have their address on the alert's list (section 2.11).
+  agree to have their address on the alerts' list (section 2.11).
 - **Leave a serious post where it is**: a threat that could be real, somebody
   who may really be after a child, or sexual talk with or about somebody under
   18. Rejecting it destroys the only copy, which the police may need. They tell

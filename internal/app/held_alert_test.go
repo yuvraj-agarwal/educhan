@@ -15,41 +15,59 @@ import (
 	"testing"
 )
 
-// deploy/first-deploy.sh can have Google Cloud email a moderator when a post
-// is held (deploy/README.md section 2.11). The alert goes by the line that the
-// request leaves in the log. Were the app to log something else, the filter
-// would match nothing, and nobody would be told: not of the threat that is
-// waiting, and not that the alert is dead. So these tests hold the filter and
-// the app together.
+// deploy/first-deploy.sh can have Google Cloud email a moderator when a post is
+// held, and when a reader's report is urgent (deploy/README.md section 2.11).
+// Each of the two alerts goes by a line that the app leaves in the log. Were the
+// app to log something else, the filter would match nothing, and nobody would be
+// told: not of the threat that is waiting, and not that the alert is dead. So
+// these tests hold the filters and the app together.
 
-// heldAlertTerm is one comparison of the alert's log filter.
-type heldAlertTerm struct{ field, op, value string }
+// The labels by which the script knows its two alerts.
+const (
+	heldPostAlert     = "held-posts"
+	urgentReportAlert = "urgent-reports"
+)
 
-// heldAlertFilter reads the alert's log filter from first-deploy.sh.
-func heldAlertFilter(t *testing.T) []heldAlertTerm {
+// alertInScript is one alert as first-deploy.sh sets it up: the log filter it
+// goes by, and the text of its email.
+type alertInScript struct {
+	filter []alertTerm
+	email  string
+}
+
+// alertTerm is one comparison of an alert's log filter.
+type alertTerm struct{ field, op, value string }
+
+// scriptAlert reads the alert with this label from first-deploy.sh. Its filter
+// is the part that both alerts have, with the alert's own in place of $4.
+func scriptAlert(t *testing.T, label string) alertInScript {
 	t.Helper()
 	script := repositoryFile(t, "deploy/first-deploy.sh")
-	block := regexp.MustCompile(`conditionMatchedLog:\n( +)filter: >-\n((?: +.*\n)+?)[a-zA-Z]`).FindStringSubmatch(script)
-	if block == nil {
-		t.Fatal("deploy/first-deploy.sh has no log filter for the held-post alert that this test can read")
+	shared := regexp.MustCompile(`conditionMatchedLog:\n +filter: >-\n((?: +.*\n)+?)[a-zA-Z]`).FindStringSubmatch(script)
+	own := regexp.MustCompile(`\n +moderator_alert ` + label + ` "[^"]+" "[^"]+" \\\n +'([^']+)' \\\n` +
+		` +<<EOF \|\| return 1\n((?:.*\n)+?)EOF\n`).FindStringSubmatch(script)
+	if shared == nil || own == nil {
+		t.Fatalf("deploy/first-deploy.sh has no alert %s that this test can read", label)
 	}
-	filter := strings.ReplaceAll(strings.Join(strings.Fields(block[2]), " "), "${SERVICE}", "educhan")
-	comparison := regexp.MustCompile(`^([A-Za-z_.]+)(!=|=)("[^"]*"|\d+)$`)
-	var terms []heldAlertTerm
+	filter := strings.NewReplacer("${SERVICE}", "educhan", "$4", own[1]).
+		Replace(strings.Join(strings.Fields(shared[1]), " "))
+	comparison := regexp.MustCompile(`^([A-Za-z_.]+)(!=|=)("[^"]*"|\d+|true|false)$`)
+	alert := alertInScript{email: own[2]}
 	for _, term := range strings.Split(filter, " AND ") {
 		m := comparison.FindStringSubmatch(term)
 		if m == nil {
-			t.Fatalf("this test cannot read %q in the held-post alert's filter", term)
+			t.Fatalf("this test cannot read %q in the filter of the alert %s", term, label)
 		}
-		terms = append(terms, heldAlertTerm{m[1], m[2], strings.Trim(m[3], `"`)})
+		alert.filter = append(alert.filter, alertTerm{m[1], m[2], strings.Trim(m[3], `"`)})
 	}
-	return terms
+	return alert
 }
 
-// heldAlertGoesOut reports whether the filter matches a line of the app's log,
-// as Cloud Logging holds one: Cloud Run puts a line of JSON in jsonPayload, and
-// names the service on the entry's resource.
-func heldAlertGoesOut(t *testing.T, filter []heldAlertTerm, line string) bool {
+// goesOut reports whether the alert's filter matches a line of the app's log, as
+// Cloud Logging holds one: Cloud Run puts a line of JSON in jsonPayload, and
+// names the service on the entry's resource. A comparison with a field that the
+// line has not got never matches there, whether it is = or !=.
+func (a alertInScript) goesOut(t *testing.T, line string) bool {
 	t.Helper()
 	var payload map[string]any
 	if err := json.Unmarshal([]byte(line), &payload); err != nil {
@@ -62,26 +80,30 @@ func heldAlertGoesOut(t *testing.T, filter []heldAlertTerm, line string) bool {
 		},
 		"jsonPayload": payload,
 	}
-	matched := true
-	for _, term := range filter {
+	for _, term := range a.filter {
 		var at any = entry
 		for _, key := range strings.Split(term.field, ".") {
 			fields, _ := at.(map[string]any)
 			value, ok := fields[key]
 			if !ok {
-				t.Fatalf("the held-post alert's filter reads %s, which the app's log line has not got: %s", term.field, line)
+				return false
 			}
 			at = value
 		}
 		if (fmt.Sprint(at) == term.value) != (term.op == "=") {
-			matched = false
+			return false
 		}
 	}
-	return matched
+	return true
+}
+
+// logLines is what the app has logged since the log was this long.
+func logLines(logs *syncBuffer, since int) []string {
+	return strings.FieldsFunc(logs.String()[since:], func(r rune) bool { return r == '\n' })
 }
 
 func TestHeldPostAlertGoesOutForHeldPostsAlone(t *testing.T) {
-	filter := heldAlertFilter(t)
+	held, urgent := scriptAlert(t, heldPostAlert), scriptAlert(t, urgentReportAlert)
 
 	var logs syncBuffer
 	h := testServerLogging(t, func(cfg *Config) {
@@ -116,17 +138,22 @@ func TestHeldPostAlertGoesOutForHeldPostsAlone(t *testing.T) {
 		if status, out := h.postJSON(tc.path, tc.body); status != tc.status {
 			t.Fatalf("%s: status %d (%v), want %d", tc.what, status, out, tc.status)
 		}
-		var lines []string
-		for _, line := range strings.Split(logs.String()[before:], "\n") {
-			if strings.Contains(line, `"msg":"request"`) {
-				lines = append(lines, line)
+		emails := 0
+		lines := logLines(&logs, before)
+		for _, line := range lines {
+			if held.goesOut(t, line) {
+				emails++
+			}
+			if urgent.goesOut(t, line) {
+				t.Errorf("%s: the email about an urgent report goes out, by the line %s", tc.what, line)
 			}
 		}
-		if len(lines) != 1 {
-			t.Fatalf("%s left %d request lines in the log, want 1: %q", tc.what, len(lines), lines)
+		want := 0
+		if tc.email {
+			want = 1
 		}
-		if got := heldAlertGoesOut(t, filter, lines[0]); got != tc.email {
-			t.Errorf("%s: an email goes out = %v, want %v, by the line %s", tc.what, got, tc.email, lines[0])
+		if emails != want {
+			t.Errorf("%s: %d lines have an email go out, want %d of %q, by the filter %v", tc.what, emails, want, lines, held.filter)
 		}
 	}
 
@@ -135,8 +162,8 @@ func TestHeldPostAlertGoesOutForHeldPostsAlone(t *testing.T) {
 	for _, p := range h.heldQueue() {
 		h.approve("alert", p.ThreadNo, p.No)
 	}
-	for _, line := range strings.Split(strings.TrimSpace(logs.String()[before:]), "\n") {
-		if strings.Contains(line, `"msg":"request"`) && heldAlertGoesOut(t, filter, line) {
+	for _, line := range logLines(&logs, before) {
+		if held.goesOut(t, line) || urgent.goesOut(t, line) {
 			t.Errorf("an email goes out for a moderator's own request: %s", line)
 		}
 	}
@@ -165,78 +192,101 @@ func TestHeldPostAlertKnowsEveryHandlerThatAnswers202(t *testing.T) {
 	}
 }
 
-// The email has none of the post's words, so its links are what a moderator has
-// to go on. The first opens the page where the held posts are, and a wrong
-// address there would cost somebody who was just told of a threat the time to
-// find the right one.
-func TestHeldPostAlertOpensTheModeratorsPage(t *testing.T) {
+// The emails have none of a post's words, so their links are what a moderator
+// has to go on. The first opens the page where the posts are, and a wrong address
+// there would cost somebody who was just told of a threat the time to find the
+// right one.
+func TestTheAlertsOpenTheModeratorsPage(t *testing.T) {
 	script := repositoryFile(t, "deploy/first-deploy.sh")
 	link := regexp.MustCompile(`page="https://\$\{DOMAIN\}(/[^"]*)"`).FindStringSubmatch(script)
 	words := regexp.MustCompile(`page="the site's address, with (/\S*) after it"`).FindStringSubmatch(script)
 	if link == nil || words == nil {
-		t.Fatal("deploy/first-deploy.sh has no moderators' page in the held-post alert's email that this test can read")
+		t.Fatal("deploy/first-deploy.sh has no moderators' page for the alerts' emails that this test can read")
 	}
 	if words[1] != link[1] {
-		t.Errorf("the held-post alert's email gives the moderators' page as %s with a domain, and as %s without one", link[1], words[1])
+		t.Errorf("the alerts' emails give the moderators' page as %s with a domain, and as %s without one", link[1], words[1])
+	}
+	for _, label := range []string{heldPostAlert, urgentReportAlert} {
+		if email := scriptAlert(t, label).email; !strings.Contains(email, "\n${page}\n") {
+			t.Errorf("the email of the alert %s does not give the moderators' page:\n%s", label, email)
+		}
 	}
 	rec := httptest.NewRecorder()
 	(&App{log: slog.New(slog.NewTextHandler(io.Discard, nil))}).Routes().
 		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, link[1], nil))
 	if rec.Code != http.StatusOK || rec.Body.String() != modPageFile(t, "mod.html") {
-		t.Errorf("the held-post alert's email links to %s, which answers %d and not with the moderators' page: %.60q",
+		t.Errorf("the alerts' emails link to %s, which answers %d and not with the moderators' page: %.60q",
 			link[1], rec.Code, rec.Body.String())
 	}
 }
 
 // The second link says what to do about a post that could be real, and how to
 // read the held posts with the moderation key.
-func TestHeldPostAlertLinksToTheGuide(t *testing.T) {
-	script := repositoryFile(t, "deploy/first-deploy.sh")
-	link := regexp.MustCompile(`https://github\.com/yuvraj-agarwal/educhan/blob/main/(\S+)#(\S+)`).FindStringSubmatch(script)
-	if link == nil {
-		t.Fatal("deploy/first-deploy.sh has no link in the held-post alert's email that this test can read")
-	}
-	// A heading's anchor on GitHub: lower case, punctuation gone, a hyphen for a space.
-	var anchors []string
-	for _, heading := range regexp.MustCompile(`(?m)^#+ (.+)$`).FindAllStringSubmatch(repositoryFile(t, link[1]), -1) {
-		anchor := regexp.MustCompile(`[^a-z0-9 _-]`).ReplaceAllString(strings.ToLower(heading[1]), "")
-		anchors = append(anchors, strings.ReplaceAll(anchor, " ", "-"))
-	}
-	if !slices.Contains(anchors, link[2]) {
-		t.Errorf("the held-post alert's email links to %s#%s, and no heading there has that anchor", link[1], link[2])
+func TestTheAlertsLinkToTheGuide(t *testing.T) {
+	for _, label := range []string{heldPostAlert, urgentReportAlert} {
+		link := regexp.MustCompile(`https://github\.com/yuvraj-agarwal/educhan/blob/main/(\S+)#(\S+)`).
+			FindStringSubmatch(scriptAlert(t, label).email)
+		if link == nil {
+			t.Errorf("the email of the alert %s has no link to the guide that this test can read", label)
+			continue
+		}
+		// A heading's anchor on GitHub: lower case, punctuation gone, a hyphen for a space.
+		var anchors []string
+		for _, heading := range regexp.MustCompile(`(?m)^#+ (.+)$`).FindAllStringSubmatch(repositoryFile(t, link[1]), -1) {
+			anchor := regexp.MustCompile(`[^a-z0-9 _-]`).ReplaceAllString(strings.ToLower(heading[1]), "")
+			anchors = append(anchors, strings.ReplaceAll(anchor, " ", "-"))
+		}
+		if !slices.Contains(anchors, link[2]) {
+			t.Errorf("the email of the alert %s links to %s#%s, and no heading there has that anchor", label, link[1], link[2])
+		}
 	}
 }
 
 // Both the script and the guide give a command that logs a line like a held
-// post's, to see an email arrive. A line that the filter does not match would
-// have the operator take an alert that works for a broken one. So would one that
-// Cloud Logging refuses: it asks for every label that the resource's type has.
-func TestHeldPostAlertAnswersToItsTestLine(t *testing.T) {
-	filter := heldAlertFilter(t)
-	command := regexp.MustCompile(`gcloud logging write educhan-alert-test '([^']+)' \\+\n` +
+// post's and one like an urgent report's, to see both emails arrive. A line that
+// its alert does not match would have the operator take an alert that works for a
+// broken one. So would one that Cloud Logging refuses: it asks for every label
+// that the resource's type has.
+func TestTheAlertsAnswerToTheirTestLines(t *testing.T) {
+	held, urgent := scriptAlert(t, heldPostAlert), scriptAlert(t, urgentReportAlert)
+	command := regexp.MustCompile(`for line in '([^']+)' \\+\n +'([^']+)'; do\n` +
+		` +gcloud logging write educhan-alert-test "\\?\$line" \\+\n` +
 		` +--payload-type=json --monitored-resource-type=cloud_run_revision \\+\n` +
 		` +--monitored-resource-labels=(\S+)\n`)
 	labels := []string{"configuration_name", "location", "project_id", "revision_name", "service_name"}
 	for _, name := range []string{"deploy/first-deploy.sh", "deploy/README.md"} {
 		m := command.FindStringSubmatch(repositoryFile(t, name))
 		if m == nil {
-			t.Errorf("%s has no command that this test can read to try the held-post alert with", name)
+			t.Errorf("%s has no command that this test can read to try the alerts with", name)
 			continue
 		}
-		if !heldAlertGoesOut(t, filter, m[1]) {
-			t.Errorf("%s tries the held-post alert with a line that its filter does not match: %s", name, m[1])
+		for _, tc := range []struct {
+			what   string
+			line   string
+			alert  alertInScript
+			others alertInScript
+		}{
+			{"the held-post alert", m[1], held, urgent},
+			{"the urgent-report alert", m[2], urgent, held},
+		} {
+			if !tc.alert.goesOut(t, tc.line) {
+				t.Errorf("%s tries %s with a line that its filter does not match: %s", name, tc.what, tc.line)
+			}
+			if tc.others.goesOut(t, tc.line) {
+				t.Errorf("%s tries %s with a line that sends the other email too: %s", name, tc.what, tc.line)
+			}
 		}
 		var given []string
-		for _, label := range strings.Split(m[2], ",") {
+		for _, label := range strings.Split(m[3], ",") {
 			key, value, _ := strings.Cut(label, "=")
 			given = append(given, key)
 			if key == "service_name" && value != "educhan" && value != "${SERVICE}" {
-				t.Errorf("%s tries the held-post alert for the service %s", name, value)
+				t.Errorf("%s tries the alerts for the service %s", name, value)
 			}
 		}
 		slices.Sort(given)
 		if !slices.Equal(given, labels) {
-			t.Errorf("%s tries the held-post alert with the labels %v, want all of a Cloud Run revision's: %v", name, given, labels)
+			t.Errorf("%s tries the alerts with the labels %v, want all of a Cloud Run revision's: %v", name, given, labels)
 		}
 	}
 }
