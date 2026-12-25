@@ -82,6 +82,7 @@ type modQueue struct {
 	Posts     []HeldPost     `json:"posts"`
 	Total     int            `json:"total"`
 	ByReason  map[string]int `json:"by_reason"`
+	Removed   *int           `json:"removed"`
 	Error     string         `json:"error"`
 }
 
@@ -575,27 +576,36 @@ func TestTheKeyAndTheSignInOpenOnlyTheirOwnRoutes(t *testing.T) {
 	// Signing in and out need no session, so they are not the sign-in's to
 	// open: the other tests hold them.
 	theirs := map[string]string{
-		"GET /api/mod/held":                             "",
-		"POST /api/mod/held/{slug}/{no}/{post}/approve": post + "/approve",
-		"POST /api/mod/held/{slug}/{no}/{post}/reject":  post + "/reject",
-		"POST /api/mod/session":                         "open",
-		"DELETE /api/mod/session":                       "open",
+		"GET /api/mod/held":                                  "",
+		"POST /api/mod/held/{slug}/{no}/{post}/approve":      post + "/approve",
+		"POST /api/mod/held/{slug}/{no}/{post}/reject":       post + "/reject",
+		"POST /api/mod/held/{slug}/{no}/{post}/put-back":     post + "/put-back",
+		"GET /api/mod/reports":                               "",
+		"POST /api/mod/reports/{slug}/{no}/{post}/keep":      post + "/keep",
+		"POST /api/mod/reports/{slug}/{no}/{post}/take-down": post + "/take-down",
+		"POST /api/mod/session":                              "open",
+		"DELETE /api/mod/session":                            "open",
 	}
 	keys := map[string]string{
-		"POST /api/moderators":                                      "",
-		"GET /api/moderators":                                       "",
-		"DELETE /api/moderators/{id}":                               "1",
-		"GET /api/moderators/actions":                               "",
-		"GET /api/held":                                             "",
-		"POST /api/boards":                                          "",
-		"PATCH /api/boards/{slug}":                                  "",
-		"DELETE /api/boards/{slug}/threads/{no}":                    "",
-		"DELETE /api/boards/{slug}/threads/{no}/posts/{post}":       "",
-		"POST /api/boards/{slug}/threads/{no}/posts/{post}/approve": "",
-		"POST /api/boards/{slug}/threads/{no}/sticky":               "",
-		"POST /api/boards/{slug}/threads/{no}/unsticky":             "",
-		"POST /api/boards/{slug}/threads/{no}/lock":                 "",
-		"POST /api/boards/{slug}/threads/{no}/unlock":               "",
+		"POST /api/moderators":                                           "",
+		"GET /api/moderators":                                            "",
+		"DELETE /api/moderators/{id}":                                    "1",
+		"GET /api/moderators/actions":                                    "",
+		"GET /api/held":                                                  "",
+		"POST /api/boards":                                               "",
+		"PATCH /api/boards/{slug}":                                       "",
+		"DELETE /api/boards/{slug}/threads/{no}":                         "",
+		"DELETE /api/boards/{slug}/threads/{no}/posts/{post}":            "",
+		"POST /api/boards/{slug}/threads/{no}/posts/{post}/approve":      "",
+		"POST /api/boards/{slug}/threads/{no}/posts/{post}/remove":       "",
+		"POST /api/boards/{slug}/threads/{no}/posts/{post}/put-back":     "",
+		"POST /api/boards/{slug}/threads/{no}/posts/{post}/legal-hold":   "",
+		"DELETE /api/boards/{slug}/threads/{no}/posts/{post}/legal-hold": "",
+		"GET /api/legal-holds":                                           "",
+		"POST /api/boards/{slug}/threads/{no}/sticky":                    "",
+		"POST /api/boards/{slug}/threads/{no}/unsticky":                  "",
+		"POST /api/boards/{slug}/threads/{no}/lock":                      "",
+		"POST /api/boards/{slug}/threads/{no}/unlock":                    "",
 	}
 	source, err := os.ReadFile("app.go")
 	if err != nil {
@@ -610,8 +620,8 @@ func TestTheKeyAndTheSignInOpenOnlyTheirOwnRoutes(t *testing.T) {
 		}
 		found++
 	}
-	if found != 9 {
-		t.Errorf("found %d moderators' routes in app.go, want 9", found)
+	if found != 13 {
+		t.Errorf("found %d moderators' routes in app.go, want 13", found)
 	}
 
 	path := func(pattern string) (method, path string) {
@@ -697,6 +707,7 @@ func TestAModeratorsCookieStaysOffEverythingElse(t *testing.T) {
 	asha := h.volunteer("Asha")
 	for path, want := range map[string]int{
 		"/api/mod/session": 1, "/api/mod/held": 1, "/api/mod/held/exam/1/2/reject": 1,
+		"/api/mod/reports": 1, "/api/mod/reports/exam/1/2/take-down": 1, "/api/reports": 0,
 		"/": 0, "/mod": 0, "/mod.js": 0, "/exam/thread/1": 0, "/media/thumb/a/b.jpg": 0,
 		"/api/boards/exam/threads": 0, "/api/boards/exam/threads/1/posts": 0, "/api/captcha": 0,
 		"/api/verify/request": 0, "/api/moderators": 0, "/api/moderators/actions": 0, "/api/held": 0, "/api/model": 0,
@@ -805,36 +816,16 @@ func TestModeratorsDecideOnlyWhatIsWaiting(t *testing.T) {
 		t.Errorf("rejecting answered %v", out)
 	}
 	status, out = asha.decide("approve", "dec", thread.ThreadNo, bad.No)
-	expect("approving what was just rejected", status, http.StatusNotFound, out)
+	expect("approving what was just rejected", status, http.StatusConflict, out)
 	if got, want := shown(), []int64{thread.No, published.No, good.No}; !slices.Equal(got, want) {
 		t.Errorf("the thread shows %v, want %v", got, want)
 	}
 
-	// Rejecting an opening post takes its thread, which nobody ever saw.
+	// A thread is decided by its opening post.
 	status, out = asha.decide("reject", "dec", op.ThreadNo, op.No)
 	expect("rejecting a held thread", status, http.StatusOK, out)
-	if n := h.countRows("threads"); n != 1 || len(h.heldQueue()) != 0 {
-		t.Errorf("%d threads and %d waiting posts are left, want 1 and none", n, len(h.heldQueue()))
-	}
-}
-
-// Rejecting a held post removes its picture's files, as deleting it does.
-func TestRejectingAPostRemovesItsPicture(t *testing.T) {
-	h := modServer(t)
-	h.addBoard("pic")
-	thread := h.createThread("pic", "", "", "op")
-	if status, out := h.uploadMap(repliesPath("pic", thread.ThreadNo), map[string]string{"body": "kys"}, "a.png", pngBytes(t, 8, 8)); status != http.StatusAccepted {
-		t.Fatalf("held picture: status %d (%v)", status, out)
-	}
-	if files := filesUnder(t, h.app.cfg.UploadDir); len(files) != 2 {
-		t.Fatalf("a held picture is stored as %v, want two files", files)
-	}
-	held := h.heldQueue()[0]
-	if status, out := h.volunteer("Asha").decide("reject", "pic", held.ThreadNo, held.No); status != http.StatusOK {
-		t.Fatalf("reject: status %d (%v)", status, out)
-	}
-	if files := filesUnder(t, h.app.cfg.UploadDir); len(files) != 0 {
-		t.Errorf("rejecting left %v", files)
+	if got := liveThreadNos(t, h, "dec"); !slices.Equal(got, []int64{thread.ThreadNo}) || len(h.heldQueue()) != 0 {
+		t.Errorf("the board lists %v and %d posts wait, want the one thread and none", got, len(h.heldQueue()))
 	}
 }
 
@@ -925,7 +916,7 @@ func TestTwoModeratorsOnOnePostAgreeOnWhatBecameOfIt(t *testing.T) {
 			if !shown[p.No] {
 				t.Errorf("post %d was approved and is not shown", p.No)
 			}
-		case rejected[i] == http.StatusOK && approved[i] == http.StatusNotFound:
+		case rejected[i] == http.StatusOK && approved[i] == http.StatusConflict:
 			wantRecord = "Ben reject " + place
 			if shown[p.No] {
 				t.Errorf("post %d was rejected and is shown", p.No)
@@ -997,9 +988,9 @@ func TestEveryDecisionIsRecordedOnce(t *testing.T) {
 	}
 	want := []string{
 		entry("Asha", "approve", held[0]), entry("Ben", "reject", held[1]),
-		entry("", "approve", held[2]), entry("", "reject", held[3]),
-		entry("", "reject", inDoomed[0]), entry("", "reject", inDoomed[1]),
-		entry("", "reject", op),
+		entry("", "approve", held[2]), entry("", "delete", held[3]),
+		entry("", "delete", inDoomed[0]), entry("", "delete", inDoomed[1]),
+		entry("", "delete", op),
 	}
 	if got := h.record(); !slices.Equal(got, want) {
 		t.Errorf("the record is\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -1083,8 +1074,8 @@ func TestModerationKeepsNoWordsAndNoSecrets(t *testing.T) {
 }
 
 // The nightly sweep takes out the sessions and links that have ended, the
-// decisions older than ninety days, and the moderators removed that long ago,
-// and leaves the rest.
+// decisions older than the record keeps them (decisionsKeptFor), and the
+// moderators removed that long ago, and leaves the rest.
 func TestTheSweepForgetsOldModeration(t *testing.T) {
 	h := modServer(t)
 	h.addBoard("old")
@@ -1096,12 +1087,12 @@ func TestTheSweepForgetsOldModeration(t *testing.T) {
 	h.volunteer("Cal")
 	h.volunteer("Dev")
 	h.makeLink("Eve")
-	// Asha was removed and Cal too, ninety-one days ago; Dev yesterday, and
-	// Dev's session is one a removal left behind.
-	h.exec(`UPDATE mods SET removed_at = now() - interval '91 days' WHERE name IN ('Asha', 'Cal')`)
+	// Asha was removed a day too long ago, and Cal too; Dev yesterday, and Dev's
+	// session is one a removal left behind.
+	h.exec(`UPDATE mods SET removed_at = now() - $1::interval WHERE name IN ('Asha', 'Cal')`, decisionsKeptFor+day)
 	h.exec(`UPDATE mods SET removed_at = now() - interval '1 day' WHERE name = 'Dev'`)
-	h.exec(`UPDATE mod_actions SET acted_at = now() - interval '91 days' WHERE post_no = $1`, first.No)
-	h.exec(`UPDATE mod_actions SET acted_at = now() - interval '89 days' WHERE post_no = $1`, second.No)
+	h.exec(`UPDATE mod_actions SET acted_at = now() - $2::interval WHERE post_no = $1`, first.No, decisionsKeptFor+day)
+	h.exec(`UPDATE mod_actions SET acted_at = now() - $2::interval WHERE post_no = $1`, second.No, decisionsKeptFor-day)
 	h.exec(`UPDATE mod_sessions SET expires_at = now() - interval '1 minute' WHERE is_link`)
 
 	names := func(query string) []string {
@@ -1135,7 +1126,7 @@ func TestTheSweepForgetsOldModeration(t *testing.T) {
 
 	// A decision that was on its way as its moderator was removed keeps their
 	// row until it is old enough itself.
-	h.exec(`UPDATE mods SET removed_at = now() - interval '91 days' WHERE name = 'Ben'`)
+	h.exec(`UPDATE mods SET removed_at = now() - $1::interval WHERE name = 'Ben'`, decisionsKeptFor+day)
 	if _, err := h.app.Sweep(context.Background()); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -1218,16 +1209,17 @@ func TestTheModeratorsPageWritesNoMarkup(t *testing.T) {
 	}
 }
 
-// What mod.js looks for is there: the parts of mod.html it fills in, a reason
-// and its guidance for everything a post can be held for, and a link's secret
-// of the length the server makes.
+// What mod.js looks for is there: the parts of mod.html it fills in, a line of
+// guidance for everything a post can be held or reported for, a way to reach
+// every route that decides about one, and a link's secret of the length the
+// server makes.
 func TestTheModeratorsPageFitsTogether(t *testing.T) {
 	page, script := modPageFile(t, "mod.html"), modPageFile(t, "mod.js")
 	for _, part := range []struct{ used, there string }{
 		{`\$\("([\w-]+)"\)`, `id="%s"`},
 		{`"(view-[\w-]+)"`, `id="%s"`},
 		{`(?:part|fill)\("([\w-]+)"`, `class="%s`},
-		{`(?:button|ask)\("([\w-]+)"\)`, `data-do="%s"`},
+		{`button\("([\w-]+)"\)`, `data-do="%s"`},
 	} {
 		found := regexp.MustCompile(part.used).FindAllStringSubmatch(script, -1)
 		if len(found) == 0 {
@@ -1240,29 +1232,183 @@ func TestTheModeratorsPageFitsTogether(t *testing.T) {
 		}
 	}
 
-	var reasons []string
-	block := jsBlock(t, script, "const REASONS = {", "};")
-	for _, match := range regexp.MustCompile(`(?m)^  (\w+): \{$`).FindAllStringSubmatch(block, -1) {
-		reasons = append(reasons, match[1])
+	// The kinds are in the order the page lists posts in. What was reported is in
+	// the server's order; and what is on the site comes before what is held for
+	// the same, because people are reading it.
+	block := jsBlock(t, script, "const KINDS = [", "];")
+	kinds := map[string][]string{}
+	var order []string
+	for _, match := range regexp.MustCompile(`(?m)^    (held|reported): "(\w+)",$`).FindAllStringSubmatch(block, -1) {
+		kinds[match[1]] = append(kinds[match[1]], match[2])
+		order = append(order, match[1]+" "+match[2])
 	}
-	if !slices.Equal(reasons, holdReasons) {
-		t.Errorf("mod.js explains the reasons %q; posts are held for %q", reasons, holdReasons)
+	if !slices.Equal(kinds["held"], holdReasons) {
+		t.Errorf("mod.js explains the reasons %q; posts are held for %q", kinds["held"], holdReasons)
 	}
-	if n := strings.Count(block, "    help: "); n != len(holdReasons) {
-		t.Errorf("%d reasons in mod.js say what to do; want %d", n, len(holdReasons))
+	if !slices.Equal(kinds["reported"], reportCategories) {
+		t.Errorf("mod.js explains the reports %q; posts are reported for %q", kinds["reported"], reportCategories)
 	}
-	// Rejecting deletes the only copy of a post, and the police may need one of
-	// these two, so what the page says of them starts with leaving it there.
+	for _, both := range []string{holdThreat, holdSelfHarm} {
+		if slices.Index(order, "reported "+both) > slices.Index(order, "held "+both) {
+			t.Errorf("mod.js lists a post held for %s before one that is reported for it: %q", both, order)
+		}
+	}
+	// The urgent ones are those the server's log calls urgent, and a held threat,
+	// and nothing else comes before them.
+	var urgent []string
+	for _, match := range regexp.MustCompile(`(?m)^    (held|reported): "(\w+)",\n    urgent: true,$`).FindAllStringSubmatch(block, -1) {
+		urgent = append(urgent, match[1]+" "+match[2])
+	}
+	first := slices.Clone(order[:min(len(urgent), len(order))])
+	want := []string{"held " + holdThreat}
+	for _, category := range urgentReports {
+		want = append(want, "reported "+category)
+	}
+	for _, list := range [][]string{urgent, first, want} {
+		slices.Sort(list)
+	}
+	if !slices.Equal(urgent, want) || !slices.Equal(first, want) {
+		t.Errorf("mod.js marks %q as urgent and lists %q first; want both to be %q", urgent, first, want)
+	}
+	if n := strings.Count(block, "    help: "); n != len(order) {
+		t.Errorf("%d of the %d kinds in mod.js say what to do", n, len(order))
+	}
+	// The police may need one of these two, and only whoever holds the key can
+	// see to that, so what the page says of them starts with leaving the post
+	// where they will find it. One on the site is taken down first, and then
+	// passed on.
+	about := func(kind string) string {
+		t.Helper()
+		return jsBlock(t, block, "    "+kind+",\n", "  },")
+	}
 	for reason, serious := range map[string]string{
 		holdThreat:   "Could it be real?",
 		holdGrooming: "Could someone really be after a child, or is there sexual talk with or about someone under 18?",
 	} {
-		about := jsBlock(t, block, "  "+reason+": {", "  },")
-		if !strings.Contains(about, serious+" Leave it here and tell whoever sent you your link straight away, because rejecting deletes it for good. ") {
+		if about := about(`held: "` + reason + `"`); !strings.Contains(about, serious+" Leave it here, where no reader can see it, and tell whoever sent you your link straight away. ") {
 			t.Errorf("mod.js does not open with leaving a post held for %q where it is, after %q:\n%s", reason, serious, about)
 		}
 	}
+	for _, category := range []string{"child_abuse", "threat", "about_me", "sexual", "contact"} {
+		about := about(`reported: "` + category + `"`)
+		down, tell := strings.Index(about, "ake it down"), strings.Index(about, "tell whoever sent you your link straight away")
+		if down < 0 || tell < down {
+			t.Errorf("mod.js does not say to take down a post reported as %q and then to pass on what could be real:\n%s", category, about)
+		}
+	}
+
+	// Every card has the address of its post, whether or not readers can see it: a
+	// moderator copies it for whoever has to act on the post.
+	if card := jsFunction(t, script, "fillIn"); !strings.Contains(card, "part(\"context\").href = `${boardPath(post.board)}thread/${post.thread_no}#p${post.no}`;") ||
+		strings.Contains(card, `part("context").hidden`) {
+		t.Error("mod.js has a card without a link to the post itself")
+	}
+
+	// Each button decides what it says, each decision goes to a route there is, and
+	// each route has one. None is said to delete anything, because nothing a
+	// moderator does deletes a post.
+	decisions := jsBlock(t, script, "const DECISIONS = {", "};")
+	if found := regexp.MustCompile(`(?i)delet\w*|for good`).FindString(decisions); found != "" {
+		t.Errorf("mod.js says %q of a decision, and a moderator deletes nothing:\n%s", found, decisions)
+	}
+	routes, err := os.ReadFile("app.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var there, used, does []string
+	for _, match := range regexp.MustCompile(`"POST /api/mod/(held|reports)/\{slug\}/\{no\}/\{post\}/([\w-]+)"`).FindAllStringSubmatch(string(routes), -1) {
+		there = append(there, match[1]+" "+match[2])
+	}
+	for _, match := range regexp.MustCompile("(?s)label: \"([^\"]+)\".*?`/api/mod/(held|reports)/\\$\\{place\\}/([\\w-]+)`").
+		FindAllStringSubmatch(decisions, -1) {
+		decision := match[2] + " " + match[3]
+		does = append(does, match[1]+": "+decision)
+		if !slices.Contains(used, decision) {
+			used = append(used, decision)
+		}
+	}
+	if want := []string{"Approve: held approve", "Reject: held reject", "Leave it up: reports keep", "Put it back: reports keep",
+		"Take it down: reports take-down", "Put it back: held put-back"}; !slices.Equal(does, want) {
+		t.Errorf("the buttons of mod.js decide %q, want %q", does, want)
+	}
+	slices.Sort(there)
+	slices.Sort(used)
+	if len(there) != 5 || !slices.Equal(used, there) {
+		t.Errorf("mod.js decides through %q; the server's routes are %q", used, there)
+	}
+
 	if want := fmt.Sprintf(`/[0-9a-f]{%d}/`, 2*modSecretBytes); !strings.Contains(script, want) {
 		t.Errorf("mod.js no longer looks for a link's secret with %s", want)
+	}
+}
+
+// The button that decides stands where the one that only asked stood, so it takes
+// no press for a moment after it is drawn: a double press would decide the post.
+func TestADoublePressDecidesNothing(t *testing.T) {
+	script := modPageFile(t, "mod.js")
+	inOrder(t, "a card", squash(withoutComments(jsFunction(t, script, "cardFor"))),
+		"decision = decisionsFor(now)[choice.dataset.do]; askedAt = performance.now();",
+		`button("confirm").addEventListener("click", async () => { if (performance.now() - askedAt < SETTLE_MS) return;`,
+		`await call("POST", decision.path(place));`)
+	if !strings.Contains(script, "\nconst SETTLE_MS = 500;\n") {
+		t.Error("mod.js no longer waits half a second before a decision can be pressed")
+	}
+}
+
+// Nobody is told to keep a copy of a post, or to describe one to somebody else:
+// having some of them is a crime, and the post's own address is enough.
+func TestModeratorsAreToldToCopyNoPost(t *testing.T) {
+	page := squash(modPageFile(t, "mod.html"))
+	const never = "Never copy a post or take a picture of it: its board and number are enough."
+	if !strings.Contains(page, never) {
+		t.Errorf("mod.html does not say %q", never)
+	}
+	for name, text := range map[string]string{
+		"mod.html": strings.Replace(page, never, "", 1),
+		"mod.js":   squash(withoutComments(modPageFile(t, "mod.js"))),
+	} {
+		if found := regexp.MustCompile(`(?i)\bscreen ?(?:shot|grab)|\bphoto|\bpicture of (?:it|the post)\b|\b(?:keep|save|copy|send|download)\b[^.]{0,30}\b(?:copy|post|words)\b`).
+			FindString(text); found != "" {
+			t.Errorf("%s says %q, and may have a moderator keep a copy of a post", name, found)
+		}
+	}
+	if about := jsBlock(t, modPageFile(t, "mod.js"), "    reported: \"child_abuse\",\n", "  },"); !strings.Contains(about,
+		"Give them its board and number, and don't describe it.") {
+		t.Errorf("mod.js does not say what to pass on about a post reported as child abuse:\n%s", about)
+	}
+}
+
+// The page says how long a moderator can undo a removal, how long a removed post
+// is kept and how long the record of who decided what is, as the server has them.
+func TestTheModeratorsPageSaysHowLongEverythingIsKept(t *testing.T) {
+	inDays := func(d time.Duration) string { return fmt.Sprintf("%d days", int(d/day)) }
+	script, page := withoutComments(modPageFile(t, "mod.js")), modPageFile(t, "mod.html")
+	flat := strings.Join(strings.Fields(page), " ")
+	for _, sentence := range []string{
+		"You can put one back for " + inDays(undoFor) + " after it was removed.",
+		"It is kept for " + inDays(removedKeptFor) + " in all,",
+		"What you decide is recorded with your name, and kept for " + inDays(decisionsKeptFor) + ".",
+	} {
+		if !strings.Contains(flat, sentence) {
+			t.Errorf("mod.html does not say %q", sentence)
+		}
+	}
+	if n := strings.Count(script, "? You can undo that for "+inDays(undoFor)+".`"); n != 2 {
+		t.Errorf("mod.js says in %d questions that a removal can be undone for %s, want both", n, inDays(undoFor))
+	}
+	// mod.js speaks of undoing alone. A sign-in lasts 30 days, which mod.html says
+	// as well.
+	for _, c := range []struct {
+		name, text string
+		known      []string
+	}{
+		{"mod.js", script, []string{inDays(undoFor)}},
+		{"mod.html", page, []string{inDays(undoFor), inDays(removedKeptFor), inDays(decisionsKeptFor), "30 days"}},
+	} {
+		for _, said := range regexp.MustCompile(`\d+\s+days`).FindAllString(c.text, -1) {
+			if !slices.Contains(c.known, strings.Join(strings.Fields(said), " ")) {
+				t.Errorf("%s says %q, which is none of %q", c.name, said, c.known)
+			}
+		}
 	}
 }

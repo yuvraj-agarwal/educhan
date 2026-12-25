@@ -931,17 +931,19 @@ func TestPostsTableColumnsArePinned(t *testing.T) {
 		"created_at", // shown on the post
 		// held_at and held_reason: when the content filter kept the post back
 		// for a moderator, and which rule's name — never what matched, which
-		// the post's own body already holds. Both are about the post, not the
-		// poster, and are cleared when the post is approved.
+		// the post's own body already holds — or that a moderator took it down.
+		// Both are about the post, not the poster, and are cleared when the post
+		// is approved or put back. So is removed_at, below.
 		"held_at",
 		"held_reason",
-		"id",        // internal primary key
-		"is_op",     // the opening post of its thread
-		"name",      // display name, "Anonymous" by default
-		"no",        // the per-board number posters quote
-		"poster_id", // the per-thread ID: a keyed hash, never the input it came from
-		"thread_id", // the thread the post is in
-		"tripcode",  // the salted tripcode, if the poster used one; never the secret
+		"id",         // internal primary key
+		"is_op",      // the opening post of its thread
+		"name",       // display name, "Anonymous" by default
+		"no",         // the per-board number posters quote
+		"poster_id",  // the per-thread ID: a keyed hash, never the input it came from
+		"removed_at", // when a moderator took the post out of sight, if one did
+		"thread_id",  // the thread the post is in
+		"tripcode",   // the salted tripcode, if the poster used one; never the secret
 	}
 	if got := h.columns("posts"); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("posts has columns %v, want exactly %v\n"+
@@ -967,7 +969,7 @@ func TestEveryTableHasItsColumnsPinned(t *testing.T) {
 			"bumped_at",    // the bump order every listing uses
 			"created_at",   // shown with the opening post
 			"expired_at",   // its archive period ran out while a held reply kept it from the sweep
-			"held_at",      // mirrors the opening post's held_at: the whole thread waits for a moderator
+			"held_at",      // mirrors the opening post's held_at: the whole thread is out of public view
 			"id",           // internal primary key
 			"image_count",  // denormalised count of posts with an image
 			"last_post_at", // shown in listings
@@ -1029,9 +1031,17 @@ func TestEveryTableHasItsColumnsPinned(t *testing.T) {
 		// carries, whose it is, and when it ends, which for a browser is a
 		// midnight, so a row dates its last use only to the day.
 		"mod_sessions": {"expires_at", "is_link", "mod_id", "secret_hash"},
-		// Who approved or rejected which held post, by the post's place alone:
-		// not a word of it, nor the rule it met, nor anything about its poster.
+		// Who decided what about which held or reported post, by the post's place
+		// alone: not a word of it, nor the rule it met or what it was reported
+		// for, nor anything about its poster.
 		"mod_actions": {"acted_at", "action", "board", "id", "mod_id", "post_no", "thread_no"},
+		// What a post was reported for: how many reports of each category, and
+		// since when one has waited for a moderator. Nothing about who sent one,
+		// and no time for any but the one that opened the wait.
+		"reports": {"category", "count", "opened_at", "post_id"},
+		// The posts that whoever holds the key keeps for the police or a court,
+		// and since when. Not why, nor who asked.
+		"legal_holds": {"placed_at", "post_id"},
 	}
 	for table, columns := range want {
 		if got := h.columns(table); strings.Join(got, ",") != strings.Join(columns, ",") {
