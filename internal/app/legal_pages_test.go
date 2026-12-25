@@ -179,7 +179,9 @@ func TestPrivacyPolicyListsWhatTheBrowserKeeps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range regexp.MustCompile(`(?i)CookieName\s*=\s*"([^"]+)"`).FindAllStringSubmatch(string(body), -1) {
+		// Every cookie's name is a constant called something with "cookie" in it, and
+		// starts with educhan_, which a cookie's path does not.
+		for _, m := range regexp.MustCompile(`(?i)cookie[a-z]*\s*=\s*"(educhan_[^"]+)"`).FindAllStringSubmatch(string(body), -1) {
 			cookies = append(cookies, m[1])
 		}
 	}
