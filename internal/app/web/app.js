@@ -3398,9 +3398,9 @@ const HELPLINES_HTML = `
 // board, and say what happens to one using only what is built: the server's
 // checks send some posts back, hold others for a moderator, and show where to
 // get help before a post about wanting to hurt yourself (filter.go, and the
-// form's handling of each in the submit handler), and moderators can approve
-// a held post, delete posts and threads, and lock a thread, and nothing else
-// yet. The checks are described as what they are, pattern matching that
+// form's handling of each in the submit handler), a reader can report a post,
+// and moderators can approve a held post, take down posts and threads, and lock
+// a thread. The checks are described as what they are, pattern matching that
 // misses things, never as something that keeps anyone safe.
 function renderRules() {
   el.main.innerHTML = `
@@ -3491,9 +3491,16 @@ function renderRules() {
       <p>These checks are simple: they only look for certain words and number patterns. They
         miss plenty, and they sometimes stop a post that was fine, so the rules above apply to
         everything, whether a check catches it or not.</p>
-      <p>Moderators can delete posts and whole threads that break these rules, and can lock a
-        thread so it takes no more replies. There's no report button yet, but one is
-        coming.</p>
+      <p>If you see a post that breaks these rules, press <strong>Report</strong> on it and pick
+        what's wrong. Nothing about you is saved with a report. A moderator then decides whether
+        the post stays up (<a href="/faq#faq-report">more about reports</a>).</p>
+      <p>Moderators can take down posts and whole threads that break these rules, and can lock a
+        thread so it takes no more replies.${
+          hasContactPage()
+            ? ` If you think they got one of your posts wrong, or you want an answer about a post
+        you saw, <a href="/contact">write to us</a>.`
+            : ""
+        }</p>
       <h2 id="help" tabindex="-1">Where to get help</h2>
       ${HELPLINES_HTML}
       <p class="muted">The <a href="/faq">FAQ</a> explains how anonymous you are
@@ -3512,6 +3519,12 @@ function revealsPossible() {
 
 function revealWhereText() {
   return state.site.reveals ? "On some boards" : "Where a site has it switched on, on some boards";
+}
+
+// hasContactPage says whether the site has a contact page to send a reader to.
+// The footer links it on a site that does.
+function hasContactPage() {
+  return Boolean(document.querySelector('.site-footer a[href="/contact"]'));
 }
 
 // FAQ_SECTIONS are the FAQ's questions in order, for the page and its contents
@@ -3621,8 +3634,42 @@ const FAQ_SECTIONS = [
         plenty, and they sometimes stop a
         post that was fine. So the
         <a href="/rules">rules</a> apply to everything, whether a check catches it or not, and
-        moderators can still delete posts that break them. The checks don't keep a copy of
-        what they read, and a post that's sent back isn't saved.</p>`,
+        you can <a href="#faq-report">report</a> a post that breaks them. The checks don't keep
+        a copy of what they read, and a post that's sent back isn't saved.</p>`,
+  },
+  {
+    id: "faq-report",
+    question: "How do I report a post?",
+    answer: () => `
+      <p>Press <strong>Report</strong> at the top of the post and pick what's wrong with it.
+        There's nothing to type and no account to make. Every report is read by a person, so
+        it can take a while. If someone is in danger right now, call your local emergency
+        number.</p>
+      <ul>
+        <li><strong>What is saved.</strong> Which post it was, the reason you picked, how often
+          it was reported for that, and since when it has been waiting. Nothing about you is
+          saved, so nobody can look up who reported a post, and nobody can write back to
+          you.</li>
+        <li><strong>What happens to the post.</strong> A moderator reads it and decides whether
+          it goes. Until then it stays up, however many people report it. One reason is
+          different: a post you report as <strong>It's about me, or pretends to be me</strong>
+          is usually hidden at once, until a moderator has looked at it. At most five posts are
+          hidden that way at a time, and one that a moderator puts back isn't hidden that way
+          again.</li>
+        <li><strong>If it's taken down.</strong> It's off the site at once, and if it started a
+          thread, the whole thread goes with it. It's kept out of sight for 180 days, in case
+          that was a mistake or the police need it, and then deleted, though backups can hold it
+          for a while longer. For the first 14 days any moderator can put it back; after that
+          only the people who run this site can. The same goes for a post that was waiting for a
+          moderator who then turned it down. One that the police or a court may need is kept
+          until they no longer do.</li>
+      </ul>${
+        hasContactPage()
+          ? `
+      <p>If you want an answer, or you think a post of yours was taken down by mistake,
+        <a href="/contact">write to us</a>. Every message gets a reference number.</p>`
+          : ""
+      }`,
   },
   {
     id: "faq-anonymity",
@@ -3634,7 +3681,7 @@ const FAQ_SECTIONS = [
           a name.</li>
         <li>educhan doesn't save IP addresses, the numbers that identify an internet
           connection. They aren't written to its logs or its database, and posts aren't
-          stored with one. When you post, ask for a badge code or start the
+          stored with one. When you post, report a post, ask for a badge code or start the
           <a href="#faq-check">anti-spam check</a>, the server holds your IP address in its
           memory, and only there, so it can stop anyone doing any of these too often. For a
           newer (IPv6) address it holds only the first part, the part that names your home or
@@ -3770,14 +3817,14 @@ const FAQ_SECTIONS = [
     question: "What is the anti-spam check?",
     answer: `
       <p>On sites that have it switched on, your browser solves a small maths puzzle before
-        each post goes, and before it asks for a badge code. You don't have to do anything:
-        the puzzle starts when you move into a box to write in, quote a post or attach an
-        image, and usually takes a few seconds, while you write. That costs a person almost
-        nothing, and slows down a program that posts over and over. If the puzzle hasn't
-        finished when you press the button, the button says <strong>Checking…</strong>
-        until it has.</p>
+        each post or report goes, and before it asks for a badge code. You don't have to do
+        anything: the puzzle starts when you move into a box to write in, quote a post, attach
+        an image or press <strong>Report</strong>, and usually takes a few seconds, while you
+        write or choose. That costs a person almost nothing, and slows down a program that does
+        it over and over. If the puzzle hasn't finished when you press the button, the button
+        says <strong>Checking…</strong> until it has.</p>
       <p>The puzzle comes from educhan itself, not from Google or any other company, and no
-        cookie is set for it. Each answer is used once, for one post or one code request. So
+        cookie is set for it. Each answer is used once, for one post, report or code request. So
         that it can't be used twice, the server keeps a scrambled fingerprint of the puzzle for
         a day or so, which holds nothing about you or what you wrote. Posts with the
         <a href="#faq-badge">verified badge</a> skip the check.</p>`,
@@ -3856,7 +3903,9 @@ const FAQ_SECTIONS = [
           the board's archive, where it can still be read and linked to but takes no
           replies. After the number of days the archive page shows, it's removed and
           deleted. A thread with a post still waiting for a moderator is removed on time
-          too, but kept out of sight until they've decided, and deleted after that.</li>
+          too, but kept out of sight until they've decided, and deleted after that. Posts a
+          moderator took down are kept out of sight for longer
+          (<a href="#faq-report">why, and how long</a>).</li>
       </ul>`,
   },
   {
@@ -5160,12 +5209,12 @@ function reportEndHTML(title, words, more = "") {
 
 // reportSentHTML thanks the reader and says what happens to the post, without
 // promising a time. A reader who wants an answer is sent to the contact page, on
-// a site that has one: the footer links it there.
+// a site that has one.
 function reportSentHTML(sent, category, hidden) {
   const next = hidden
     ? hiddenWords(sent)
     : "A moderator will look at this post as soon as they can. It stays up until then.";
-  const contact = document.querySelector('.site-footer a[href="/contact"]')
+  const contact = hasContactPage()
     ? `
       <p>We can't reply to a report, because we don't know who sent it. If you want an answer,
         <a href="/contact" target="_blank" rel="noopener">write to us<span class="sr-only"> (opens

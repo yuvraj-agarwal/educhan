@@ -1,11 +1,13 @@
 package app
 
 import (
+	"fmt"
 	"io/fs"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // These tests hold the reader's half of reports in the page: the button every
@@ -216,7 +218,7 @@ func TestTheThankYouSaysWhatHappensNext(t *testing.T) {
 		"A moderator will look at this post as soon as they can. It stays up until then.",
 		"hidden ? hiddenWords(sent) :",
 		"${REPORT_HELPLINES.has(category) ? HELPLINES_HTML : DANGER_HTML}",
-		`document.querySelector('.site-footer a[href="/contact"]')`,
+		"hasContactPage() ?",
 		`We can't reply to a report, because we don't know who sent it. If you want an answer, <a href="/contact" ` +
 			`target="_blank" rel="noopener">write to us<span class="sr-only"> (opens in a new tab)</span></a>. Every message ` +
 			`gets a reference number.`,
@@ -294,5 +296,113 @@ func TestAReportsRefusalsAreAboutTheReport(t *testing.T) {
 		"button.focus();")
 	if strings.Contains(refused, "checked") || strings.Contains(refused, "reportFormHTML") {
 		t.Error("a refused report loses the reason the reader chose")
+	}
+}
+
+// faqEntry is one question of the FAQ with its answer, as app.js has it.
+func faqEntry(t *testing.T, id string) string {
+	t.Helper()
+	faq := jsBlock(t, appScript(t), "const FAQ_SECTIONS = [", "];")
+	_, entry, found := strings.Cut(faq, "\n    id: \""+id+"\",\n")
+	if !found {
+		t.Fatalf("the FAQ has no question %q", id)
+	}
+	entry, _, _ = strings.Cut(entry, "\n    id: \"")
+	return squash(withoutComments(entry))
+}
+
+// The FAQ says what a report saves and what it does to the post, and how long a
+// post is kept once a moderator has removed it, with the server's own numbers
+// and in the words the reader presses.
+func TestTheFAQSaysWhatAReportDoes(t *testing.T) {
+	inDays := func(d time.Duration) string { return fmt.Sprintf("%d days", int(d/day)) }
+	answer := faqEntry(t, "faq-report")
+	about := regexp.MustCompile(`\{ category: "` + aboutMe + `", name: "([^"]*)" \},`).FindStringSubmatch(appScript(t))
+	if about == nil {
+		t.Fatal("the page has no words for a report by somebody the post is about")
+	}
+	if hiddenByReports != 5 {
+		t.Errorf("reports hide %d posts at most, and the FAQ says five", hiddenByReports)
+	}
+	for _, want := range []string{
+		"Press <strong>Report</strong>",
+		"Which post it was, the reason you picked, how often it was reported for that, and since when it has been waiting.",
+		"Until then it stays up, however many people report it.",
+		"a post you report as <strong>" + about[1] + "</strong> is usually hidden at once,",
+		"At most five posts are hidden that way at a time, and one that a moderator puts back isn't hidden that way again.",
+		"kept out of sight for " + inDays(removedKeptFor) + ",",
+		"For the first " + inDays(undoFor) + " any moderator can put it back;",
+	} {
+		if !strings.Contains(answer, want) {
+			t.Errorf("the FAQ's answer on reports does not say %q", want)
+		}
+	}
+	for _, said := range regexp.MustCompile(`\d+\s+days`).FindAllString(answer, -1) {
+		if said != inDays(removedKeptFor) && said != inDays(undoFor) {
+			t.Errorf("the FAQ's answer on reports says %q, which is none of the server's times", said)
+		}
+	}
+	if promise := regexp.MustCompile(`(?i)\bwithin\b|\bhours?\b|\bminutes?\b`).FindString(answer); promise != "" {
+		t.Errorf("the FAQ says when a report will be read: %q", promise)
+	}
+
+	// The rest of what the site says about itself knows of reports too.
+	for id, wants := range map[string][]string{
+		"faq-checks":    {`you can <a href="#faq-report">report</a> a post that breaks them`},
+		"faq-anonymity": {`When you post, report a post, ask for a badge code or start the <a href="#faq-check">anti-spam check</a>, the server holds your IP address`},
+		"faq-threads":   {`Posts a moderator took down are kept out of sight for longer (<a href="#faq-report">why, and how long</a>)`},
+	} {
+		for _, want := range wants {
+			if entry := faqEntry(t, id); !strings.Contains(entry, want) {
+				t.Errorf("the FAQ's answer %s does not say %q", id, want)
+			}
+		}
+	}
+}
+
+// The rules say how to report a post that breaks them, and nothing on the site
+// still says that it can't be done.
+func TestTheRulesSayHowToReportAPost(t *testing.T) {
+	script := appScript(t)
+	rules := squash(jsFunction(t, script, "renderRules"))
+	for _, want := range []string{
+		"press <strong>Report</strong> on it and pick what's wrong.",
+		`<a href="/faq#faq-report">`,
+		"Moderators can take down posts and whole threads",
+	} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("the rules do not say %q", want)
+		}
+	}
+	if stale := regexp.MustCompile(`(?i)no report button|moderators can (?:still )?delete`).FindString(squash(script)); stale != "" {
+		t.Errorf("the page still says %q", stale)
+	}
+}
+
+// Somebody who wants an answer, or their own post back, is sent to the contact
+// page from the thank-you, the rules and the FAQ alike, on a site that has one.
+func TestTheContactPageIsOfferedWhereThereIsOne(t *testing.T) {
+	script := appScript(t)
+	if got := squash(withoutComments(jsFunction(t, script, "hasContactPage"))); got !=
+		`function hasContactPage() { return Boolean(document.querySelector('.site-footer a[href="/contact"]')); }` {
+		t.Errorf("hasContactPage is %s", got)
+	}
+	for what, source := range map[string]string{
+		"the thank-you":            squash(withoutComments(jsFunction(t, script, "reportSentHTML"))),
+		"the rules":                squash(jsFunction(t, script, "renderRules")),
+		"the FAQ's answer on that": faqEntry(t, "faq-report"),
+	} {
+		before, _, found := strings.Cut(source, `<a href="/contact"`)
+		if !found {
+			t.Errorf("%s does not offer the contact page", what)
+			continue
+		}
+		if at := strings.LastIndex(before, "hasContactPage() ?"); at < 0 || len(before)-at > 400 {
+			t.Errorf("%s offers the contact page on a site that has none: …%s", what, before[max(len(before)-160, 0):])
+		}
+	}
+	// Whatever else links it would be a dead end on a site without the page.
+	if n := strings.Count(script, `href="/contact"`); n != 4 {
+		t.Errorf("app.js names the contact page %d times, want the footer's link it looks for and three links", n)
 	}
 }

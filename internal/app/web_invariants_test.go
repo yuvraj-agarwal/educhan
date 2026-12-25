@@ -3150,7 +3150,9 @@ func TestTheCaptchaFAQSaysWhatThePageDoes(t *testing.T) {
 	answer = answer[strings.Index(answer, "answer: `")+len("answer: `"):]
 	answer = squash(answer[:strings.Index(answer, "`")])
 	for _, want := range []string{
-		"the puzzle starts when you move into a box to write in, quote a post or attach an image,",
+		"before each post or report goes, and before it asks for a badge code.",
+		"the puzzle starts when you move into a box to write in, quote a post, attach an image or press <strong>Report</strong>,",
+		"Each answer is used once, for one post, report or code request.",
 		"If the puzzle hasn't finished when you press the button, the button says <strong>Checking…</strong> until it has.",
 	} {
 		if !strings.Contains(answer, want) {
@@ -3159,6 +3161,9 @@ func TestTheCaptchaFAQSaysWhatThePageDoes(t *testing.T) {
 	}
 	if !strings.Contains(withoutComments(jsFunction(t, script, "insertQuote")), "textarea.focus();") {
 		t.Error("quoting a post no longer moves the focus into the reply box, which is what starts the puzzle")
+	}
+	if !strings.Contains(squash(withoutComments(jsFunction(t, script, "openReport"))), "if (state.site.captcha) { prepareCaptcha(); }") {
+		t.Error("pressing Report no longer starts the puzzle")
 	}
 	if !strings.Contains(submitHandler(t, script), `button.textContent = solving ? "Checking…" : sending;`) {
 		t.Error("the submit handler no longer says Checking… on its button while it waits for the puzzle")
