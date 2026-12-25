@@ -42,7 +42,7 @@
         own browser first, because the chat app may not keep you signed in.</p>
       <p><button type="button" class="btn primary" id="sign-in">Sign in on this device</button></p>
       <p class="muted">You stay signed in until you sign out, or until you haven't opened this
-        page for 30 days. What you decide is recorded with your name, and kept for 90
+        page for 30 days. What you decide is recorded with your name, and kept for 180
         days.</p>
     </section>
 
@@ -55,21 +55,24 @@
     </section>
 
     <section id="view-queue" aria-labelledby="queue-title" hidden>
+      <p class="first"><strong>Is somebody in danger right now? Call the police first.</strong>
+        Then tell whoever sent you your link. Never copy a post or take a picture of it: its
+        board and number are enough.</p>
       <div class="filters" role="group" aria-label="Which posts to show">
         <button type="button" class="btn subtle" id="show-waiting"></button>
-        <button type="button" class="btn subtle" id="show-down"></button>
+        <button type="button" class="btn subtle" id="show-removed"></button>
       </div>
-      <p class="muted" id="kept" hidden>These are hidden from everyone. Each is kept for 14
-        days, in case it has to be put back, and is then deleted for good. If one could be a
-        real threat, or from an adult who is after a child, make sure that whoever sent you
-        your link knows about it before then.</p>
+      <p class="muted" id="kept" hidden>No reader can see these. You can put one back for 14
+        days after it was removed. It is kept for 180 days in all, in case the police ask for
+        it, and after the first 14 only whoever sent you your link can still read it.</p>
       <div class="cards" id="cards"></div>
       <p class="empty" id="nothing" hidden></p>
       <p class="muted" id="rest" hidden></p>
       <p class="muted">Not sure about a post? The <a href="/rules" target="_blank"
         rel="noopener">rules<span class="sr-only"> (opens in a new tab)</span></a> say what
-        isn't allowed on the site. Reading these can be hard, so stop whenever you need to:
-        what you leave stays on the list.</p>
+        isn't allowed on the site. If you still aren't sure, take it down if readers can see
+        it, or leave it here if they can't, and ask whoever sent you your link. Reading these
+        can be hard, so stop whenever you need to: what you leave stays on the list.</p>
     </section>
   </main>
 

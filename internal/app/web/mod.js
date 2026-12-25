@@ -11,85 +11,91 @@
 const REFRESH_MS = 60 * 1000;
 // ANSWER_MS is how long a request may go unanswered before the page gives it up.
 const ANSWER_MS = 20 * 1000;
-// SETTLE_MS is how long the button that publishes or deletes takes no press once
+// SETTLE_MS is how long the button that publishes or removes takes no press once
 // it is drawn: it stands where the button before it stood, and a double press
 // there would otherwise decide the post.
 const SETTLE_MS = 500;
 
 // KINDS is everything a post can wait here for, in the order the page lists it:
 // what can least wait comes first. held is what the content rules kept a post
-// back for, and reported what a reader reported one for, both as the server names
-// them. help is what the site's own rules say to do about it (renderRules in
-// app.js).
+// back for, and reported what a reader reported one for, in the words the reader
+// chose; both are named as the server names them. help is what the site's own
+// rules say to do about it (renderRules in app.js).
 //
-// Rejecting deletes the only copy there is of a held post, and a report to the
-// police needs it, so a threat or an approach to a child that could be real is
-// left where it is, and so is sexual talk with or about one. Taking a post down
-// keeps it.
+// A held post that could be a real threat, or from somebody after a child, or
+// sexual about one, is left where it is: no reader can see it there, and whoever
+// sent the moderator their link finds it there for the police. One that readers
+// can see comes down first.
 const KINDS = [
   {
-    reported: "sexual",
+    reported: "child_abuse",
     urgent: true,
-    name: "Sexual, or about hurting a child",
-    help: "Take it down if it is sexual in any way, even as a joke, or if it is about hurting a child. If a child could be in danger, or somebody could be after one, take it down and then tell whoever sent you your link straight away. Don't copy the post, and don't send it to anyone.",
+    name: "Child abuse, or anything sexual about someone under 18",
+    help: "Stop reading as soon as you see what it is, and don't open any links in it. Take it down, and then tell whoever sent you your link straight away. Give them its board and number, and don't describe it. If somebody is asking for help with something that happened to them, ask whoever sent you your link before you take it down.",
   },
   {
     reported: "threat",
     urgent: true,
-    name: "Threat",
+    name: "A threat to hurt someone",
     help: "Could it be real? Take it down, and then tell whoever sent you your link straight away. Take down a threat that is only a joke too: those break the rules. Leave it up only if it threatens nobody, such as a line from a game or a story.",
   },
   {
     held: "threat",
     urgent: true,
     name: "Threat",
-    help: "Could it be real? Leave it here and tell whoever sent you your link straight away, because rejecting deletes it for good. Reject a threat that is only a joke: those break the rules too. Approve it only if it threatens nobody, such as a line from a game or a story.",
+    help: "Could it be real? Leave it here, where no reader can see it, and tell whoever sent you your link straight away. Reject a threat that is only a joke: those break the rules too. Approve it only if it threatens nobody, such as a line from a game or a story.",
   },
   {
     reported: "self_harm",
     urgent: true,
-    name: "Suicide or self-harm",
-    help: "Leave it up if someone is saying how they feel or asking for help, which is allowed here. If they sound in danger, you can open the thread and answer them with the helplines from the rules. Take it down if it tells someone to hurt or kill themselves, encourages that or an eating disorder, or shows how.",
+    name: "Someone may hurt or kill themselves",
+    help: "Leave it up if somebody is saying how they feel or asking for help, which is allowed here. If they say that it will be soon, call the police and tell whoever sent you your link. You can open the thread and answer them with the helplines from the rules. Take it down if it tells somebody to hurt or kill themselves, praises that or an eating disorder, or shows how.",
+  },
+  {
+    reported: "about_me",
+    urgent: true,
+    name: "It's about me, or pretends to be me",
+    help: "Take it down if the person could be recognised, if it is cruel, or if you can't tell. If it is about their private life, or has a private or fake picture of them, tell whoever sent you your link straight away as well. It can stay if it is plainly about nobody in particular.",
   },
   {
     held: "grooming",
     name: "Grooming",
-    help: "Could someone really be after a child, or is there sexual talk with or about someone under 18? Leave it here and tell whoever sent you your link straight away, because rejecting deletes it for good. Otherwise, reject it if it asks to talk privately or meet, or looks for someone young to talk to or date. Approve it if the words only happen to look like that, such as a question about the age limit for an exam.",
+    help: "Could someone really be after a child, or is there sexual talk with or about someone under 18? Leave it here, where no reader can see it, and tell whoever sent you your link straight away. Otherwise, reject it if it asks to talk privately or meet, or looks for someone young to talk to or date. Approve it if the words only happen to look like that, such as a question about the age limit for an exam.",
+  },
+  {
+    reported: "sexual",
+    name: "Sexual in any other way",
+    help: "Take it down if it is sexual at all, even as a joke. If it is about a real person's private life, or has a private or fake picture of them, tell whoever sent you your link straight away as well. Leave it up if it is biology, medicine or law, in plain words.",
   },
   {
     reported: "contact",
     name: "Asks for contact details, or to talk somewhere else",
-    help: "Take it down if it asks how to reach someone, gives a way to, or asks anyone to talk or meet somewhere else. If it could be an adult who is after a child, tell whoever sent you your link straight away as well.",
+    help: "Take it down if it asks how to reach somebody, gives a way to, such as a number written in words, or asks anyone to talk or meet somewhere else. If it could be someone who is after a child, tell whoever sent you your link straight away as well. Leave it up if it is only about an app.",
   },
   {
     held: "self_harm",
     name: "Self-harm",
-    help: "Reject it if it tells someone to hurt or kill themselves, encourages that or an eating disorder, or shows how. Approve it if someone is saying how they feel or asking for help, which is allowed here.",
-  },
-  {
-    reported: "about_me",
-    name: "About the person who reported it",
-    help: "Somebody says that this is about them. Take it down if it names or describes a real person, or makes fun of one. You don't have to be sure that it is them.",
+    help: "Reject it if it tells somebody to hurt or kill themselves, praises that or an eating disorder, or shows how. Approve it if somebody is saying how they feel or asking for help, which is allowed here. If they say that it will be soon, call the police and tell whoever sent you your link.",
   },
   {
     reported: "personal_info",
-    name: "Personal information",
-    help: "Take it down if it names somebody from real life, or gives anything they could be recognised or found by, such as a phone number, an address, their class or an account on another app. Naming somebody famous is fine.",
+    name: "Shares someone's personal information",
+    help: "Take it down if it names somebody from the writer's own life, or gives a phone number, an address, a class or a username they could be found by. Then tell whoever sent you your link, who can delete it for good. Leave it up if it names a public person about their public work, or who wrote a book.",
   },
   {
     reported: "harassment",
     name: "Bullying or hate",
-    help: "Take it down if it insults, mocks or gangs up on anyone, or attacks people for who they are, such as their religion, race, sex or disability. Leave it up if it only disagrees with somebody.",
+    help: "Take it down if it insults or mocks somebody here, or attacks people for who they are, such as their race, religion, caste, sex, sexuality or disability. Leave it up if it only disagrees strongly, or discusses hate as a subject.",
   },
   {
     reported: "spam",
-    name: "Spam",
-    help: "Take it down if it is an advert, the same thing posted again and again, or junk that fills up a thread. A question that somebody has asked before is fine.",
+    name: "Spam or adverts",
+    help: "Take it down if it sells something, says the same thing again and again, or fills a thread with junk. Leave it up if somebody names a book or a course that helped them.",
   },
   {
     reported: "other",
-    name: "Something else",
-    help: "Check it against the rules, which are linked at the bottom of this page. Take it down if it breaks one. Leave it up if you only disagree with it.",
+    name: "Something else that breaks the rules",
+    help: "Check it against the rules, which are linked at the bottom of this page. Look out for drugs, weapons or stolen things for sale, easy money and fake jobs, fake papers and leaked exams, dangerous dares, and gore that is only meant to shock. If it praises a terrorist attack, take it down and tell whoever sent you your link straight away. Leave it up if you only disagree with it.",
   },
 ];
 
@@ -98,9 +104,10 @@ const KINDS = [
 const OUT_OF_DATE = { name: "New kind", help: "This page is out of date. Reload it to see what to do about this one." };
 
 // DECISIONS is what can be done about a post, by what it waits for (stateOf): to
-// put it up or leave it up, or away with it. kind is a thread or a reply, whole
-// the same with the replies that share its fate, and called the post's name. late
-// is for a post that somebody else decided first.
+// put it up or leave it up, or away with it. back takes the place of up for one
+// that a report has hidden (decisionsFor). kind is a thread or a reply, whole the
+// same with the replies that share its fate, and called the post's name. late is
+// for a post that somebody else decided first.
 const DECISIONS = {
   held: {
     up: {
@@ -112,10 +119,10 @@ const DECISIONS = {
     },
     away: {
       label: "Reject",
-      ask: (kind) => `Delete this ${kind} for good?`,
-      confirm: "Delete it",
+      ask: (kind) => `Keep this ${kind} off the site? You can undo that for 14 days.`,
+      confirm: "Reject it",
       path: (place) => `/api/mod/held/${place}/reject`,
-      done: (called) => `Deleted ${called}.`,
+      done: (called) => `Rejected ${called}. To undo that within 14 days, look under Removed.`,
     },
     late: (called) => `${called} had already been decided.`,
   },
@@ -127,24 +134,31 @@ const DECISIONS = {
       path: (place) => `/api/mod/reports/${place}/keep`,
       done: (called) => `Left up ${called}.`,
     },
+    back: {
+      label: "Put it back",
+      ask: (kind, whole) => `Put back this ${whole} for everyone to read?`,
+      confirm: "Put it back",
+      path: (place) => `/api/mod/reports/${place}/keep`,
+      done: (called) => `Put back ${called}.`,
+    },
     away: {
       label: "Take it down",
       ask: (kind, whole) => `Take down this ${whole}? You can undo that for 14 days.`,
       confirm: "Take it down",
       path: (place) => `/api/mod/reports/${place}/take-down`,
-      done: (called) => `Took down ${called}. To undo that within 14 days, look under Taken down.`,
+      done: (called) => `Took down ${called}. To undo that within 14 days, look under Removed.`,
     },
     late: (called) => `${called} had already been decided.`,
   },
-  down: {
+  removed: {
     up: {
       label: "Put it back",
       ask: (kind, whole) => `Put back this ${whole} for everyone to read?`,
       confirm: "Put it back",
-      path: (place) => `/api/mod/held/${place}/approve`,
+      path: (place) => `/api/mod/held/${place}/put-back`,
       done: (called) => `Put back ${called}.`,
     },
-    late: (called) => `${called} is back already, or is too old to put back.`,
+    late: (called) => `${called} is back already, or it is too late to put it back.`,
   },
 };
 
@@ -154,15 +168,17 @@ const TITLE = document.title;
 // link is the secret of a one-time link the page was opened with, until it is
 // used or is known to be no use.
 let link = "";
-// lookingBack is set while the page lists the posts that were taken down, in
-// place of those that wait for a decision.
+// lookingBack is set while the page lists the posts that were removed, in place
+// of those that wait for a decision.
 let lookingBack = false;
 // asked counts the times the page has asked what to list, so that only the answer
 // to the last is used: an earlier one may still list a post decided since.
 let asked = 0;
 // answer is the newest answer: the posts to list and how many there are of them
-// (total), how many wait in all and how many are taken down.
+// (total), how many wait in all and how many were removed.
 let answer = null;
+// newest is what the newest answer to list it says about the post on each card.
+const newest = new WeakMap();
 
 // call sends one request with the header every request from this page carries
 // (fromModPage in moderators.go), and resolves to the answer's status, which is
@@ -281,7 +297,7 @@ async function signOut() {
 async function refresh(signedOut = "") {
   const mine = ++asked;
   const answers = await Promise.all([
-    call("GET", "/api/mod/held" + (lookingBack ? "?reason=reported" : "")),
+    call("GET", "/api/mod/held" + (lookingBack ? "?reason=removed" : "")),
     call("GET", "/api/mod/reports"),
   ]);
   if (mine !== asked) return;
@@ -304,7 +320,7 @@ async function refresh(signedOut = "") {
     posts: lookingBack ? held.posts : [...reported.posts, ...held.posts].sort((a, b) => rank(a) - rank(b)),
     total: lookingBack ? held.total : reported.total + held.total,
     waiting: Object.values(held.by_reason).reduce((sum, n) => sum + n, reported.total),
-    down: held.taken_down,
+    removed: held.removed,
   };
   complain("");
   forgetLink();
@@ -322,13 +338,13 @@ async function refresh(signedOut = "") {
 }
 
 function drawCounts() {
-  const { waiting, down } = answer;
+  const { waiting, removed } = answer;
   $("queue-title").textContent = `${waiting || "No"} ${waiting === 1 ? "post" : "posts"} waiting`;
   document.title = waiting ? `(${waiting}) ${TITLE}` : TITLE;
   $("show-waiting").textContent = `Waiting ${waiting}`;
   $("show-waiting").setAttribute("aria-pressed", String(!lookingBack));
-  $("show-down").textContent = `Taken down ${down}`;
-  $("show-down").setAttribute("aria-pressed", String(lookingBack));
+  $("show-removed").textContent = `Removed ${removed}`;
+  $("show-removed").setAttribute("aria-pressed", String(lookingBack));
 }
 
 // bringUpToDate writes what the newest answer says onto the posts on screen, and
@@ -367,7 +383,7 @@ function drawPosts() {
   $("kept").hidden = !lookingBack || posts.length === 0;
   $("nothing").hidden = posts.length > 0;
   $("nothing").textContent = lookingBack
-    ? "Nothing has been taken down in the last 14 days."
+    ? "Nothing has been removed in the last 14 days."
     : "Nothing is waiting. While this page is open, it checks every minute.";
   $("rest").hidden = total === posts.length;
   $("rest").textContent = lookingBack
@@ -375,9 +391,9 @@ function drawPosts() {
     : `Showing ${posts.length} of ${total}. The rest follow as these are decided.`;
 }
 
-// list changes between the posts that wait and the ones that were taken down.
-function list(takenDown) {
-  lookingBack = takenDown;
+// list changes between the posts that wait and the ones that were removed.
+function list(removed) {
+  lookingBack = removed;
   drawCounts();
   $("cards").replaceChildren();
   $("kept").hidden = $("nothing").hidden = $("rest").hidden = $("show-more").hidden = true;
@@ -386,11 +402,17 @@ function list(takenDown) {
 
 /* One post ---------------------------------------------------------------- */
 
-// stateOf is what a post waits for: "held" until it may go up, "reported" while it
-// is up, or "down" once a moderator took it down.
+// stateOf is what a post waits for: "held" until it is decided whether it goes up,
+// "reported" until it is decided whether it stays, or "removed" once somebody
+// has rejected it or taken it down.
 function stateOf(post) {
-  if (!post.held_reason) return "reported";
-  return post.held_reason === "reported" ? "down" : "held";
+  if (post.undo_until) return "removed";
+  return post.held_reason ? "held" : "reported";
+}
+
+function decisionsFor(post) {
+  const decisions = DECISIONS[stateOf(post)];
+  return post.hidden ? { ...decisions, up: decisions.back } : decisions;
 }
 
 // placeOf names a post the way the routes that decide it do.
@@ -404,11 +426,12 @@ function keyOf(post) {
   return `${stateOf(post)}/${placeOf(post)}`;
 }
 
-// kindsOf is why a post is listed, the most serious reason first.
+// kindsOf is why a post is listed, the most serious reason first. There is none
+// for one that was removed with the key when nobody had reported it.
 function kindsOf(post) {
   const find = (what, name) => KINDS.find((kind) => kind[what] === name) ?? OUT_OF_DATE;
-  if (stateOf(post) === "held") return [find("held", post.held_reason)];
-  return post.reports.map(({ category }) => find("reported", category));
+  if (post.reports.length) return post.reports.map(({ category }) => find("reported", category));
+  return post.held_reason === "taken_down" ? [] : [find("held", post.held_reason)];
 }
 
 // rank is a post's place in the list, by the most serious reason it is there for.
@@ -428,7 +451,7 @@ function boardPath(slug) {
 }
 
 function counted(count, one, many) {
-  return `${count} ${count === 1 ? one : many}`;
+  return `${count || "no"} ${count === 1 ? one : many}`;
 }
 
 // since is how long ago something was, going by this device's clock.
@@ -440,32 +463,52 @@ function since(when) {
   return `${Math.floor(minutes / (24 * 60))} days`;
 }
 
-// visibility says whether readers can see a post, and for one that was taken down
-// how long is left to put it back.
+// visibility says whether readers can see a post, and for one that was removed how
+// long is left to put it back.
 function visibility(post) {
   if (stateOf(post) === "held") return "Not on the site yet";
-  if (stateOf(post) === "down") {
-    const days = Math.ceil((new Date(post.deleted_after) - Date.now()) / (24 * 60 * 60 * 1000));
-    return days > 0 ? `Hidden, and kept for ${counted(days, "more day", "more days")}` : "Hidden, and about to be deleted";
+  if (stateOf(post) === "removed") {
+    const days = Math.ceil((new Date(post.undo_until) - Date.now()) / (24 * 60 * 60 * 1000));
+    if (staysOff(post) || days < 1) return "Hidden";
+    return `Hidden. You can put it back for ${counted(days, "more day", "more days")}`;
   }
   if (post.thread_expired) return "No longer on the site";
+  if (post.hidden) return "Hidden until it is decided";
   return post.thread_hidden ? "Hidden with its thread" : "On the site now";
+}
+
+// unseen is whether a post has a picture that the moderator cannot look at: this
+// page shows none yet, and a thread only those of posts that are on the site.
+function unseen(post) {
+  return Boolean(post.attachment) && (stateOf(post) !== "reported" || Boolean(post.hidden));
+}
+
+// staysOff is whether a moderator cannot put a post up.
+function staysOff(post) {
+  return unseen(post) || (stateOf(post) === "removed" && post.thread_expired);
 }
 
 // notesOn is what else to know before deciding about a post.
 function notesOn(post) {
   const state = stateOf(post);
   const notes = [];
-  if (state === "down" && post.thread_expired) {
-    notes.push("Its thread's time on the site is over, so it can't be put back.");
-  } else if (state === "down" && post.thread_hidden && !post.is_op) {
-    notes.push("Its thread was taken down too, so nobody can read it until that is put back as well.");
+  if (state === "removed" && !kindsOf(post).length) {
+    notes.push("Nobody reported this one. Whoever sent you your link removed it, so ask them before you put it back.");
+  }
+  if (post.thread_expired) {
+    notes.push(state === "removed"
+      ? "Its thread's time on the site is over, so it can't be put back."
+      : "Its thread's time on the site is over, so no reader can see it, whatever you decide.");
+  } else if (post.thread_hidden && !post.is_op) {
+    notes.push("Its whole thread is hidden too, so no reader can see it until that is back.");
   }
   if (post.attachment) {
     notes.push("This post has a picture, which this page can't show yet.");
-    if (state === "held") notes.push("You can reject the post, but only whoever sent you your link can approve it.");
-    if (state === "down") notes.push("Only whoever sent you your link can put it back.");
-    if (state === "reported" && !post.thread_hidden && !post.thread_expired) notes.push("Open the thread to see it.");
+    if (unseen(post)) {
+      notes.push(`Only whoever sent you your link can ${state === "held" ? "approve it" : "put it back"}.`);
+    } else if (!post.thread_hidden && !post.thread_expired) {
+      notes.push("Open the thread to see it.");
+    }
   }
   if (post.reports.some(({ count }) => count > 1)) notes.push("One person can report a post more than once.");
   return notes.join(" ");
@@ -475,6 +518,7 @@ function notesOn(post) {
 // lists it: while it waits, it can be reported for something worse, or go out of
 // sight with its thread.
 function fillIn(card, post) {
+  newest.set(card, post);
   const part = (name) => card.querySelector(`.${name}`);
   const button = (what) => card.querySelector(`[data-do="${what}"]`);
   // fill writes a part of the card, and puts it away when there is nothing in it.
@@ -487,13 +531,15 @@ function fillIn(card, post) {
   const kinds = kindsOf(post);
   const open = !post.thread_hidden && !post.thread_expired;
 
-  card.classList.toggle("urgent", state !== "down" && isUrgent(post));
-  card.classList.toggle("up", state === "reported" && open);
+  const up = state === "reported" && open && !post.hidden;
+
+  card.classList.toggle("urgent", state !== "removed" && isUrgent(post));
+  card.classList.toggle("up", up);
   fill("state", visibility(post));
-  const reasons = state === "held"
-    ? kinds.map(({ name }) => name)
-    : kinds.map(({ name }, i) => `${name} (${counted(post.reports[i].count, "report", "reports")})`);
-  fill("reason", `${reasons.join(", ")}:`);
+  const reasons = kinds.map(({ name }, i) => (
+    post.reports.length ? `${name} (${counted(post.reports[i].count, "report", "reports")})` : name
+  ));
+  fill("reason", reasons.length ? `${reasons.join("; ")}:` : "");
 
   let thread = `thread ${post.thread_no}`;
   if (post.is_op) thread = state === "held" ? "a new thread" : `a thread with ${counted(post.replies, "reply", "replies")}`;
@@ -501,7 +547,7 @@ function fillIn(card, post) {
   fill("in-thread", thread);
   part("context").hidden = !open;
   // A reply that is on the site is in the thread to be found.
-  part("context").href = `${boardPath(post.board)}thread/${post.thread_no}${state === "reported" && !post.is_op ? `#p${post.no}` : ""}`;
+  part("context").href = `${boardPath(post.board)}thread/${post.thread_no}${up && !post.is_op ? `#p${post.no}` : ""}`;
 
   fill("name", post.name);
   fill("trip", post.tripcode);
@@ -515,9 +561,10 @@ function fillIn(card, post) {
   fill("subject", post.subject);
   fill("words", post.body);
   fill("note", notesOn(post));
-  // What to do about each reason, and nothing about a post that is down already.
-  fill("help", state === "down" ? "" : kinds.map(({ help }) => help).join("\n\n"));
-  button("up").disabled = (state !== "reported" && Boolean(post.attachment)) || (state === "down" && post.thread_expired);
+  // What to do about each reason, and nothing about a post that is removed already.
+  fill("help", state === "removed" ? "" : kinds.map(({ help }) => help).join("\n\n"));
+  for (const choice of part("choose").children) choice.textContent = decisionsFor(post)[choice.dataset.do].label;
+  button("up").disabled = staysOff(post);
 }
 
 // calledOf is what the page calls a post.
@@ -529,32 +576,32 @@ function cardFor(post) {
   const card = $("card").content.firstElementChild.cloneNode(true);
   const part = (name) => card.querySelector(`.${name}`);
   const button = (what) => card.querySelector(`[data-do="${what}"]`);
-  const decisions = DECISIONS[stateOf(post)];
   const place = placeOf(post);
-  const kind = post.is_op ? "thread" : "reply";
-  const whole = post.replies ? `thread and its ${counted(post.replies, "reply", "replies")}` : kind;
 
   card.dataset.key = keyOf(post);
   const heading = card.querySelector("h2");
   heading.id = `post-${place.replaceAll("/", "-")}`;
-  if (!decisions.away) button("away").remove();
+  if (!decisionsFor(post).away) button("away").remove();
   fillIn(card, post);
 
   // Each decision is asked about once more, under the words it is about.
+  let chosen = null;
   let decision = null;
   let askedAt = 0;
   for (const choice of part("choose").children) {
-    const { label, ask, confirm } = decisions[choice.dataset.do];
-    choice.textContent = label;
     // Which post a button is for, said with its name.
     choice.setAttribute("aria-describedby", heading.id);
     choice.addEventListener("click", () => {
-      decision = choice.dataset.do;
+      const now = newest.get(card);
+      const kind = now.is_op ? "thread" : "reply";
+      const whole = now.replies ? `thread and its ${counted(now.replies, "reply", "replies")}` : kind;
+      chosen = choice;
+      decision = decisionsFor(now)[choice.dataset.do];
       askedAt = performance.now();
-      part("question").textContent = ask(kind, whole);
-      button("confirm").textContent = confirm;
-      button("confirm").classList.toggle("primary", decision === "up");
-      button("confirm").classList.toggle("danger", decision === "away");
+      part("question").textContent = decision.ask(kind, whole);
+      button("confirm").textContent = decision.confirm;
+      button("confirm").classList.toggle("primary", choice === button("up"));
+      button("confirm").classList.toggle("danger", choice === button("away"));
       part("choose").hidden = true;
       part("ask").hidden = false;
       part("question").focus({ preventScroll: true });
@@ -568,14 +615,13 @@ function cardFor(post) {
     if (performance.now() - askedAt < SETTLE_MS) return;
     failed("");
     button("confirm").disabled = button("cancel").disabled = true;
-    const { path, done } = decisions[decision];
-    const { status } = await call("POST", path(place));
+    const { status } = await call("POST", decision.path(place));
     if (status === 401) {
       showSignedOut("");
     } else if (status === 200) {
-      settle(card, done(calledOf(post)));
+      settle(card, decision.done(calledOf(post)));
     } else if (status === 409 || status === 404) {
-      settle(card, decisions.late(calledOf(post)));
+      settle(card, decisionsFor(post).late(calledOf(post)));
     } else {
       button("confirm").disabled = button("cancel").disabled = false;
       failed("That may not have gone through. Check your connection and press again.");
@@ -586,7 +632,7 @@ function cardFor(post) {
     failed("");
     part("ask").hidden = true;
     part("choose").hidden = false;
-    button(decision).focus({ preventScroll: true });
+    chosen.focus({ preventScroll: true });
   });
   return card;
 }
@@ -615,7 +661,7 @@ function keepUp() {
 }
 
 $("show-waiting").addEventListener("click", () => list(false));
-$("show-down").addEventListener("click", () => list(true));
+$("show-removed").addEventListener("click", () => list(true));
 $("show-more").addEventListener("click", () => {
   $("cards").replaceChildren();
   drawPosts();

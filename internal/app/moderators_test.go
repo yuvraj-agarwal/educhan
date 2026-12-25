@@ -1273,9 +1273,10 @@ func TestTheModeratorsPageFitsTogether(t *testing.T) {
 	if n := strings.Count(block, "    help: "); n != len(order) {
 		t.Errorf("%d of the %d kinds in mod.js say what to do", n, len(order))
 	}
-	// Rejecting deletes the only copy of a post, and the police may need one of
-	// these two, so what the page says of them starts with leaving it there. A
-	// post on the site is taken down first, which keeps it, and then passed on.
+	// The police may need one of these two, and only whoever holds the key can
+	// see to that, so what the page says of them starts with leaving the post
+	// where they will find it. One on the site is taken down first, and then
+	// passed on.
 	about := func(kind string) string {
 		t.Helper()
 		return jsBlock(t, block, "    "+kind+",\n", "  },")
@@ -1284,11 +1285,11 @@ func TestTheModeratorsPageFitsTogether(t *testing.T) {
 		holdThreat:   "Could it be real?",
 		holdGrooming: "Could someone really be after a child, or is there sexual talk with or about someone under 18?",
 	} {
-		if about := about(`held: "` + reason + `"`); !strings.Contains(about, serious+" Leave it here and tell whoever sent you your link straight away, because rejecting deletes it for good. ") {
+		if about := about(`held: "` + reason + `"`); !strings.Contains(about, serious+" Leave it here, where no reader can see it, and tell whoever sent you your link straight away. ") {
 			t.Errorf("mod.js does not open with leaving a post held for %q where it is, after %q:\n%s", reason, serious, about)
 		}
 	}
-	for _, category := range []string{"sexual", "threat", "contact"} {
+	for _, category := range []string{"child_abuse", "threat", "about_me", "sexual", "contact"} {
 		about := about(`reported: "` + category + `"`)
 		down, tell := strings.Index(about, "ake it down"), strings.Index(about, "tell whoever sent you your link straight away")
 		if down < 0 || tell < down {
@@ -1296,7 +1297,12 @@ func TestTheModeratorsPageFitsTogether(t *testing.T) {
 		}
 	}
 
-	// Each decision goes to a route there is, and each route has one.
+	// Each decision goes to a route there is, and each route has one. None is said
+	// to delete anything, because nothing a moderator does deletes a post.
+	decisions := jsBlock(t, script, "const DECISIONS = {", "};")
+	if found := regexp.MustCompile(`(?i)delet\w*|for good`).FindString(decisions); found != "" {
+		t.Errorf("mod.js says %q of a decision, and a moderator deletes nothing:\n%s", found, decisions)
+	}
 	routes, err := os.ReadFile("app.go")
 	if err != nil {
 		t.Fatal(err)
@@ -1305,14 +1311,14 @@ func TestTheModeratorsPageFitsTogether(t *testing.T) {
 	for _, match := range regexp.MustCompile(`"POST /api/mod/(held|reports)/\{slug\}/\{no\}/\{post\}/([\w-]+)"`).FindAllStringSubmatch(string(routes), -1) {
 		there = append(there, match[1]+" "+match[2])
 	}
-	for _, match := range regexp.MustCompile("`/api/mod/(held|reports)/\\$\\{place\\}/([\\w-]+)`").FindAllStringSubmatch(jsBlock(t, script, "const DECISIONS = {", "};"), -1) {
+	for _, match := range regexp.MustCompile("`/api/mod/(held|reports)/\\$\\{place\\}/([\\w-]+)`").FindAllStringSubmatch(decisions, -1) {
 		if decision := match[1] + " " + match[2]; !slices.Contains(used, decision) {
 			used = append(used, decision)
 		}
 	}
 	slices.Sort(there)
 	slices.Sort(used)
-	if len(there) != 4 || !slices.Equal(used, there) {
+	if len(there) != 5 || !slices.Equal(used, there) {
 		t.Errorf("mod.js decides through %q; the server's routes are %q", used, there)
 	}
 
@@ -1321,20 +1327,30 @@ func TestTheModeratorsPageFitsTogether(t *testing.T) {
 	}
 }
 
-// Taking a post down can be undone for as long as the server keeps it, and the
-// page says how long that is.
-func TestTheModeratorsPageSaysHowLongAPostCanBePutBack(t *testing.T) {
-	want := fmt.Sprintf("%d days", int(undoFor.Hours()/24))
-	script, page := modPageFile(t, "mod.js"), modPageFile(t, "mod.html")
-	if !strings.Contains(script, want) {
-		t.Errorf("mod.js never says %q", want)
+// The page says how long a moderator can undo a removal, how long a removed post
+// is kept and how long the record of who decided what is, as the server has them.
+func TestTheModeratorsPageSaysHowLongEverythingIsKept(t *testing.T) {
+	inDays := func(d time.Duration) string { return fmt.Sprintf("%d days", int(d/day)) }
+	script, page := withoutComments(modPageFile(t, "mod.js")), modPageFile(t, "mod.html")
+	flat := strings.Join(strings.Fields(page), " ")
+	for _, sentence := range []string{
+		"You can put one back for " + inDays(undoFor) + " after it was removed.",
+		"It is kept for " + inDays(removedKeptFor) + " in all,",
+		"What you decide is recorded with your name, and kept for " + inDays(decisionsKeptFor) + ".",
+	} {
+		if !strings.Contains(flat, sentence) {
+			t.Errorf("mod.html does not say %q", sentence)
+		}
 	}
-	for _, text := range []string{withoutComments(script), page} {
-		for _, said := range regexp.MustCompile(`\d+ days`).FindAllString(text, -1) {
-			// The other two are how long a sign-in lasts and how long the record
-			// is kept, both in mod.html.
-			if said != want && said != "30 days" && said != "90 days" {
-				t.Errorf("the page says %q, and a post is kept for %s", said, want)
+	if !strings.Contains(script, "You can undo that for "+inDays(undoFor)+".") {
+		t.Errorf("mod.js does not say, where it asks, that a removal can be undone for %s", inDays(undoFor))
+	}
+	// A sign-in lasts 30 days, which mod.html says as well.
+	known := []string{inDays(undoFor), inDays(removedKeptFor), inDays(decisionsKeptFor), "30 days"}
+	for _, text := range []string{script, page} {
+		for _, said := range regexp.MustCompile(`\d+\s+days`).FindAllString(text, -1) {
+			if !slices.Contains(known, strings.Join(strings.Fields(said), " ")) {
+				t.Errorf("the page says %q, which is none of %q", said, known)
 			}
 		}
 	}
