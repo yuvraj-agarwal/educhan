@@ -1995,8 +1995,10 @@ curl -s -X POST localhost:8080/api/boards/meta/threads/1/posts/7/approve \
   -H "X-Mod-Key: $MOD_KEY"
 ```
 
-Nothing pages a moderator when a post is held, threats included; the queue has
-to be read.
+The app tells no moderator when a post is held, threats included; the queue has
+to be read. On Google Cloud, `ALERT_EMAILS` has an email sent when one is held,
+one in five minutes at most ([`deploy/README.md` section
+2.11](deploy/README.md#211-held-posts)).
 
 #### The moderators' page
 

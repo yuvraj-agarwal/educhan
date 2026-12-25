@@ -100,6 +100,11 @@ With `DOMAIN=your.domain` in front, the same command also puts the site on
 that domain, behind a load balancer with Cloud Armor, and closes `run.app` to
 the public once the domain answers (section 2.10).
 
+With `ALERT_EMAILS=you@example.com` in front, it also has Google Cloud send an
+email when the content rules hold a post for a moderator. Section 2.11 says how
+to read the held posts, which somebody has to do every day with or without that
+email, and which posts bring none.
+
 It runs builds as a service account of its own (`educhan-build`) rather than
 the project's default build account, so the build grants below are the same in
 every project. The rest of this section is what the script does, step by step.
@@ -225,7 +230,8 @@ gcloud sql instances create educhan-db \
   --tier=db-f1-micro \
   --region="$REGION" \
   --storage-size=10GB \
-  --backup --backup-start-time=05:00 --retained-backups-count=7
+  --backup --backup-start-time=05:00 \
+  --backup-location="$REGION" --retained-backups-count=7
 
 gcloud sql databases create educhan --instance=educhan-db
 
@@ -263,8 +269,8 @@ print nothing about it:
 gcloud sql instances describe educhan-db --format='value(settings.databaseFlags)'
 ```
 
-**Backups.** The three backup flags spell out the backup schedule and how many
-backups are kept, rather than leaning on defaults. The instance keeps a daily
+**Backups.** The four backup flags spell out the schedule, how many backups are
+kept and where, rather than leaning on defaults. The instance keeps a daily
 backup, the last seven of them, so a deleted row can sit in a backup for about a
 week. Each backup starts somewhere in a four-hour window opening at 05:00 UTC,
 after the archive sweeper's run at 03:17 and its one retry (section 2.9), so a
@@ -276,8 +282,26 @@ root README's [Transaction ids, and the nightly
 rewrite](../README.md#transaction-ids-and-the-nightly-rewrite) says why. So move
 none of the three times without the others: section 2.9 says how far the
 schedule may move. On an instance that already has backups on, re-running
-`first-deploy.sh` moves the window to 05:00 and changes nothing else; it leaves
-alone an instance whose backups were turned off.
+`first-deploy.sh` moves the window to 05:00, has the backups made from then on
+kept in `$REGION`, and changes nothing else; it leaves alone an instance whose
+backups were turned off.
+
+The backups are kept in the database's own region, so that what people post
+stays in one place that can be named. Without `--backup-location`, Cloud SQL
+would put them in the multi-region closest to the instance: for `asia-south1`,
+Mumbai, that is `asia`, any of [Google's data centers in
+Asia](https://cloud.google.com/sql/docs/postgres/locations) outside Hong Kong
+and Indonesia. The price is that whatever takes the whole region takes the
+backups with the database, where a multi-region would have kept a copy to
+restore elsewhere. To choose the other way, change `BACKUP_LOCATION` in
+`first-deploy.sh`, since a re-run puts back a place changed only on the
+instance, and correct whatever the site tells people about where their posts are
+kept. A change moves no backup already made: each stays where it is until it is
+dropped, about a week later. This shows where each one is:
+
+```bash
+gcloud sql backups list --instance=educhan-db --format='table(windowStartTime,location)'
+```
 
 Point-in-time recovery is off: `gcloud sql instances create` leaves it off for
 the Enterprise edition, where the Console would have turned it on. It would keep
@@ -1225,6 +1249,118 @@ in between notes it and gives the same order.
 image uploads), the moderators' `mod.` hostname behind Identity-Aware Proxy
 (moderation still uses `EDUCHAN_MOD_KEY` on the main host), and WAF rules,
 which would refuse honest posts about SQL or `<script>` until tuned.
+
+### 2.11 Held posts
+
+The content rules hold a post that may be a threat, a grooming cue or
+encouragement of self-harm. It stays out of sight until a moderator approves or
+deletes it ([Held posts](../README.md#held-posts)), so somebody has to read
+them: every day, and soon after one comes in, because a threat may be meant for
+today.
+
+**Reading them.** In Cloud Shell:
+
+```bash
+gcloud config set project YOUR_PROJECT_ID
+SITE=https://educhan.org   # the run.app address while the site is not on a domain
+MOD_KEY="$(gcloud secrets versions access latest --secret=educhan-mod-key)"
+curl -sS "${SITE}/api/held" -H "X-Mod-Key: ${MOD_KEY}" | python3 -m json.tool --no-ensure-ascii
+```
+
+`"total": 0` in the answer means that nothing is waiting. Otherwise threats come
+first, the oldest at the top, and then the rest. Each post shows its `board`,
+the number of its thread as `thread_no`, its own number as `no`, and why it was
+held as `held_reason`. Put the first three in place of `BOARD`, `THREAD` and
+`POST` in one of these commands. The upper one publishes the post, and the lower
+one deletes it:
+
+```bash
+curl -sS -X POST "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST/approve" -H "X-Mod-Key: ${MOD_KEY}"
+curl -sS -X DELETE "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST" -H "X-Mod-Key: ${MOD_KEY}"
+```
+
+Leave two kinds of post where they are: a threat that may be real, and a post by
+somebody who may really be after a child. Deleting one destroys the only copy,
+and one that waits is hidden from every reader. Report it straight away:
+
+- **If somebody may be in danger now**, call the emergency number, which is
+  [112](https://112.gov.in/about) in India. For a place in another country, call
+  the police there.
+- **If not**, tell the police. In India you can do that at
+  [cybercrime.gov.in](https://cybercrime.gov.in), the Home Ministry's site,
+  which passes each report to the police of the state concerned.
+- **If it is about a child**, tell the local police yourself as well. In India
+  anybody who knows of a sexual offence against a child, or fears one, has to
+  tell them or their Special Juvenile Police Unit ([POCSO
+  Act](https://www.indiacode.nic.in/bitstream/123456789/2079/1/AA2012-32.pdf),
+  section 19).
+
+Tell them what the post says, its board and numbers, and its `created_at`.
+Delete it only when they no longer need it. **Never copy or save a post that
+describes a child sexually**, and open no link in it: collecting such material
+is an offence in itself in India ([IT
+Act](https://www.indiacode.nic.in/bitstream/123456789/13116/1/it_act_2000_updated.pdf),
+section 67B). Leave it where it is, and ask the police how they want it.
+
+**An email when a post is held.** Without one, nothing tells anyone that a post
+is waiting. To get one, run the script with the addresses to write to, up to 16,
+with a comma and no space between them:
+
+```bash
+ALERT_EMAILS=you@example.com,friend@example.com bash deploy/first-deploy.sh YOUR_PROJECT_ID
+```
+
+Run it in Cloud Shell, which has the part of `gcloud` that this needs (`gcloud
+beta`). The script makes an alert policy in Cloud Monitoring, which watches the
+service's log for the line that a held post leaves, and a notification channel
+for each address. Later runs without `ALERT_EMAILS` leave them as they are. A
+run with it sets them again, and the list it is given is the whole list: an
+address that is no longer on it gets no more emails, and its channel is deleted.
+
+The email comes from `alerting-noreply@google.com`. Look in the spam folder for
+the first one, and have a group address accept mail from that sender. It says
+that a post is waiting and may be a threat, and links to this section. It has
+none of the post's words, because the log it goes by has none. It cannot say
+which rule held the post either: the site does not log that.
+
+It does not take the place of reading the held posts every day:
+
+- **One email in five minutes at most**, the shortest wait Google allows, and
+  none later for a post that was held in between. So read them again five
+  minutes after an email came.
+- **20 emails a day at most.** After that nothing comes until Google starts its
+  count again, however many posts are held.
+- **No reminder.** A post that nobody reads is not mentioned twice.
+
+Give a new alert a few minutes to start, then try it once. This logs a line like
+the one that a held post leaves, in a log of its own, and makes no post:
+
+```bash
+gcloud logging write educhan-alert-test '{"msg":"request","method":"POST","path":"/alert-test","status":202}' \
+  --payload-type=json --monitored-resource-type=cloud_run_revision \
+  --monitored-resource-labels=project_id=YOUR_PROJECT_ID,service_name=educhan,configuration_name=educhan,revision_name=alert-test,location=asia-south1
+```
+
+Put a volunteer's address on the list only if they agree to it. The script keeps
+the addresses in this Google Cloud project alone. One that is taken off the list
+is deleted with its channel, but the project's audit log can still show it for
+400 days, and that log cannot be switched off.
+
+To stop the emails, delete what the script made. The policy goes first, because
+Google does not delete a channel that a policy still uses:
+
+```bash
+for policy in $(gcloud monitoring policies list --filter='userLabels.educhan="held-posts"' --format='value(name)'); do
+  gcloud monitoring policies delete "$policy" --quiet
+done
+for channel in $(gcloud beta monitoring channels list --filter='userLabels.educhan="held-posts"' --format='value(name)'); do
+  gcloud beta monitoring channels delete "$channel" --quiet
+done
+```
+
+It costs nothing for now: Google says that it will not charge for alerts before
+1 September 2027, and lists well under a dollar a month for one like this after
+that ([prices](https://cloud.google.com/products/observability/pricing)).
 
 ---
 
