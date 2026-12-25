@@ -175,7 +175,7 @@ func (a *App) WarnServingSettings() {
 		a.log.Warn("EDUCHAN_REVEALS_ENABLED is set without EDUCHAN_VERIFY_SECRET; the mutual reveal stays off")
 	}
 	if !a.captchaEnabled() {
-		a.log.Warn("EDUCHAN_CAPTCHA_SECRET is unset; posts and verification code requests need no captcha")
+		a.log.Warn("EDUCHAN_CAPTCHA_SECRET is unset; posts, reports and verification code requests need no captcha")
 	}
 }
 

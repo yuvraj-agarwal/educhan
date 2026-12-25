@@ -101,8 +101,8 @@ type Config struct {
 	RevealsEnabled bool
 	// CaptchaSecret keys the captcha: the signature on every challenge, and on
 	// the key each one is made from. An empty secret switches the captcha off,
-	// so posts and code requests need none. It must be the same on every
-	// instance, since any of them may check an answer another issued, and
+	// so posts, reports and code requests need none. It must be the same on
+	// every instance, since any of them may check an answer another issued, and
 	// rotating it only invalidates the challenges out at the time.
 	CaptchaSecret string
 	// CaptchaWork is the work a challenge asks of the browser at the base

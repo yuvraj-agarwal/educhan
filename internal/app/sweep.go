@@ -127,8 +127,8 @@ type SweepReport struct {
 	// belongs here.
 	Credentials int
 	// SpentCaptchas is how many spent captcha answers past their day the
-	// sweep deleted: the ones no later post or code request came along to
-	// prune.
+	// sweep deleted: the ones no later post, report or code request came
+	// along to prune.
 	SpentCaptchas int
 	// Reveals is how many reveals past their day had their sealed names
 	// dropped.
@@ -304,10 +304,11 @@ func (a *App) sweep(ctx context.Context, asOf time.Time, batch int) (SweepReport
 	// less, or none (spentPruneTimeout says why). The rewrite leaves
 	// captcha_spent alone, and the sweep runs no vacuum on it, so a row this
 	// DELETE takes out stays in the table's file, transaction id and all,
-	// until its space there is written over. Paired by that id with the post
-	// or code request beside it, a row there, live or not, shows only that
-	// that request carried an answer, as every post without a badge and every
-	// code request does while the captcha is on (the README's "Captcha").
+	// until its space there is written over. Paired by that id with the post,
+	// report or code request beside it, a row there, live or not, shows only
+	// that that request carried an answer, as every post without a badge,
+	// every report and every code request does while the captcha is on (the
+	// README's "Captcha").
 	bound := a.cfg.spentPruneBound()
 	deadline := time.Now().Add(bound)
 	if ctx.Err() != nil {

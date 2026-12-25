@@ -25,7 +25,7 @@ var (
 // hasBadgedPost is the SQL for "this person has a post in this thread that
 // carries their badge", which every step but closing and declining asks of
 // whoever it is about: a reveal is between two people whose posts the other has
-// read. A post a moderator deletes takes its author's place in a reveal with
+// read. A post a moderator removes takes its author's place in a reveal with
 // it, and one held for a moderator gives its author none: an ID open to a reveal
 // with no post to show for it would tell the thread that something is held. The
 // arguments are the SQL for the thread and for the poster ID.
