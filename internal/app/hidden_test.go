@@ -343,3 +343,32 @@ func TestReportsAtOnceHideFivePostsAtMost(t *testing.T) {
 		t.Errorf("%d threads were hidden, want %d, which is to be 5", hidden, hiddenByReports)
 	}
 }
+
+// A report that arrives while another is taking the last free place waits, and
+// then finds it taken. The first is played by hand, and so is always the one
+// that gets it.
+func TestAReportFindsTheLastPlaceJustTaken(t *testing.T) {
+	h := modServer(t)
+	h.addBoard("last")
+	for i := range hiddenByReports - 1 {
+		if !h.aboutMe("last", h.createThread("last", "", "", fmt.Sprintf("thread %d", i)).No) {
+			t.Fatalf("report %d hid nothing", i+1)
+		}
+	}
+	first := h.createThread("last", "", "", "reported first")
+	second := h.createThread("last", "", "", "reported a moment later")
+
+	pid, release := h.played(`WITH turn AS (SELECT pg_advisory_xact_lock($1))
+		UPDATE posts SET held_at = now(), held_reason = $2 FROM turn WHERE no = $3`,
+		int64(hideReportedLockID), heldReported, first.No)
+	hidden := make(chan any, 1)
+	go func() {
+		_, out := h.report("last", second.No, "about_me")
+		hidden <- out["hidden"]
+	}()
+	h.waitForSpends(pid, 1)
+	release()
+	if got := <-hidden; got != false || !h.shows("last", second.ThreadNo, second.No) {
+		t.Errorf("the report was told that its post is hidden: %v; want no, with the post still up", got)
+	}
+}

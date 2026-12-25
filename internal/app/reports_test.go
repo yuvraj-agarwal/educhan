@@ -133,7 +133,8 @@ func TestWhatAPostCanBeReportedFor(t *testing.T) {
 }
 
 // Any reader can report a post, and a moderator then finds it on a list, the
-// most serious first, with why it was reported and how often.
+// most serious first and the longest waiting before the others, with why it was
+// reported and how often.
 func TestAReportPutsAPostInFrontOfTheModerators(t *testing.T) {
 	h := modServer(t)
 	h.addBoard("rep", "two")
@@ -151,17 +152,17 @@ func TestAReportPutsAPostInFrontOfTheModerators(t *testing.T) {
 	}
 
 	h.reported("rep", second.No, "other")
+	h.reported("two", elsewhere.No, "threat")
 	h.reported("rep", first.No, "spam")
 	h.reported("rep", thread.No, "harassment")
 	h.reported("rep", first.No, "spam", "threat")
-	h.reported("two", elsewhere.No, "threat")
 	h.reported("rep", third.No, "child_abuse")
 
 	place := fmt.Sprintf("/rep/%d/", thread.ThreadNo)
 	want := []string{
 		fmt.Sprintf("%s%d child_abuse:1", place, third.No),
-		fmt.Sprintf("%s%d threat:1 spam:2", place, first.No),
 		fmt.Sprintf("/two/%d/%d threat:1", elsewhere.ThreadNo, elsewhere.No),
+		fmt.Sprintf("%s%d threat:1 spam:2", place, first.No),
 		fmt.Sprintf("%s%d harassment:1", place, thread.No),
 		fmt.Sprintf("%s%d other:1", place, second.No),
 	}
@@ -175,7 +176,7 @@ func TestAReportPutsAPostInFrontOfTheModerators(t *testing.T) {
 	if op := list.Posts[3]; !op.OP || op.Subject != "a subject" || op.Body != "the opening post" || op.Replies != 4 {
 		t.Errorf("the opening post is listed as %+v, want its subject, its words and its 4 replies", op)
 	}
-	if reply := list.Posts[1]; reply.OP || reply.Subject != "" || reply.Name != "Mira" || reply.Body != "the first reply" || reply.Replies != 0 {
+	if reply := list.Posts[2]; reply.OP || reply.Subject != "" || reply.Name != "Mira" || reply.Body != "the first reply" || reply.Replies != 0 {
 		t.Errorf("a reply is listed as %+v, want its name and its words", reply)
 	}
 	if cc := asha.lastHeader.Get("Cache-Control"); cc != "no-store" {
@@ -827,6 +828,31 @@ func TestAPostLeftUpNeedsThreeMoreReportsOfTheSameReason(t *testing.T) {
 			listed("after a third of one", "spam:3")
 			settle(t, post.No)
 		})
+	}
+}
+
+// A post that was taken down goes on saying what it was reported for when the
+// moderator read it. Reports that were still too few to be shown are not among
+// that.
+func TestATakenDownPostSaysWhatTheModeratorWasShown(t *testing.T) {
+	h := modServer(t)
+	h.addBoard("shown")
+	thread := h.createThread("shown", "", "", "op")
+	post := h.reply("shown", thread.ThreadNo, "", "a reply", false)
+	asha := h.volunteer("Asha")
+	h.reported("shown", post.No, "spam")
+	if status, out := asha.judge("keep", "shown", thread.ThreadNo, post.No); status != http.StatusOK {
+		t.Fatalf("keep: status %d (%v)", status, out)
+	}
+	h.reported("shown", post.No, "spam", "spam", "harassment", "harassment")
+	if got, want := asha.reportLines(), fmt.Sprintf("/shown/%d/%d harassment:2", thread.ThreadNo, post.No); !slices.Equal(got, []string{want}) {
+		t.Fatalf("the list of reports is %q, want %q", got, want)
+	}
+	if status, out := asha.judge("take-down", "shown", thread.ThreadNo, post.No); status != http.StatusOK {
+		t.Fatalf("take down: status %d (%v)", status, out)
+	}
+	if _, q := asha.queue("?reason=removed"); len(q.Posts) != 1 || !slices.Equal(q.Posts[0].Reports, []ReportCount{{"harassment", 2}}) {
+		t.Errorf("the removed posts are %+v, want the one, reported for harassment twice", q.Posts)
 	}
 }
 

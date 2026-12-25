@@ -137,6 +137,21 @@ func TestAPostUnderALegalHoldStaysAsItIs(t *testing.T) {
 	}
 }
 
+// A hold is on one post. What would take that post along is refused, and a reply
+// beside it is deleted as ever.
+func TestALegalHoldLeavesTheRepliesBesideItAlone(t *testing.T) {
+	h := modServer(t)
+	h.addBoard("beside")
+	thread := h.createThread("beside", "", "", "op")
+	held := h.reply("beside", thread.ThreadNo, "", "one under a legal hold", false)
+	other := h.reply("beside", thread.ThreadNo, "", "one beside it", false)
+	h.marked("beside", thread.ThreadNo, held.No)
+	h.modAction(http.MethodDelete, fmt.Sprintf("/api/boards/beside/threads/%d/posts/%d", thread.ThreadNo, other.No))
+	if got := h.storedPosts("beside"); !slices.Equal(got, []int64{thread.No, held.No}) {
+		t.Errorf("the board has %v, want %v", got, []int64{thread.No, held.No})
+	}
+}
+
 // A hold is on a post of the board and the thread that the request names, and
 // the log says where it was placed and lifted.
 func TestALegalHoldIsPlacedWhereItSays(t *testing.T) {
@@ -379,6 +394,27 @@ func TestTheRecordKeepsWhatWasDecidedAboutAPostUnderALegalHold(t *testing.T) {
 	sweep("with the hold lifted")
 	if got := h.storedPosts("paper"); !slices.Equal(got, []int64{thread.No, held.No, free.No}) {
 		t.Errorf("the board has %v, want all three posts, whose own time is not over", got)
+	}
+}
+
+// A hold that arrives while its post is being deleted waits, and then answers
+// that there is no such post: whoever places it has to know that nothing was
+// kept. The deletion is played by hand, and so always comes first.
+func TestALegalHoldFindsItsPostJustDeleted(t *testing.T) {
+	h := modServer(t)
+	h.addBoard("gone")
+	thread := h.createThread("gone", "", "", "op")
+	reply := h.reply("gone", thread.ThreadNo, "", "a reply", false)
+	pid, release := h.played(`DELETE FROM posts WHERE no = $1`, reply.No)
+	placed := make(chan int, 1)
+	go func() {
+		status, _ := h.legalHold(http.MethodPost, "gone", thread.ThreadNo, reply.No)
+		placed <- status
+	}()
+	h.waitForSpends(pid, 1)
+	release()
+	if status := <-placed; status != http.StatusNotFound {
+		t.Errorf("a legal hold on a post that was being deleted: status %d, want 404", status)
 	}
 }
 
