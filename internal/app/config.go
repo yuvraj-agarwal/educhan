@@ -92,6 +92,10 @@ type Config struct {
 	// MailDev allows the development sender while verification is on. It is
 	// for local work only: in production stdout is the log.
 	MailDev bool
+	// RevealsEnabled switches the mutual reveal on. It is off unless set, and
+	// does nothing without VerifySecret: a reveal is between two people who
+	// each hold a badge.
+	RevealsEnabled bool
 	// CaptchaSecret keys the captcha: the signature on every challenge, and on
 	// the key each one is made from. An empty secret switches the captcha off,
 	// so posts and code requests need none. It must be the same on every
@@ -201,6 +205,9 @@ func ConfigFromEnv() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.MailDev, err = envBool("EDUCHAN_MAIL_DEV"); err != nil {
+		return Config{}, err
+	}
+	if cfg.RevealsEnabled, err = envBool("EDUCHAN_REVEALS_ENABLED"); err != nil {
 		return Config{}, err
 	}
 	if cfg.VerifyCodeTTL, err = envDuration("EDUCHAN_VERIFY_CODE_TTL", defaultVerifyCodeTTL); err != nil {
