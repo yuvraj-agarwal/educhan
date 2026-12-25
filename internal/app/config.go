@@ -40,6 +40,9 @@ type Config struct {
 	ThreadCooldown time.Duration
 	PostCooldown   time.Duration
 	UploadCooldown time.Duration
+	// ReportCooldown is the minimum interval between two reports of posts from
+	// the same client, whatever they are about. Zero disables the check.
+	ReportCooldown time.Duration
 	// RefusalLimit is how many posts the content rules may send back to one
 	// client in a minute before its posts are answered 429 without being
 	// checked, until the minute is up. Zero disables the check.
@@ -92,10 +95,14 @@ type Config struct {
 	// MailDev allows the development sender while verification is on. It is
 	// for local work only: in production stdout is the log.
 	MailDev bool
+	// RevealsEnabled switches the mutual reveal on. It is off unless set, and
+	// does nothing without VerifySecret: a reveal is between two people who
+	// each hold a badge.
+	RevealsEnabled bool
 	// CaptchaSecret keys the captcha: the signature on every challenge, and on
 	// the key each one is made from. An empty secret switches the captcha off,
-	// so posts and code requests need none. It must be the same on every
-	// instance, since any of them may check an answer another issued, and
+	// so posts, reports and code requests need none. It must be the same on
+	// every instance, since any of them may check an answer another issued, and
 	// rotating it only invalidates the challenges out at the time.
 	CaptchaSecret string
 	// CaptchaWork is the work a challenge asks of the browser at the base
@@ -188,6 +195,9 @@ func ConfigFromEnv() (Config, error) {
 	if cfg.UploadCooldown, err = envDuration("EDUCHAN_UPLOAD_COOLDOWN", 15*time.Second); err != nil {
 		return Config{}, err
 	}
+	if cfg.ReportCooldown, err = envDuration("EDUCHAN_REPORT_COOLDOWN", 5*time.Second); err != nil {
+		return Config{}, err
+	}
 	if cfg.RefusalLimit, err = envCount("EDUCHAN_REFUSAL_LIMIT", defaultRefusalLimit); err != nil {
 		return Config{}, err
 	}
@@ -201,6 +211,9 @@ func ConfigFromEnv() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.MailDev, err = envBool("EDUCHAN_MAIL_DEV"); err != nil {
+		return Config{}, err
+	}
+	if cfg.RevealsEnabled, err = envBool("EDUCHAN_REVEALS_ENABLED"); err != nil {
 		return Config{}, err
 	}
 	if cfg.VerifyCodeTTL, err = envDuration("EDUCHAN_VERIFY_CODE_TTL", defaultVerifyCodeTTL); err != nil {

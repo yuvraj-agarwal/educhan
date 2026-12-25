@@ -27,14 +27,16 @@ func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleSite reports the server's posting settings: whether images are
-// accepted, how large one may be, and whether posting needs the captcha. It
-// answers every caller the same way and reads nothing from the request, so it
-// says nothing about who is asking, and asking tells the server nothing either.
+// accepted, how large one may be, whether posting needs the captcha, and
+// whether the mutual reveal is on. It answers every caller the same way and
+// reads nothing from the request, so it says nothing about who is asking, and
+// asking tells the server nothing either.
 func (a *App) handleSite(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, Site{
 		Uploads:        a.cfg.UploadsEnabled,
 		MaxUploadBytes: a.cfg.MaxUploadBytes,
 		Captcha:        a.captchaEnabled(),
+		Reveals:        a.revealsEnabled(),
 	})
 }
 
@@ -152,6 +154,17 @@ func (a *App) writeThread(w http.ResponseWriter, r *http.Request, board Board, n
 	if err != nil {
 		a.fail(w, r, err, "could not load thread")
 		return
+	}
+	if a.revealsOffered(board) {
+		// Part of the thread rather than a request of its own, which only
+		// browsers with a badge would have a reason to make: every reader asks
+		// for the same thing, so nothing in the request says who holds one.
+		open, err := a.openReveals(r.Context(), detail.Thread)
+		if err != nil {
+			a.fail(w, r, err, "could not load thread")
+			return
+		}
+		detail.Reveal = &ThreadReveal{Open: open}
 	}
 	writeJSON(w, http.StatusOK, detail)
 }
@@ -417,14 +430,12 @@ func (a *App) refuseContent(w http.ResponseWriter, r *http.Request, clientKey st
 		tooQuickly(w, "posting", wait)
 		return contentVerdict{}, false
 	}
-	select {
-	case postReaders <- struct{}{}:
-	case <-r.Context().Done():
-		a.fail(w, r, r.Context().Err(), "could not check the post")
+	release, ok := a.waitForReader(w, r)
+	if !ok {
 		return contentVerdict{}, false
 	}
 	verdict, wait := func() (contentVerdict, time.Duration) {
-		defer func() { <-postReaders }()
+		defer release()
 		if wait := a.refusals.peek(clientKey); wait > 0 {
 			return contentVerdict{}, wait
 		}
@@ -457,6 +468,30 @@ func (a *App) refuseContent(w http.ResponseWriter, r *http.Request, clientKey st
 		return verdict, false
 	}
 	return verdict, true
+}
+
+// readContent reads the name typed into a mutual reveal by the same rules
+// (revealNameAllowed), waiting its turn among the posts, and reports the
+// verdict, answering only for a client that went away.
+func (a *App) readContent(w http.ResponseWriter, r *http.Request, in contentInput, supportSeen bool) (contentVerdict, bool) {
+	release, ok := a.waitForReader(w, r)
+	if !ok {
+		return contentVerdict{}, false
+	}
+	defer release()
+	return checkContent(in, supportSeen), true
+}
+
+// waitForReader waits for one of postReaders and returns what gives it back,
+// answering for a client that goes away while it waits.
+func (a *App) waitForReader(w http.ResponseWriter, r *http.Request) (release func(), ok bool) {
+	select {
+	case postReaders <- struct{}{}:
+		return func() { <-postReaders }, true
+	case <-r.Context().Done():
+		a.fail(w, r, r.Context().Err(), "could not check the post")
+		return nil, false
+	}
 }
 
 // postReaders is how many posts the content rules read at once. Reading is work
@@ -615,6 +650,14 @@ func (a *App) fail(w http.ResponseWriter, r *http.Request, err error, msg string
 		writeError(w, http.StatusForbidden, "image limit reached")
 	case errors.Is(err, errNotHeld):
 		writeError(w, http.StatusConflict, "post is not held")
+	case errors.Is(err, errNotReported):
+		writeError(w, http.StatusConflict, "post has no report waiting")
+	case errors.Is(err, errRemoved):
+		writeError(w, http.StatusConflict, "post is already removed")
+	case errors.Is(err, errNotRemoved):
+		writeError(w, http.StatusConflict, "post is not removed")
+	case errors.Is(err, errLegalHold):
+		writeError(w, http.StatusConflict, "post is under a legal hold")
 	case errors.Is(err, context.Canceled), errors.Is(r.Context().Err(), context.Canceled):
 		// The client went away; there is nobody left to answer.
 	default:

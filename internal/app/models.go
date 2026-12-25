@@ -44,6 +44,9 @@ type Site struct {
 	// Captcha reports whether an unbadged post, and a verification code
 	// request, need an answer to the captcha (GET /api/captcha).
 	Captcha bool `json:"captcha"`
+	// Reveals reports whether the mutual reveal is switched on here at all.
+	// Which boards offer it is each board's own setting.
+	Reveals bool `json:"reveals"`
 }
 
 // Board is a top-level category threads are posted under.
@@ -66,6 +69,9 @@ type Board struct {
 	ArchiveDays int `json:"archive_days"`
 	// Rules is the board's own rules text, shown alongside the site-wide ones.
 	Rules string `json:"rules"`
+	// Reveals is whether threads here offer the mutual reveal, on a site that
+	// has it switched on (Site.Reveals).
+	Reveals bool `json:"reveals"`
 }
 
 // Post is a single message. Posts are numbered per board ("No. 42"), which is
@@ -94,17 +100,16 @@ type Post struct {
 	Backlinks []PostRef `json:"backlinks"`
 }
 
-// HeldPost is a post the content filter kept back, as the moderator queue
-// shows it: where it would appear, why it was held, and everything a reader
-// would see if it were approved. Subject is the thread's, for an opening post,
-// and empty for a reply.
-type HeldPost struct {
-	Board      string      `json:"board"`
-	ThreadNo   int64       `json:"thread_no"`
-	No         int64       `json:"no"`
-	OP         bool        `json:"is_op"`
-	Reason     string      `json:"held_reason"`
-	CreatedAt  time.Time   `json:"created_at"`
+// QueuedPost is a post as a moderator is shown it, whichever of their lists it
+// is on: where it is or would appear, everything a reader sees of it or would
+// see, and what is worth knowing before deciding it.
+type QueuedPost struct {
+	Board     string    `json:"board"`
+	ThreadNo  int64     `json:"thread_no"`
+	No        int64     `json:"no"`
+	OP        bool      `json:"is_op"`
+	CreatedAt time.Time `json:"created_at"`
+	// Subject is the thread's, for an opening post, and empty for a reply.
 	Subject    string      `json:"subject"`
 	Name       string      `json:"name"`
 	Tripcode   string      `json:"tripcode"`
@@ -112,6 +117,45 @@ type HeldPost struct {
 	Body       string      `json:"body"`
 	Badge      string      `json:"badge"`
 	Attachment *Attachment `json:"attachment"`
+	// Replies is how many published replies an opening post's thread has: they
+	// go out of sight with it and come back with it. It is zero for a reply.
+	Replies int `json:"replies"`
+	// Hidden is set while a report keeps the post out of sight until a moderator
+	// has decided (heldReported).
+	Hidden bool `json:"hidden,omitempty"`
+	// ThreadHidden is set while the post's thread is out of public view with
+	// its opening post, held or taken down, and ThreadExpired once the thread's
+	// days in the archive are over and it is not coming back.
+	ThreadHidden  bool `json:"thread_hidden"`
+	ThreadExpired bool `json:"thread_expired"`
+	// Reports is what readers reported the post for, the most serious first,
+	// and empty for a post nobody reported.
+	Reports []ReportCount `json:"reports"`
+}
+
+// ReportCount is one category a post was reported for and how many reports of
+// it there were. It is not how many people: one can report a post twice.
+type ReportCount struct {
+	Category string `json:"category"`
+	Count    int    `json:"count"`
+}
+
+// HeldPost is a post in the moderator queue: one the content filter kept back,
+// or one that was removed.
+type HeldPost struct {
+	QueuedPost
+	// Reason is what the content filter held the post for, which one that was
+	// rejected keeps, or heldTakenDown for one that readers had seen.
+	Reason string `json:"held_reason"`
+	// RemovedAt is when the post was removed, UndoUntil how long any moderator
+	// can put it back, and DeletedAfter how long it is kept: the first sweep
+	// after that deletes it. All are nil for a post that was not removed.
+	RemovedAt    *time.Time `json:"removed_at,omitempty"`
+	UndoUntil    *time.Time `json:"undo_until,omitempty"`
+	DeletedAfter *time.Time `json:"deleted_after,omitempty"`
+	// LegalHoldSince is when the post was put under a legal hold, for a post
+	// that is under one.
+	LegalHoldSince *time.Time `json:"legal_hold_since,omitempty"`
 }
 
 // ModeratorState is a moderator as whoever holds the moderation key sees them:
@@ -125,10 +169,10 @@ type ModeratorState struct {
 	LinkWaiting bool      `json:"link_waiting"`
 }
 
-// ModAction is one entry of the moderators' record: what became of a held post,
-// when, and by whom, which is empty for the moderation key. Like the log it
-// names the post by its place, and says nothing of its words or of why it was
-// held.
+// ModAction is one entry of the moderators' record: what became of a held or a
+// reported post, when, and by whom, which is empty for the moderation key. Like
+// the log it names the post by its place, and says nothing of its words or of
+// why it was held or reported.
 type ModAction struct {
 	At       time.Time `json:"at"`
 	By       string    `json:"by"`
@@ -193,6 +237,46 @@ type ThreadDetail struct {
 	Thread
 	Board Board  `json:"board"`
 	Posts []Post `json:"posts"`
+	// Reveal is who in the thread is open to a mutual reveal, and is left out
+	// where the reveal is not offered. It is the same for every reader.
+	Reveal *ThreadReveal `json:"reveal,omitempty"`
+}
+
+// ThreadReveal is the public half of a thread's mutual reveals: who has said
+// badge holders may ask them for one, by the ID on their posts there.
+type ThreadReveal struct {
+	Open []string `json:"open"`
+}
+
+// RevealState is what one person's own browser is told about their reveals in
+// a thread. Nobody else's browser can ask for it.
+type RevealState struct {
+	// PosterID is the ID on their badged posts in the thread.
+	PosterID string `json:"poster_id"`
+	// Open is whether they have said they may be asked.
+	Open     bool            `json:"open"`
+	Incoming []RevealRequest `json:"incoming"`
+	Outgoing []RevealRequest `json:"outgoing"`
+	Revealed []Revealed      `json:"revealed"`
+}
+
+// RevealRequest is a request between the browser's owner and PosterID.
+type RevealRequest struct {
+	PosterID string `json:"poster_id"`
+	Badge    string `json:"badge"`
+	// Status is set on a request the owner made: "waiting", "no_answer" or
+	// "withdrawn". A request that was turned down is "waiting" until its day
+	// and "no_answer" after it, exactly as one nobody looked at.
+	Status string    `json:"status,omitempty"`
+	Until  time.Time `json:"until"`
+}
+
+// Revealed is a reveal both people agreed to. Sealed is the other person's name,
+// which only the owner's browser holds the key to; it is absent once Until has
+// passed.
+type Revealed struct {
+	RevealRequest
+	Sealed []byte `json:"sealed,omitempty"`
 }
 
 // BoardIndex is one page of a board's threads, newest bump first.

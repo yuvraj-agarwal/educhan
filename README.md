@@ -7,7 +7,9 @@ educhan is a fast, high-signal imageboard designed for students, researchers, an
 ## Core Features
 
 - **Verified Anonymity** — Students aged 18 and over can optionally verify institutional email domains (`.ac.in`, `.edu`, etc.) to receive a badge naming the institution, never the person. No mail is sent yet: the only mail sender in the repository is a development one, which prints the code and the address to the server's stdout and needs `EDUCHAN_MAIL_DEV=1`, and the deploy script leaves verification switched off
+- **Mutual reveal** — Two badge holders in a thread can agree to show each other, and nobody else, the name they go by, beside the institution on their badges. No contact details are shown. It is off unless a server switches it on, and it needs verification, so it waits for a real mail sender too (see [The mutual reveal](#the-mutual-reveal))
 - **Imageboard-native experience** — Fast, ephemeral threads on topic boards, with no accounts
+- **Report button** — Every post can be reported to the moderators, for one of ten reasons and with nothing to type. Nothing about who reported it is stored or logged (see [Reports](#reports))
 - **One image per post** — JPEG, PNG, WebP or GIF; uploads are off unless a server switches them on
 - **Archive** — Threads that fall off a board stay readable in its archive for a while, then are deleted
 - **Google Cloud native** — Built for scalability and low operational overhead
@@ -21,11 +23,12 @@ educhan is a fast, high-signal imageboard designed for students, researchers, an
 The prototype in this repository implements the imageboard end to end: boards,
 anonymous posting with tripcodes and per-thread poster IDs, one image per post
 (switched off by default), a paginated board index, a catalog view, threads with
-quote links, optional institutional verification, a self-hosted proof-of-work
-captcha, content rules that send back posts with contact details or ID numbers
-and hold possible threats, self-harm encouragement and grooming cues for a
-moderator, a page where volunteer moderators decide those, and key-authenticated
-moderation for the rest. Bans and reports are not built yet.
+quote links, optional institutional verification, a mutual reveal between badge
+holders (switched off by default), a self-hosted proof-of-work captcha, content
+rules that send back posts with contact details or ID numbers and hold possible
+threats, self-harm encouragement and grooming cues for a moderator, a Report
+button on every post, a page where volunteer moderators decide about both, and
+key-authenticated moderation for the rest. Bans are not built yet.
 
 ## Verified Anonymity
 
@@ -115,14 +118,16 @@ poster's entire activity, which is the opposite of what this feature is for.
 
 So the credential is handed to the client once, at the end of the exchange, kept
 in `localStorage`, and sent in an `X-Educhan-Credential` header **only on the
-posts that asked for a badge**. The server reads it from that header and from
-nowhere else — there is no cookie fallback. Two tests hold the line from both
-directions:
+posts that asked for a badge**, and, where the [mutual reveal](#the-mutual-reveal)
+is on, on the three steps of one that somebody else relies on. The server reads
+it from that header and from nowhere else — there is no cookie fallback. Two
+tests hold the line from both directions:
 
 - `TestCredentialIsReadOnlyOnTheBadgePath` parses the package and asserts the
-  call graph: the header is read in exactly one function, that function has
-  exactly one caller (`postBadge`), and that caller has exactly two (the thread
-  and reply handlers). A new handler that reaches for the credential fails here.
+  call graph: the header is read in exactly one function, and that function has
+  exactly two callers: `postBadge`, called by the thread and reply handlers, and
+  `revealStep`, called by the handlers for opening to a reveal, asking for one
+  and agreeing to one. A new handler that reaches for the credential fails here.
 - `TestCredentialHasNoEffectOffTheBadgePath` sends a valid credential with a
   thread and a reply that do not ask for a badge and asserts neither gets one,
   then sends it with a `GET` to each of ten read-only endpoints (verification
@@ -135,9 +140,10 @@ directions:
 
 `GET /api/verify` therefore reports only whether the feature is configured. It
 cannot answer "am I verified?", because answering would mean the credential
-travelling on a request that is not posting a badge. The client already holds
+travelling on a request that does nothing with it. The client already holds
 the credential and reads the label and expiry out of it locally; a credential
-the server has since revoked is discovered on the next post that uses it.
+the server has since revoked is discovered on the next post, or step of a
+reveal, that uses it.
 
 **The trade-off.** `localStorage` is readable by JavaScript running on the
 page, where an `HttpOnly` cookie would not have been. That is the cost of the
@@ -288,8 +294,8 @@ leaves all of these off by default; leave them off.
   rewrite](#transaction-ids-and-the-nightly-rewrite) spells out. But requesting
   a code and confirming one are writes, and each takes a transaction id from the
   counter posts take theirs from. Posts keep theirs beside their `created_at`,
-  and the one write that rewrites a post's row is a moderator's approval of a
-  held post, which gives that post the approval's id and leaves the one it was
+  and a post's row is rewritten only by a moderator's decision, or by a report
+  that hides the post, which gives it a newer id and leaves the one it was
   written with as one more gap. So the ids a request and a confirmation took
   stay missing from the posts' sequence, between the two posts written around
   each. One plain query on `posts`, which needs no superuser and no secret,
@@ -381,8 +387,9 @@ leaves all of these off by default; leave them off.
   credential of its institution carries one between the record's and the post's.
 - Group a poster's requests by their badge. The credential is sent only on
   badged submissions, the posts that display it and the attempts the server
-  refused, so an operator watching the request layer sees it there and on
-  nothing else. On those requests it does identify the credential's stored row.
+  refused, and on opening to, asking for or agreeing to a [mutual
+  reveal](#the-mutual-reveal), so an operator watching the request layer sees it
+  there and on nothing else. On those requests it does identify the credential's stored row.
 - Join the two. There is no foreign key, and no shared column but the badge
   label, between the verification tables and `posts` or `threads`;
   `TestVerificationTablesCannotBeJoinedToPosts` asserts the exact column list of
@@ -400,6 +407,10 @@ leaves all of these off by default; leave them off.
   discloses, and it is not nothing at a small one. To an operator, it narrows
   you to that institution's stored credentials, and, unless you have verified
   again since, to those of them valid on the day you posted.**
+
+The [mutual reveal](#the-mutual-reveal) adds tables of its own, which hold
+poster IDs and the names people chose to show each other, sealed; that section
+says what they give away.
 
 Rotating `EDUCHAN_VERIFY_SECRET` invalidates every credential and orphans every
 uniqueness key, so everyone re-verifies and their old rows match nothing under
@@ -425,12 +436,13 @@ verification replaced.
 The same ids date a verification from the posts' side, and that no rewrite of
 the verification tables can undo. A code request and a confirmation are writes,
 so each takes the next id, and the posts written either side keep theirs, but
-for a held post a moderator approves later: the approval rewrites its row, which
-then carries the approval's id, and the id it was written with becomes one more
-gap. Either way the ids the verification used are missing from the posts'
-sequence for as long as those posts exist. What the sweep below takes away is
-the credential row's own id, the direct link from a row to a time; what the
-posts' gaps still say is the second point under "What that protects, exactly".
+for one that a moderator decides about later, or that a [report](#reports)
+hides: that rewrites its row, which then carries the decision's id or the
+report's, and the id it was written with becomes one more gap. Either way the
+ids the verification used are missing from the posts' sequence for as long as
+those posts exist. What the sweep below takes away is the credential row's own
+id, the direct link from a row to a time; what the posts' gaps still say is the
+second point under "What that protects, exactly".
 
 PostgreSQL keeps statistics about each table too, and two kinds would say more
 than the rows. `ANALYZE`, which autovacuum runs by itself after enough writes,
@@ -694,10 +706,10 @@ What that protects, exactly:
   is still stored; on a day no other credential issued that day is still stored
   at all, the expiry day alone does. Other writes leave gaps too — a spent
   [captcha](#captcha) answer's, just before every post without a badge and every
-  code request while the captcha is on, a moderator's, a refused reply's, the
-  sweep's, autovacuum's on other tables, another database's on the same
-  instance, and a held post's own once a moderator approves it, since the
-  approval rewrites the post's row under its own id — so a gap alone proves
+  report and code request while the captcha is on, the report's own, a
+  moderator's, a refused reply's, the sweep's, autovacuum's on other tables,
+  another database's on the same instance, and a post's own once a moderator's
+  decision or a report has given its row a newer id — so a gap alone proves
   nothing; but a request's gap, a confirmation's within the code's lifetime
   (fifteen minutes by default), then a badged post, is the shape of an issuance,
   and on a quiet instance the gaps are exact. What the rewrite takes away is the
@@ -852,6 +864,88 @@ scoped to `/api/verify` and lives for one code's lifetime: it goes to the
 verification endpoints and nowhere else. It is `HttpOnly`, `SameSite=Lax`, and
 `Secure` whenever the request arrived over TLS. The credential is not a cookie
 at all — see above.
+
+### The mutual reveal
+
+Two people who have met in a thread sometimes want to know who they have been
+talking to. Elsewhere that means moving to another app, on trust, and one of them
+going first. Here both hold a badge, both agree, and neither sees anything before
+the other does. It is **off by default** (`EDUCHAN_REVEALS_ENABLED`), does nothing
+without verification, and is offered per board: the seeded boards where school
+students gather (`/adm/`, `/exam/` and `/adv/`) leave it off, and a new board does
+until a moderator sets `reveals`.
+
+1. **Somebody opens the door.** They say, in one thread, that badge holders may ask
+   them for a reveal. Their badged posts there get a mark everyone can see. Nobody else
+   can be asked.
+2. **Somebody else asks.** They must have posted in the thread with their badge. Their
+   name goes with the request, sealed, and is held back. There is no message, and one ID
+   can ask another once, whatever becomes of it.
+3. **The first person decides.** Agreeing sends theirs, and the one statement that
+   records it releases both. A no looks to the person who asked like no answer.
+
+What each then sees is a name, beside the institution the other's badge already names on
+their posts, and nothing else. No email address is shown, asked for or taken, though the
+badge was issued to one, because an address is a way to go on talking where nobody else
+can see, and educhan has no private channel and should not hand one out.
+
+Every step that shows somebody something needs the credential, a badged post of its
+own in the thread, and `"adult": true`, the sender's own word that they are 18 or
+over: a tick-box, like the badge's, and no check of age. Nothing is sent to anybody
+who is not looking at the thread: no mail, no notification and no list of requests
+elsewhere. A request lapses after three days and what was shown is served for seven
+days after both agree, each run on to the next midnight, UTC.
+
+A name is whatever its owner typed, and educhan cannot check it: the badge proves an
+address at the institution, not whose it is, and the page says so beside the name. It is
+up to 40 characters, letters of any script and the marks names are written with, which
+leaves no room for a number in figures, an `@` or a link. It is also read by the
+[content rules](#content-rules) as a post is, and refused with `422` for what would have
+a post sent back or held; like those rules, that misses things, a username typed as if
+it were a surname among them. Crisis language is answered with where to get help and goes
+on if it is sent again with `"support_seen": true`, as a post does, because K.M.S. can be
+somebody's initials.
+
+A post that is [held for a moderator](#held-posts), hidden by a [report](#reports) or
+[removed](#removed-posts) gives its author no part in a reveal for as long as it is, and
+a thread that is in no public view answers `404` here as it does everywhere.
+
+**What is stored.** Each person's browser makes a P-256 key pair and a random token
+for the thread and keeps both in `localStorage`; **Forget this browser** and **Forget
+this credential** remove them, for every thread. The server is given the public half
+and the token, and stores the token's SHA-256. It seals what one person typed to the
+other's public key (ECDH with a key made for that seal, HKDF-SHA256, AES-256-GCM,
+padded to one length, bound to the board, the thread and both IDs), stores only that,
+and keeps nothing in the clear (`TestRevealKeepsNothingInTheClear`). The
+page opens it with Web Crypto, and looks at its own requests with the token, so the
+credential does not travel for that.
+
+**What an operator can and cannot see.** With the database: which IDs in a thread
+opened to a reveal, which asked which, and whether they agreed. Those are IDs the
+thread already shows, tied to no credential, address or account, and dated only to the
+day they run out, though, as everywhere, the transaction id on a row places it among the
+posts. The request log has a line for each step, as it does for every request: the
+thread, the step and the moment, for as long as the log is kept, and not whose it was.
+Not the names: those take the other person's browser, and an operator who changes
+the page can take them from there. The sealing is done by the server, not the sender's
+browser, because the content rules have to read the name, so **a name does reach the
+server**, over TLS, and a server that has been changed, or that records what it is sent,
+reads it. The request log never carries it. Once a reveal's day has passed the server
+stops serving it, the next [sweep](#the-archive-sweeper) deletes the sealed copies, and
+what is left of them in the table's dead rows, the write-ahead log and backups still
+needs a key only the other browser held.
+
+**What it cannot prevent.** Anyone can type a name that is not theirs, or tick the 18+
+box when they are younger. Anyone can write down or photograph the name they are shown,
+knows from then on whose the other posts under that ID are, and can look a real name up
+elsewhere. A person can verify
+again and come back with a new ID, which can ask again; opening the door is per
+thread and can be closed, by the browser that opened it, whether or not it still holds
+the badge. A [report](#reports) is about a post: there is no way yet to report a name
+somebody was shown, and there should be one before a public site switches this on.
+
+It is limited to 20 steps an hour for each credential, counted per process like the
+[cooldowns](#flood-control).
 
 ## Posting identity
 
@@ -1043,19 +1137,25 @@ replies or its counts), the catalog, the archive, post resolution, or anyone's
 quotes and backlinks. It leaves its thread's reply and image counts,
 `last_post_at` and bump order as they were. It does use up its post number,
 which is taken when the post is stored: the next post on the board skips it, and
-the gap answers `404` exactly as a post a moderator deleted does, until an
-approval fills it. A held opening post holds its whole thread: the thread
+the gap answers `404` exactly as a removed or deleted post's number does, until
+an approval fills it. A held opening post holds its whole thread: the thread
 answers `404`, takes no replies, cannot be stickied or locked, archives nothing
 when it is created, does not count against the board's thread limit, and is
-never archived or swept. An archived thread with a held reply is not deleted by
-the sweep until the reply has been approved or deleted, but it leaves public
-view when it would have been deleted: the sweep that deletes the threads
-archived alongside it sets the thread's `expired_at` instead, and from then on
-it answers `404`, is gone from the archive, post resolution and every quote and
-backlink, and its images answer as a held post's do. How long a thread stays
-readable therefore says nothing about a held post in it. Once its last held
-reply is approved or deleted, the next sweep that finds it past its board's
-`archive_days` deletes it.
+neither archived nor swept while it waits. An archived thread with a held reply
+is not deleted by the sweep while the reply waits, but it leaves public view
+when it would have been deleted: the sweep that deletes the threads archived
+alongside it sets the thread's `expired_at` instead, and from then on it answers
+`404`, is gone from the archive, post resolution and every quote and backlink,
+and its images answer as a held post's do. How long a thread stays readable
+therefore says nothing about a held post in it. Once nothing in it waits any
+longer, the next sweep that finds it past its board's `archive_days` deletes it,
+except for a reply that was rejected ([Removed posts](#removed-posts)).
+
+A moderator approves a held post, which publishes it, or rejects it, which
+[removes](#removed-posts) it and does not delete it. The same two columns keep
+two other kinds of post from readers: `held_reason` is `reported` while a
+[report](#reports) hides a post that no moderator has decided about yet, and
+`taken_down` for a removed post that readers had seen.
 
 A held image stays at its ordinary storage key, and its URL is never published
 while the post is held. Its file answers `404`, with `Cache-Control: no-store`,
@@ -1068,11 +1168,107 @@ images and an expired thread's look alike. Keeping the file out of the public
 namespace altogether, under a quarantine prefix, is not built.
 
 **Never roll back across migration `0009`.** Code from before it does not know
-`held_at`: every held post and held thread — threats, grooming cues,
-self-harm methods — appears in its thread, the index and the catalog, and can
-be replied to. Code from before `0011` does not know `expired_at` either, and
-shows again every archived thread a held reply kept. The rollback warning in
-`deploy/README.md` says the same.
+`held_at`: every held post and held thread — threats, grooming cues, self-harm
+methods — appears in its thread, the index and the catalog, and can be replied
+to. Code from before `0011` does not know `expired_at` either, and shows again
+every archived thread a held reply kept. `deploy/README.md` warns of both. Code
+from before `0020` shows readers no post that was removed or that a report hid,
+since those are held too, but `/mod` lists them with the ones that wait, and
+what is rejected there it deletes for good.
+
+### Reports
+
+Any reader can report any post they can see. **Report**, in the heading of every
+post on a board's index and in a thread, asks for one of ten reasons and has
+nothing to type in. They are listed here the most serious first, as they are on
+the moderators' list:
+
+| Reason | What the reader picks |
+| --- | --- |
+| `child_abuse` | Child abuse, or anything sexual about someone under 18 |
+| `threat` | A threat to hurt someone |
+| `self_harm` | Someone may hurt or kill themselves |
+| `about_me` | It's about me, or pretends to be me |
+| `sexual` | Sexual in any other way |
+| `contact` | Asks for contact details, or to talk somewhere else |
+| `personal_info` | Shares someone's personal information |
+| `harassment` | Bullying or hate |
+| `spam` | Spam or adverts |
+| `other` | Something else that breaks the rules |
+
+Nothing about who sent a report is stored or logged. `reports` has one row for
+each post and reason, with how many reports there were and since when they have
+waited for a moderator. One person can send several, so that is not a number of
+people. The post and the reason are in the request's body, so the request log
+says that somebody sent a report and not about what. With the captcha on, a
+report carries an [answer](#captcha), badge or no badge, and reports have a
+[cooldown](#flood-control) of their own.
+
+**A reported post stays up until a moderator has decided,** however many reports
+there are: whoever could hide a post by reporting it could empty a board. The
+one exception is a post that a reader says is about them, or pretends to be
+them, because what it shows or says of them spreads while it waits. The first
+such report hides the post at once, with its thread if it opened one, until a
+moderator has decided. Five posts at most are hidden that way at any moment
+(`hiddenByReports` in `reports.go`), the opening post of a pinned thread never
+is, and no later report for that reason hides a post, so one that a moderator
+puts back stays up.
+
+[The moderators' page](#the-moderators-page) lists the reported posts, those
+reported for the most serious thing first, and among those the one that has
+waited longest. A moderator leaves a post up or takes it down, and either
+settles every report of it. Left up, one that a report had hidden is back where
+it was, and a reason it was reported for has to be given three more times
+(`reportsToReopen`) before the post is listed for that again, while a new reason
+lists it at once. Taken down, it is [removed](#removed-posts).
+
+When a post starts to wait for a reason, the app logs `report waiting`, once
+until a moderator has decided, with `"urgent": true` for the first four reasons
+in the table and `false` for the rest. The line names neither the post nor the
+reason, and the app itself tells nobody.
+
+### Removed posts
+
+No moderator deletes a post. One that they reject or take down is *removed*:
+`removed_at` is set and the post is held, so it is in no public view, nor is its
+thread if it opened one, and its image is served to the key alone. It waits for
+nobody. Any moderator can read it and put it back for 14 days (`undoFor` in
+`removed.go`), and whoever holds the key for as long as it is kept, which is 180
+days (`removedKeptFor`). The first [sweep](#the-archive-sweeper) after that
+deletes it for good, with its files. It is kept so that a mistake can be put
+right, and so that the police can still be shown a post that somebody saw and
+told them about. What a browser had already loaded of it, that browser may still
+have.
+
+Putting a post back publishes it. A reply takes its place in the thread again. A
+thread that was taken down goes back to where it stood on its board, and one
+that was rejected goes to the top, where approving it would have put it. Nothing
+goes back into an archived thread whose time is over: no reader would see it.
+
+An archived thread with a removed reply in it leaves public view when it would
+have been deleted, as one with a held reply does, and the same sweep deletes
+everything else in it, the opening post and its subject included. The people who
+wrote those were told that they go with the archive, and somebody else's removed
+reply is no reason to keep them longer. A thread is left whole while something
+in it waits for a moderator or is under a legal hold, and one whose opening post
+was removed is kept and deleted with that post.
+
+The key removes and puts back any post, whether or not anybody reported it, and
+with the two `DELETE` routes it still deletes a post or a thread at once and for
+good. What the key removed, any moderator can put back within the 14 days.
+
+### Legal holds
+
+Whoever holds the key can put a post under a legal hold for as long as the
+police or a court may need it. Until the hold is lifted nothing deletes the
+post: not the sweep, however long ago the post was removed, and not the key,
+which gets `409` for the post and for its thread. A held or removed post under a
+hold is off the moderators' lists, and nobody can approve it, reject it or put
+it back; one that readers can see stays up, and can still be reported and taken
+down. Nobody without the key is told that there is a hold.
+
+A hold is a row in `legal_holds` that points at the post. The post stays where
+it is and nothing copies it, so whoever has to see it is shown it on the server.
 
 ## Image attachments
 
@@ -1140,11 +1336,12 @@ The JSON API (`-d '{"body":"…"}'`) still works for text-only posts.
 | Catalog | Every live thread on one page as excerpt tiles with thumbnails; an excerpt shows a spoiler as `[spoiler]`, never what it hides |
 | Attachments | One image per post and a per-board cap per thread, validated by magic bytes, thumbnailed at upload, served from `/media/…`; off unless switched on, and `GET /api/site` says which |
 | Verification | Optional institutional badge from a six-digit code handed to a mail sender. No mail is sent yet: the only sender in the repository is the development one, which prints the code and the address to the server's stdout and needs `EDUCHAN_MAIL_DEV=1`, and the deploy script leaves verification switched off. The address is never written to the database, only a keyed hash of it, and nothing stored with a post points to its verification record, though timing can tie the two: until the nightly sweep, in backups taken before it or in the write-ahead log, and afterwards on a day no other credential its institution issued that day is still stored; and where an institution has only one stored credential, its label alone ties that credential's posts to it; where it has more, a post made on a day only one of them was valid is still tied to that one, unless it was made under a credential since replaced or deleted ([The privacy property, exactly](#the-privacy-property-exactly)) |
-| Captcha | A self-hosted proof-of-work puzzle in ALTCHA's protocol on every unbadged post and code request, solved by the browser while the post is written; off unless `EDUCHAN_CAPTCHA_SECRET` is set, and `GET /api/site` says which |
+| Captcha | A self-hosted proof-of-work puzzle in ALTCHA's protocol on every unbadged post, report and code request, solved by the browser while the post is written; off unless `EDUCHAN_CAPTCHA_SECRET` is set, and `GET /api/site` says which |
 | Content rules | Posts with contact details or ID numbers are sent back with what to take out; possible threats, self-harm encouragement and grooming cues are held for a moderator; crisis language is answered once with a support message. Keyword patterns, with the gaps that implies |
-| Moderation | Sticky, lock, and delete a post or a whole thread, approve held posts, plus creating and reconfiguring boards, behind a shared moderation key; volunteers sign in at `/mod` with a one-time link instead, and can approve or reject held posts and nothing else |
+| Reports | A **Report** button on every post, with ten reasons, nothing to type, and nothing kept about who used it. The post waits on the moderators' page and stays up meanwhile, except that a reader's first report of it as being about them hides it |
+| Moderation | Sticky, lock, remove, put back and delete a post or a whole thread, approve held posts, place legal holds, and create and reconfigure boards, behind a shared moderation key; volunteers sign in at `/mod` with a one-time link instead, and can approve or reject held posts, leave up or take down reported ones, put back what was removed in the last 14 days, and nothing else |
 | Archive | Threads pushed past a board's thread limit are archived rather than deleted: they leave the index and the catalog, refuse replies, and still load by number |
-| Housekeeping | `educhan -sweep` deletes archived threads, media included, once their board's `archive_days` have passed (except one with a held reply, which leaves public view then and is deleted by a later sweep once the reply is decided), then rewrites the verification credentials so that every credential issued before the sweep carries the sweep's transaction id rather than its own ([Transaction ids, and the nightly rewrite](#transaction-ids-and-the-nightly-rewrite)), and last deletes spent captcha answers past their day, moderators' sign-ins that have ended and their decisions older than 90 days; per-client cooldowns limit new threads, replies, and uploads, a refusal budget limits how many posts a client may have sent back, and they and the captcha's challenge count forget each address within a minute of its cooldown or its count's minute ending while the process has CPU between requests (see Flood control for an idle Cloud Run instance) |
+| Housekeeping | `educhan -sweep` deletes archived threads, media included, once their board's `archive_days` have passed (except one with a post in it that waits for a moderator, which leaves public view then and is deleted by a later sweep once that is decided) and what moderators removed 180 days ago, then rewrites the verification credentials so that every credential issued before the sweep carries the sweep's transaction id rather than its own ([Transaction ids, and the nightly rewrite](#transaction-ids-and-the-nightly-rewrite)), and last deletes spent captcha answers past their day, moderators' sign-ins that have ended and their decisions older than 180 days; per-client cooldowns limit new threads, replies, uploads, and reports, a refusal budget limits how many posts a client may have sent back, and they and the captcha's challenge count forget each address within a minute of its cooldown or its count's minute ending while the process has CPU between requests (see Flood control for an idle Cloud Run instance) |
 
 ## Front end
 
@@ -1184,22 +1381,24 @@ page](#the-moderators-page)).
 - **Rules and FAQ**: `/rules` holds the global rules in plain words for readers as young
   as 13. It lists what is not allowed for anyone, kind by kind (sexual content,
   encouraging suicide, self-harm or eating disorders, "kys", bullying, hate, threats,
-  violence and gore, dangerous challenges, harmful substances, contact details and moving
-  to other apps, and posts about real people you know), says there are no private
+  violence and gore, dangerous challenges, harmful substances, contact details and
+  moving to other apps, and posts about real people you know), says there are no private
   messages on purpose, says what the automatic checks do (send a post with contact
   details or an ID number back, keep a possible threat, self-harm encouragement or
   grooming cue for a moderator, and show where to get help before a post about wanting
   to hurt yourself, which can still be posted) and that they are word patterns that miss
-  plenty, and says what moderators can do today: approve a held post, delete posts and
-  threads, and lock a thread. Boards can add their own rules under the header's **Rules**
-  disclosure. `/faq` covers what educhan is, who it is for, why it asks when you were
-  born, why there are no accounts or private messages, whether posts are checked before
-  they appear, what anonymity here does and does not hide, the badge, the anti-spam
-  check, tripcodes, per-thread IDs, markup, and the bump limit, image cap, and archive.
-  Both end with the same fixed list of helplines (US, UK and Ireland, India, Australia,
-  and Find A Helpline for everyone else), which is static text: nothing works out where
-  the reader is. The footer links to both on every view; its invitation to verify an
-  address shows only on a server with verification switched on.
+  plenty, says how to report a post, and says what moderators can do: approve a held
+  post, take down posts and threads, and lock a thread. Boards can add their own rules
+  under the header's **Rules** disclosure. `/faq` covers what educhan is, who it is for,
+  why it asks when you were born, why there are no accounts or private messages, whether
+  posts are checked before they appear, how to report a post and what becomes of it,
+  what anonymity here does and does not hide, the badge, the mutual reveal, the
+  anti-spam check, tripcodes, per-thread IDs, markup, and the bump limit, image cap, and
+  archive. Both end with the same fixed list of helplines (US, UK and Ireland, India,
+  Australia, and Find A Helpline for everyone else), which is static text: nothing works
+  out where the reader is. What either says of the mutual reveal goes when `/api/site`
+  says the server has it off. The footer links to both on every view; its invitation to
+  verify an address shows only on a server with verification switched on.
 - **Reading**: a subject heads its thread, with the poster's name, tripcode, per-thread ID,
   time, and post number as secondary metadata; sticky, locked, archived, and bump-limit
   badges are tinted chips. Each board's archive lists the threads that have left it,
@@ -1268,6 +1467,17 @@ page](#the-moderators-page)).
   refusals are. Every other refusal is said in the page's notice, after **Post anyway**
   too; it sits in the header, which stays at the top of the screen, so it can be read from
   the form however long the thread.
+- **Reporting a post**: **Report** opens a dialog over the page with the ten
+  [reasons](#reports), none of them chosen, and says that nothing about the reader is
+  saved with a report. With the captcha on, its puzzle starts as the dialog opens, and
+  until that is solved **Cancel** calls the report off. The answer comes in the same
+  dialog: the post stays up until a moderator has looked, or it is hidden until then, in
+  which case a note takes its place on the page and nothing else is drawn again, so a
+  half-written reply stays. After a report of child abuse, of self-harm, of bullying or
+  of a post about the reader it shows the helplines, and after any other what to do if
+  somebody is in danger. Once the footer links a contact page it also says that a report
+  gets no reply, and links that page for a reader who wants one. Nothing about a report
+  is kept in the browser.
 - **Image cap**: the index and catalog show how many images a thread has, and on a server
   that takes images the thread view shows the count against its board's cap. A thread at the cap keeps its reply form
   with the image picker switched off and the reason beside it; if the cap is reached
@@ -1369,6 +1579,7 @@ the build needs, and the rest of the walkthrough.
 | `EDUCHAN_THREAD_COOLDOWN` | `30` (seconds) | Minimum interval between new threads from one client, per board |
 | `EDUCHAN_POST_COOLDOWN` | `5` (seconds) | Minimum interval between replies from one client, per board |
 | `EDUCHAN_UPLOAD_COOLDOWN` | `15` (seconds) | Minimum interval between attachments from one client, across all boards |
+| `EDUCHAN_REPORT_COOLDOWN` | `5` (seconds) | Minimum interval between [reports](#reports) from one client, across all boards |
 | `EDUCHAN_REFUSAL_LIMIT` | `60` | Posts the content rules may send back to one client in a minute before its posts get `429` unread for the rest of it; `0` switches it off |
 | `EDUCHAN_LOG_FORMAT` | `text` | `text` or `json` structured logs |
 | `EDUCHAN_MEDIA_BACKEND` | `local` | Where attachments are stored: `local` or `gcs`; see [Storage backends](#storage-backends) |
@@ -1384,7 +1595,8 @@ the build needs, and the rest of the walkthrough.
 | `EDUCHAN_VERIFY_COOLDOWN` | `60` (seconds) | Minimum interval between code requests, per client and per address |
 | `EDUCHAN_VERIFY_DOMAINS` | embedded list | Path to an allowlist file replacing the built-in one |
 | `EDUCHAN_MAIL_DEV` | off | Allow the development mail sender, which prints codes and addresses to stdout. Without it the server refuses to start with verification on and no real sender |
-| `EDUCHAN_CAPTCHA_SECRET` | empty | Keys the [captcha](#captcha): the signature on every challenge. **Unset switches the captcha off**, so posts and code requests need no answer. At least 32 bytes (`openssl rand -hex 32` makes 64), the same on every instance; rotating it only invalidates the challenges out at the time |
+| `EDUCHAN_REVEALS_ENABLED` | off | Offer the [mutual reveal](#the-mutual-reveal) on the boards that allow it. Does nothing without `EDUCHAN_VERIFY_SECRET`, and `GET /api/site` reports whether it is on |
+| `EDUCHAN_CAPTCHA_SECRET` | empty | Keys the [captcha](#captcha): the signature on every challenge. **Unset switches the captcha off**, so posts, reports and code requests need no answer. At least 32 bytes (`openssl rand -hex 32` makes 64), the same on every instance; rotating it only invalidates the challenges out at the time |
 | `EDUCHAN_CAPTCHA_WORK` | `1500` | Work a challenge asks of the browser: the average counter its answer is at, so about this many PBKDF2 attempts (one more on average), before an address asking fast is given harder ones; 1 to 7500. How long an attempt takes depends on the device and the browser; for a slow phone at 4 ms an attempt, which the page's timeout is sized for, the default takes six seconds on average, and above a few thousand a slow phone waits a long while before every post |
 
 ### Storage backends
@@ -1438,14 +1650,15 @@ EDUCHAN_GCS_PREFIX=media               # optional; omit to use the bucket root
 
 ### Flood control
 
-Posting is rate limited per client address, in memory, per process. Three
-cooldowns and a refusal budget apply:
+Posting and reporting are rate limited per client address, in memory, per
+process. Four cooldowns and a refusal budget apply:
 
 | Action | Cooldown | Counted per |
 | --- | --- | --- |
 | Creating a thread | `EDUCHAN_THREAD_COOLDOWN` | client and board |
 | Replying | `EDUCHAN_POST_COOLDOWN` | client and board |
 | Attaching an image | `EDUCHAN_UPLOAD_COOLDOWN` | client, across every board |
+| Reporting a post | `EDUCHAN_REPORT_COOLDOWN` | client, across every board |
 | Being sent back by the content rules | `EDUCHAN_REFUSAL_LIMIT` a minute | client, across every board |
 
 Here and everywhere else in this README, a client address is an IPv4 address as
@@ -1490,6 +1703,10 @@ way, locked, archived or deleted meanwhile, or given its last image slot by
 another reply racing it (see the HTTP API). The loser of two posts racing with
 one [captcha](#captcha) answer is refused before its cooldowns start.
 
+A report has a cooldown of its own, so whoever has just answered a post can
+report it at once. It is counted across every board, because the moderators read
+one list whichever board a report is about.
+
 A post the [content rules](#content-rules) send back, with a block or the
 support screen, starts no cooldown either, so a poster told to take a phone
 number out can post again at once. A post that a cooldown would turn away is
@@ -1509,8 +1726,8 @@ the [captcha](#captcha)'s count of challenges, each of which counts within one
 minute at a time; they are the only places the server holds one. A sweep runs
 once a minute and drops every entry whose cooldown or minute has run out, so
 **an address is held in memory no longer than the longest cooldown that applies
-to it plus one minute**, counted from its last post (or code request, for
-verification's cooldown; or, for the two counts, from the first refusal or
+to it plus one minute**, counted from its last post or report (or code request,
+for verification's cooldown; or, for the two counts, from the first refusal or
 challenge of their minute, so two minutes), whether or not anyone else posts in
 the meantime, **as long as the process has CPU between requests**. A host that
 gives it CPU only while it answers a request, which is Cloud Run's default
@@ -1537,11 +1754,12 @@ which nothing else depends on; the challenge count is `captchaMeter` in
 
 ### Captcha
 
-With `EDUCHAN_CAPTCHA_SECRET` set, a post without a badge, and every request for
-a verification code, has to carry the answer to a proof-of-work puzzle (build
-plan 2.6). educhan issues and checks the puzzles itself, in
-[ALTCHA](https://altcha.org)'s protocol: no third party sees the request, no
-script from anywhere else runs on the page, and no cookie is set.
+With `EDUCHAN_CAPTCHA_SECRET` set, a post without a badge, every
+[report](#reports) and every request for a verification code has to carry the
+answer to a proof-of-work puzzle (build plan 2.6). educhan issues and checks the
+puzzles itself, in [ALTCHA](https://altcha.org)'s protocol: no third party sees
+the request, no script from anywhere else runs on the page, and no cookie is
+set.
 
 1. When focus moves into a box to write in, in a form that needs an answer,
    however it gets there (a click or tap, Tab, quoting a post), the page asks
@@ -1555,11 +1773,12 @@ script from anywhere else runs on the page, and no cookie is set.
    or told of the refusal), the press then refused once to say so, a refusal
    saying it spent the answer while its form is on screen, and a press with no
    answer ready can start one too (the full list heads `/* Captcha */` in
-   `app.js`); drawing a page never does. A challenge is a random salt and nonce,
-   a PBKDF2-SHA-256 cost, the first half of a key, an expiry half an hour away,
-   and the server's HMAC over all of it. The server made the key by choosing a
-   counter at random, from one to just under twice the work, and deriving PBKDF2
-   over the nonce with that counter appended.
+   `app.js`); drawing a page never does. The dialog that reports a post starts
+   one as it opens, while the reader picks a reason. A challenge is a random
+   salt and nonce, a PBKDF2-SHA-256 cost, the first half of a key, an expiry
+   half an hour away, and the server's HMAC over all of it. The server made the
+   key by choosing a counter at random, from one to just under twice the work,
+   and deriving PBKDF2 over the nonce with that counter appended.
 2. ALTCHA's worker, vendored at `web/lib/altcha/pbkdf2.js`, runs in up to four
    copies and tries counters until a key starts with that half. That is about
    1500 attempts on average at the default work and never more than 3000, done
@@ -1570,9 +1789,9 @@ script from anywhere else runs on the page, and no cookie is set.
    runs every copy's Web Crypto on one thread, so there the copies take turns.
    The worker needs Web Crypto, which a browser gives only to a page on HTTPS
    or `localhost`; anywhere else, with the captcha on, the page fetches no
-   challenge, sends no unbadged post and no code request, and says the check
+   challenge, sends no unbadged post, report or code request, and says the check
    needs a secure (https) connection.
-3. The post carries the answer, the challenge and the key it found, as
+3. The request carries the answer, the challenge and the key it found, as
    `"captcha"`. The server checks the signature, the expiry and an HMAC of the
    key, at most two HMACs and never a key derivation, so a wrong answer costs it
    no more than a right one. It looks up that the challenge is not spent yet,
@@ -1582,9 +1801,9 @@ script from anywhere else runs on the page, and no cookie is set.
 
 A **badged post skips the captcha**: the credential has already cost its holder
 more than a puzzle would. Holding one is not enough; only a post that asks for
-the badge, and gets it, goes without an answer. A code request never skips it.
-There is no limit per credential: its holder posts without puzzles from any
-address, under that address's flood control.
+the badge, and gets it, goes without an answer. A report or a code request never
+skips it. There is no limit per credential: its holder posts without puzzles
+from any address, under that address's flood control.
 
 The answer is checked, the lookup included, before flood control. It is spent
 once flood control has found no cooldown to wait out and the content rules have
@@ -1638,6 +1857,11 @@ meanwhile or an image whose header does not read, or by a lookup that fails (a
 `500` with no header), does not learn it was used and keeps it again, and one
 checked after the captcha secret was rotated is refused as invalid and solves a
 fresh one too.
+
+A report goes through the same steps as a post, but for the content rules, which
+have nothing of it to read, and starts a cooldown of its own. Its dialog is held
+in the same way while it waits, except for **Cancel**, which closes it and calls
+the report off until it has gone out.
 
 While a post or a code request waits for its puzzle and its answer, its form is
 held: its boxes and buttons are switched off, and look it, so what is sent is
@@ -1747,14 +1971,14 @@ hash of the challenge's signature and its expiry rounded up to the next UTC
 midnight, so the only date a row stores is the day. Each spend deletes a batch
 of the rows past their day, and the daily [sweep](#the-archive-sweeper) the
 rest, so a row is gone a day or so after its puzzle was solved. Nothing stored
-in the table names the post or code request an answer let through, or who solved
-it. Where a row sits is another matter: its place in the table and the
-transaction that wrote it, which Postgres keeps with every row, lie beside the
-post's or the code request's until it is deleted, and stay in the table's file
-after that until its space there is written over, which the sweep does not
-hurry, so whoever reads the database files can pair the two and date the row by
-the post. That shows only that the post carried an answer, which every post
-without a badge does while the captcha is on.
+in the table names the post, report or code request an answer let through, or
+who solved it. Where a row sits is another matter: its place in the table and
+the transaction that wrote it, which Postgres keeps with every row, lie beside
+the post's, the report's or the code request's until it is deleted, and stay in
+the table's file after that until its space there is written over, which the
+sweep does not hurry, so whoever reads the database files can pair the two and
+date the row by the post. That shows only that the post carried an answer, which
+every post without a badge does while the captcha is on, as does every report.
 
 Proof of work slows a script down; it does not tell a person from one. It
 makes each post cost the poster's processor a moment and a bulk poster's a
@@ -1799,7 +2023,7 @@ that overwrites the header with just the peer address each count as one entry.
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/healthz` | Liveness plus a database ping |
-| `GET` | `/api/site` | Posting settings — `{"uploads","max_upload_bytes","captcha"}`: whether posts may carry an image, the largest one taken, and whether posts need a captcha answer. The same answer for every caller; it reads nothing from the request |
+| `GET` | `/api/site` | Site settings — `{"uploads","max_upload_bytes","captcha","reveals"}`: whether posts may carry an image, the largest one taken, whether posts and reports need a captcha answer, and whether the mutual reveal is on. The same answer for every caller; it reads nothing from the request |
 | `GET` | `/api/captcha` | A captcha challenge — `{"parameters","signature"}`, ALTCHA's format; `404` when the captcha is off, `429` past 300 a minute from one address. See [Captcha](#captcha) |
 | `GET` | `/api/boards` | All boards |
 | `GET` | `/api/boards/{slug}` | One board and its limits |
@@ -1807,14 +2031,22 @@ that overwrites the header with just the peer address each count as one entry.
 | `POST` | `/api/boards/{slug}/threads` | Create a thread — `{"subject","name","body","badge","spoiler","support_seen","captcha"}` |
 | `GET` | `/api/boards/{slug}/catalog` | Every live thread as excerpt tiles |
 | `GET` | `/api/boards/{slug}/archive` | Archived threads, most recently archived first: `{"board","threads":[{"no","subject","excerpt","replies","created_at","archived_at"}]}`, at most 3000 |
-| `GET` | `/api/boards/{slug}/threads/{no}` | One thread with its published posts, live or archived; `404` for a held thread, and for an archived one kept past its board's archive period by a held reply |
-| `GET` | `/api/boards/{slug}/posts/{no}` | Which thread a published post is in — `{"board","no","thread_no"}`, live or archived; `404` when the board has no such published post (a held post's number answers as a deleted post's does) |
+| `GET` | `/api/boards/{slug}/threads/{no}` | One thread with its published posts, live or archived; `404` for a held or removed thread, and for an archived one kept past its board's archive period by a post in it that has to stay |
+| `GET` | `/api/boards/{slug}/posts/{no}` | Which thread a published post is in — `{"board","no","thread_no"}`, live or archived; `404` when the board has no such published post (a held or removed post's number answers as a deleted post's does) |
 | `POST` | `/api/boards/{slug}/threads/{no}/posts` | Reply — `{"name","body","sage","badge","spoiler","support_seen","captcha"}` |
 | `GET` | `/api/threads/{id}` | Thread by primary key |
 | `POST` | `/api/threads/{id}/posts` | Reply by thread primary key |
+| `POST` | `/api/reports` | Report a post to the moderators — `{"board","post","category","captcha"}`; `category` is one of the ten in [Reports](#reports) |
 | `GET` | `/api/verify` | Whether verification is configured — `{"enabled"}`. It does not read your credential |
 | `POST` | `/api/verify/request` | Ask for a code — `{"email","adult","captcha"}`; `"adult"` must be `true` |
 | `POST` | `/api/verify/confirm` | Exchange a code for a credential — `{"code"}`; returns `{"enabled","verified","credential","label","expires_at"}` |
+| `GET` | `/api/boards/{slug}/threads/{no}/reveal` | How the caller's own [reveals](#the-mutual-reveal) in a thread stand — `{"poster_id","open","incoming","outgoing","revealed"}` |
+| `POST` | `/api/boards/{slug}/threads/{no}/reveal/open` | Let badge holders in the thread ask — `{"adult","key"}` |
+| `POST` | `/api/boards/{slug}/threads/{no}/reveal/close` | Take no more requests; no body |
+| `POST` | `/api/boards/{slug}/threads/{no}/reveal/ask` | Ask somebody who is open — `{"adult","to","key","name","support_seen"}` |
+| `POST` | `/api/boards/{slug}/threads/{no}/reveal/withdraw` | Take a request back — `{"to"}` |
+| `POST` | `/api/boards/{slug}/threads/{no}/reveal/agree` | Agree to a request, which shows each the other's name — `{"adult","to","name","support_seen"}` |
+| `POST` | `/api/boards/{slug}/threads/{no}/reveal/decline` | Turn one down — `{"to"}` |
 | `GET` | `/media/original/{path}` | Full-size attachment |
 | `GET` | `/media/thumb/{path}` | Thumbnail |
 
@@ -1832,6 +2064,17 @@ base64url characters, no padding) and no other endpoint reads it. Without the
 header the poster ID comes from the client address; with a malformed one the
 post is refused with `400` and `{"error":"invalid poster key"}` before its body
 is read, so the refusal costs no cooldown.
+
+Every reveal route takes the thread's token in `X-Educhan-Reveal` (22 base64url
+characters, no padding), and answers with the caller's state as the `GET` does.
+`open`, `ask` and `agree` also need the credential in `X-Educhan-Credential`, and
+answer `403` without a usable one as a badged post does. A field that is not listed is
+refused with `400`, as everywhere, so an address cannot be sent by mistake. `"key"` is the browser's public key for the thread, an uncompressed P-256 point in
+base64. Where the reveal is off, for the site or the board, all of them answer `403`.
+A refusal the page has to act on carries a word for it in `"reveal"`, beside
+`"error"`. A thread on a board that offers the reveal carries
+`"reveal": {"open": [...]}`, the poster IDs that are open to one; no other response has
+the field, and what anybody asked or agreed to is in no response but their own.
 
 `/api/verify/request` without `"adult": true` answers `400` with
 `{"error":"the badge is for students aged 18 and over; you can still read and post anonymously"}`
@@ -1854,6 +2097,13 @@ the image limit posts at once when sent again without the image. A thread that
 changes after these checks have let a reply through refuses it after its
 cooldowns have started, inside the transaction: one archived, locked or deleted
 meanwhile, or one whose last image slot another reply racing it took.
+
+`POST /api/reports` takes the post's number with its board's slug, and answers
+`200` with `{"received":true,"hidden":…}`: `hidden` is `true` when this report
+took the post out of public view. A `category` it does not know answers `400`,
+and a post that no reader can see `404`; both come before the captcha's check
+and flood control, so they cost nothing. It reads neither the credential nor the
+poster key.
 
 `"captcha"` is the answer to a challenge from `GET /api/captcha`, base64 JSON of
 `{"challenge":{"parameters","signature"},"solution":{"counter","derivedKey"}}`.
@@ -1935,7 +2185,7 @@ Moderation is authenticated with one shared secret, `EDUCHAN_MOD_KEY`, presented
 as `Authorization: Bearer <key>` or `X-Mod-Key: <key>`. Every endpoint answers
 `403` when the key is missing, wrong, or not configured on the server. The key
 stays with whoever runs the server; volunteers sign in to [a page of their
-own](#the-moderators-page). Bans and reports are still to come.
+own](#the-moderators-page). Bans are still to come.
 
 | Method | Path | Description |
 | --- | --- | --- |
@@ -1945,36 +2195,52 @@ own](#the-moderators-page). Bans and reports are still to come.
 | `POST` | `/api/boards/{slug}/threads/{no}/unsticky` | Unpin it |
 | `POST` | `/api/boards/{slug}/threads/{no}/lock` | Refuse further replies |
 | `POST` | `/api/boards/{slug}/threads/{no}/unlock` | Allow replies again |
-| `DELETE` | `/api/boards/{slug}/threads/{no}` | Delete a thread with every post and attachment |
-| `DELETE` | `/api/boards/{slug}/threads/{no}/posts/{post}` | Delete one post and its attachment |
-| `GET` | `/api/held` | The held-post queue, threats first and then oldest first, at most 500, with how many are held; `?reason=` lists one kind |
+| `DELETE` | `/api/boards/{slug}/threads/{no}` | Delete a thread with every post and attachment, at once and for good |
+| `DELETE` | `/api/boards/{slug}/threads/{no}/posts/{post}` | Delete one post and its attachment, at once and for good |
+| `POST` | `/api/boards/{slug}/threads/{no}/posts/{post}/remove` | [Remove](#removed-posts) a post, published or held, with its thread if it opened one; `409` once it is removed |
+| `POST` | `/api/boards/{slug}/threads/{no}/posts/{post}/put-back` | Put a removed post back; `409` if it is not removed |
+| `GET` | `/api/held` | The held-post queue, threats first and then oldest first, at most 500, with how many are held; `?reason=` lists one kind, and `?reason=removed` the removed posts |
 | `POST` | `/api/boards/{slug}/threads/{no}/posts/{post}/approve` | Publish a held post |
+| `POST` | `/api/boards/{slug}/threads/{no}/posts/{post}/legal-hold` | Put a post under a [legal hold](#legal-holds) |
+| `DELETE` | `/api/boards/{slug}/threads/{no}/posts/{post}/legal-hold` | Lift it |
+| `GET` | `/api/legal-holds` | The posts under a legal hold, the longest held first, at most 500 |
 | `POST` | `/api/moderators` | Make a one-time link for a moderator, adding them if the name is new — `{"name"}` |
 | `GET` | `/api/moderators` | The moderators: how many browsers each is signed in on, and whether a link is still to be used |
 | `DELETE` | `/api/moderators/{id}` | Remove a moderator, which signs them out everywhere |
-| `GET` | `/api/moderators/actions` | The record of what was approved and rejected, and by whom, newest first, at most 500 |
+| `GET` | `/api/moderators/actions` | The record of what became of held, reported and removed posts, and by whom, newest first, at most 500 |
 
 Deleting a post removes its stored image and thumbnail from the media store as
 well as its rows. Deleting a thread's opening post deletes the thread, which the
 response reports as `"thread_deleted": true`. After a deleted reply the thread's
 reply and image counts are recounted from its published posts, so bump-limit
-state stays accurate.
+state stays accurate. While a post that would go is under a legal hold, both
+routes answer `409` with `{"error":"post is under a legal hold"}` and delete
+nothing.
 
-`GET /api/held` answers `{"posts":[…],"total":N,"by_reason":{…}}`, each post
-with `board`, `thread_no`, `no`, `is_op`, `held_reason` (`threat`, `grooming` or
-`self_harm`), `created_at`, `subject` (the thread's, for an opening post; empty
-for a reply), `name`, `tripcode`, `poster_id`, `body`, `badge` and `attachment`
-— everything a reader would see, so a moderator can decide from the queue alone
-and tell which of a thread's posters sent it. Threats come first, oldest first
-among them, and then every other held post oldest first: a threat may be meant
-for today, while every other held post is already harmless where it is, so a
-backlog of other holds can never push a threat off the first 500. `total` counts
-every held post, so a moderator can see how far behind the queue is, and
-`by_reason` how many are held for each reason. `?reason=grooming` (or `threat`,
-or `self_harm`) lists and totals those alone, so that a backlog of threats keeps
-nothing else out of reach; any other reason answers `400`. A held post's image
-is served to a request with the moderation key, as in [Held posts](#held-posts).
-Approving answers `{"board","thread_no","post_no","approved":true}`, `409` with
+`GET /api/held` answers `{"posts":[…],"total":N,"by_reason":{…},"removed":N}`,
+each post with `board`, `thread_no`, `no`, `is_op`, `held_reason` (`threat`,
+`grooming` or `self_harm`), `created_at`, `subject` (the thread's, for an
+opening post; empty for a reply), `name`, `tripcode`, `poster_id`, `body`,
+`badge` and `attachment` — everything a reader would see, so a moderator can
+decide from the queue alone and tell which of a thread's posters sent it. Beside
+them are `replies`, how many published replies go with an opening post;
+`thread_hidden` and `thread_expired`, whether its thread is out of public view;
+and `reports`, what readers reported it for and how often. Threats come first,
+oldest first among them, and then every other held post oldest first: a threat
+may be meant for today, while every other held post is already harmless where it
+is, so a backlog of other holds can never push a threat off the first 500.
+`total` counts every held post, so a moderator can see how far behind the queue
+is, `by_reason` how many are held for each reason, and `removed` the removed
+posts still kept. None of those are in the queue, and nor is a post that a
+report hides, which is on the moderators' page, or one under a legal hold, which
+`GET /api/legal-holds` lists. `?reason=grooming` (or `threat`, or `self_harm`)
+lists and totals those alone, so that a backlog of threats keeps nothing else
+out of reach. `?reason=removed` lists the removed posts, the last one removed
+first, each with `removed_at`, `undo_until`, when a moderator can no longer put
+it back, and `deleted_after`, when it stops being kept. Any other reason answers
+`400`. A held post's image is served to a request with the moderation key, as in
+[Held posts](#held-posts). Approving answers
+`{"board","thread_no","post_no","approved":true}`, `409` with
 `{"error":"post is not held"}` for a published post, and `404` for one that is
 not in that thread. An approved reply takes its place in the thread by number
 and the thread's counts are recounted to include it, without a bump: approval
@@ -1982,7 +2248,8 @@ can come hours later, and a late reply should not move a thread nobody else has
 touched. An approved opening post puts its thread on the board as new, and the
 board is pruned back to its thread limit exactly as a new thread prunes it.
 Approval can take a thread past its image limit, which counts published posts
-only. Rejecting a held post is deleting it, with the two `DELETE` routes.
+only. With the key a held post is rejected by removing it, with `remove`; the
+two `DELETE` routes delete it for good, as they delete any post.
 
 ```bash
 export MOD_KEY=…
@@ -1993,20 +2260,34 @@ curl -s -X DELETE localhost:8080/api/boards/meta/threads/1/posts/4 \
 curl -s localhost:8080/api/held -H "X-Mod-Key: $MOD_KEY"
 curl -s -X POST localhost:8080/api/boards/meta/threads/1/posts/7/approve \
   -H "X-Mod-Key: $MOD_KEY"
+curl -s -X POST localhost:8080/api/boards/meta/threads/1/posts/8/remove \
+  -H "X-Mod-Key: $MOD_KEY"
 ```
 
-The app tells no moderator when a post is held, threats included; the queue has
-to be read. On Google Cloud, `ALERT_EMAILS` has an email sent when one is held,
-one in five minutes at most ([`deploy/README.md` section
+`remove` and `put-back` answer as approving does, with `"removed":true` and
+`"put_back":true`. A removed post goes back only while its thread is still on
+the site: once an archived thread's time is over, `put-back` answers `404`. The
+key has no route of its own for a report. The reported posts are listed on [the
+moderators' page](#the-moderators-page), so whoever holds the key signs in there
+too, with a link they make for themselves; `remove` and then `put-back` settles
+a post's reports as well. `GET /api/legal-holds` answers
+`{"posts":[…],"total":N}`, each post as in `/api/held`, whatever became of it,
+with `legal_hold_since`.
+
+The app tells no moderator when a post is held or reported, threats included;
+both lists have to be read. On Google Cloud, `ALERT_EMAILS` has an email sent
+when one is held, one in five minutes at most ([`deploy/README.md` section
 2.11](deploy/README.md#211-held-posts)).
 
 #### The moderators' page
 
-The volunteers who decide held posts never get the key. Each signs in at `/mod`
-as themselves, and can read the queue, approve a held post, and reject one,
-which deletes it. That is all a sign-in opens. A post can be rejected only while
-it is held, which is settled in the transaction that deletes it, so one that
-somebody else approved a moment before stays published.
+The volunteers who decide held and reported posts never get the key. Each signs
+in at `/mod` as themselves, and can approve or reject a held post, leave a
+reported one up or take it down, and read what was [removed](#removed-posts) in
+the last 14 days and put it back. That is all a sign-in opens. Whether a post is
+still held, reported or removed is settled in the transaction that decides it,
+so a decision made from an old screen changes nothing that somebody else decided
+a moment before.
 
 Whoever holds the key adds a moderator by name, and sends them the link that
 comes back:
@@ -2039,33 +2320,43 @@ moderator ends every session of theirs, at their next request.
 
 These routes take the cookie and never the key, and every one of them wants an
 `X-Educhan-Mod` header, with any value, which another site cannot have a
-moderator's browser send. The queue and both decisions answer `401` to a browser
+moderator's browser send. The lists and the decisions answer `401` to a browser
 that is not signed in.
 
 | Method | Path | Description |
 | --- | --- | --- |
 | `POST` | `/api/mod/session` | Sign in with a link — `{"link"}`, the part after the `#`; `403` if it was used, has run out or never was one |
 | `DELETE` | `/api/mod/session` | Sign out |
-| `GET` | `/api/mod/held` | What `/api/held` answers, `?reason=` included, but the first 100 posts, and with the `moderator`'s name |
+| `GET` | `/api/mod/held` | What `/api/held` answers, `?reason=` included, but the first 100 posts, of the removed ones those of the last 14 days, and with the `moderator`'s name |
 | `POST` | `/api/mod/held/{slug}/{no}/{post}/approve` | Publish a held post |
-| `POST` | `/api/mod/held/{slug}/{no}/{post}/reject` | Delete a held post, with its thread if it opened one; `409` once it is published |
+| `POST` | `/api/mod/held/{slug}/{no}/{post}/reject` | Remove a held post, with its thread if it opened one; `409` once it is published or removed |
+| `POST` | `/api/mod/held/{slug}/{no}/{post}/put-back` | Put a removed post back; `409` if it is not removed, `404` after 14 days |
+| `GET` | `/api/mod/reports` | The reported posts, the most serious reason first and then the longest waiting, at most 100: `{"moderator","posts","total"}`, each post as in `/api/held` but for `held_reason`, and with `"hidden":true` while a report hides it |
+| `POST` | `/api/mod/reports/{slug}/{no}/{post}/keep` | Leave a reported post up, or put back one that a report hid; `409` when no report of it waits |
+| `POST` | `/api/mod/reports/{slug}/{no}/{post}/take-down` | Remove a reported post, with its thread if it opened one; `409` when no report of it waits |
 
-The page shows a post as plain text, with what the rules say to do about its
-kind, and asks once more before it publishes or deletes. A rejected post is gone
-for good, so where a threat could be real, or somebody may really be after a
-child, the page says to leave the post waiting and to tell whoever sent the link
-straight away. It does not show a held post's picture yet, so a post with one
-can only be rejected there. While it is on screen it asks every minute what is
-waiting.
+The page shows held and reported posts in one list, those that can least wait
+first, each as plain text with why it is there and what the rules say to do
+about that. It asks once more before anything is decided. Where a threat could
+be real, or somebody may really be after a child, a held post is left where it
+is, since no reader can see it there, and one that readers can see is taken down
+first; either way the moderator tells whoever sent the link straight away, with
+the post's board and number. The page says never to copy a post or take a
+picture of it. It shows no pictures yet: one on a post that readers can see is
+in its thread, and any other post with one can be put up only with the key.
+While it is on screen it asks every minute what is waiting, and what is on the
+screen stays where it is until it is decided.
 
 Three tables hold all of this. `mods` has the name whoever holds the key chose,
 and when the moderator was added and removed. `mod_sessions` has the SHA-256 of
 each link's and each cookie's secret, whose it is, and when it ends.
-`mod_actions` has who approved or rejected which post, by board, thread and post
-number, and when, the key's own decisions among them; not a word of the post,
-nor the rule it met. The log says what was done and not by whom. The nightly
-[sweep](#the-archive-sweeper) deletes ended links and sessions, decisions older
-than 90 days, and moderators removed that long ago.
+`mod_actions` has what became of each held, reported or removed post, by board,
+thread and post number, who decided it, and when. The key's own decisions are
+among them, and its deletions of such posts. There is not a word of the post,
+nor what it was held or reported for. The log says what was done and not by
+whom. The nightly [sweep](#the-archive-sweeper) deletes ended links and
+sessions, decisions older than 180 days, unless the post is under a legal hold,
+and moderators removed that long ago.
 
 #### Board management
 
@@ -2092,6 +2383,7 @@ duplicate slug answers `409`.
 | `image_limit` | 0–1000 | Posts with an image one thread may hold, the opening post included; `0` means replies can never carry one |
 | `archive_days` | 0–365 | Days an archived thread is kept before it is deleted; `0` means at the next sweep |
 | `rules` | up to 4000 characters | The board's own rules, multi-line, normalised like a post body |
+| `reveals` | `true` or `false` | Whether the board's threads offer the [mutual reveal](#the-mutual-reveal), on a site that has it on; `false` for a new board |
 
 None of the numbers has an "unlimited" value: zero is refused for the two
 limits where it would break the board, and read literally for the two where it
@@ -2202,21 +2494,26 @@ educhan -sweep          # or, from a checkout: make sweep
 
 It loads the usual configuration, connects, applies any pending migrations,
 checks that the bucket answers when the media store is Cloud Storage, deletes
+the posts that were [removed](#removed-posts) 180 days ago or longer, deletes
 every archived thread whose board's `archive_days` have passed — posts,
 attachment rows, and then the images and thumbnails in the media store — sees to
 the verification, captcha and moderators' tables (below), and exits. The
-exception is a thread with a held reply: that one leaves public view instead
-(`expired_at`; see [Held posts](#held-posts)) and is deleted by a later sweep
-once the reply is approved or deleted, the first that finds it past the board's
-`archive_days`. It works in batches of 100 threads, one transaction each. Each
-batch records the storage keys of its threads' files in the `media_deletions`
-table in the same transaction as it deletes the rows; once the batches are done
-the sweep removes each queued file and forgets its key. A batch that fails is
-rolled back, and no file is removed after it: every queued key waits for the
-next sweep. A file the store refuses to delete keeps its key, so the next sweep
-tries it again rather than leaving an image stored with nothing left to say it
-exists. From the moment its rows are deleted until it is removed, the file
-answers `404` to everyone but a moderator, as an expired thread's images do.
+exception is a thread with a post in it that has to stay: one that waits for a
+moderator, because it is held or was reported, one that was removed less than
+180 days ago, or one under a [legal hold](#legal-holds). That thread leaves
+public view instead (`expired_at`; see [Held posts](#held-posts)) and is deleted
+by a later sweep, the first that finds it past the board's `archive_days` with
+nothing in it that has to stay. If a removed reply is all that keeps it, the
+rest of it goes at once ([Removed posts](#removed-posts)). It works in batches
+of 100 threads or removed posts, one transaction each. Each batch records the
+storage keys of its files in the `media_deletions` table in the same transaction
+as it deletes the rows; once the batches are done the sweep removes each queued
+file and forgets its key. A batch that fails is rolled back, and no file is
+removed after it: every queued key waits for the next sweep. A file the store
+refuses to delete keeps its key, so the next sweep tries it again rather than
+leaving an image stored with nothing left to say it exists. From the moment its
+rows are deleted until it is removed, the file answers `404` to everyone but a
+moderator, as an expired thread's images do.
 
 A file the media store does not hold also keeps its key and fails the sweep.
 Every queued key is a file the server stored, so a store without it is almost
@@ -2226,6 +2523,10 @@ settings** — `EDUCHAN_MEDIA_BACKEND`, `EDUCHAN_GCS_BUCKET`, `EDUCHAN_GCS_PREFI
 fixed, the next sweep removes them. A file that really is gone for good (lost
 with a container's disk, or removed by hand) fails every sweep until its row is
 deleted from `media_deletions` by hand.
+
+Before the threads, it deletes the sealed names of every [mutual
+reveal](#the-mutual-reveal) whose day has passed, whether or not the site still has
+the reveal on. If that fails the rest goes ahead, and the sweep reports it at the end.
 
 Then, whatever became of the files, it deletes the verification codes that
 expired unconfirmed, rewrites the verification credentials, and runs
@@ -2314,7 +2615,7 @@ each holder that begins during a run costs a run more.
 
 Last, whatever happened to the threads, the files and the verification tables,
 it deletes the spent [captcha](#captcha) answers past their day, the ones no
-later post or code request came along to prune. It neither rewrites nor vacuums
+later post, report or code request pruned. It neither rewrites nor vacuums
 `captcha_spent`, whose rows hold nothing about anyone ([The privacy property,
 exactly](#the-privacy-property-exactly) says what they do hold). A sweep that is
 stopped once it is under way, say by the SIGTERM a Cloud Run Job gets at its
@@ -2363,16 +2664,17 @@ database may have applied it: the next start finds it recorded, or applies it.
 
 What is said here of the spent answers goes for the [moderators'
 tables](#the-moderators-page) too. Right after those answers, the sweep deletes
-ended links and sign-ins, decisions older than 90 days, and moderators removed
-that long ago.
+ended links and sign-ins, decisions older than 180 days, unless the post is
+under a [legal hold](#legal-holds), and moderators removed that long ago.
 
-It logs one line of counts (threads, posts, attachments, files removed, failed,
-and missing, credentials rewritten, and spent captchas deleted) and nothing
-about which boards or threads went or what any credential says, and exits
-non-zero if the database fails, any file could not be removed or was missing,
-the rewrite or a vacuum — of either verification table or of `pg_statistic` —
-did not finish, or either of those prunes did not; the error it exits with
-says why, giving every reason when more than one step failed, and names no file
+It logs one line of counts (threads, posts and how many of those had been
+removed, attachments, files removed, failed, and missing, credentials rewritten,
+spent captchas deleted, and reveals whose names it wiped) and nothing about
+which boards or threads went or what any credential says, and exits non-zero if
+the database fails, any file could not be removed or was missing, the rewrite or
+a vacuum — of either verification table or of `pg_statistic` — did not finish,
+or either of those prunes did not; the error it exits with says why, giving
+every reason when more than one step failed, and names no file
 (`TestSweepErrorNamesEveryStepThatFailed`). It also refuses to run on a database
 a newer release has migrated (see below). It needs none of the web server's
 secrets — the poster-ID salt, the moderation key, the verification secret, the
@@ -2395,7 +2697,7 @@ old caveat still applies — `/tmp` is per-instance and in-memory, so an image
 uploaded to one instance answers `404` from another and is lost when the
 container stops.
 
-Two things remain per instance:
+Three things remain per instance:
 
 - **Flood control.** `cooldownLimiter` (the cooldowns) and `refusalBudget`
   (`EDUCHAN_REFUSAL_LIMIT`) keep their state in process memory, so N instances
@@ -2405,16 +2707,19 @@ Two things remain per instance:
   challenges in process memory too, so behind N instances an address gets N
   times the challenges before they grow harder or are refused. Spent answers are
   not per instance: they are in `captcha_spent`.
+- **The mutual reveal's count** of each credential's steps (`actionMeter`), so N
+  instances allow N times as many.
 
 ## Development
 
 ```bash
 make db-up   # local PostgreSQL for development and the integration tests
 make run     # go run ./cmd/server
-make sweep   # go run ./cmd/server -sweep, once: delete archived threads past their
-             # archive period, rewrite and vacuum the verification tables, which
-             # takes the database owner's privileges ("The archive sweeper" says
-             # more), and delete spent captcha answers and old moderation records
+make sweep   # go run ./cmd/server -sweep, once: delete posts removed 180 days ago
+             # and archived threads past their archive period, rewrite and vacuum
+             # the verification tables, which takes the database owner's privileges
+             # ("The archive sweeper" says more), and delete spent captcha answers
+             # and old moderation records
 make build   # go build ./...
 make test    # go test ./... (integration tests need PostgreSQL; they skip without it)
 make check   # gofmt check, go vet, go test

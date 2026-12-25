@@ -319,14 +319,23 @@ func TestOnlyThePostingRequestCarriesThePosterKeyOrCredential(t *testing.T) {
 	script := appScript(t)
 	submit := submitHandler(t, script)
 
-	for _, name := range []string{"POSTER_KEY_HEADER", "CREDENTIAL_HEADER"} {
+	for name, elsewhere := range map[string]int{
+		"POSTER_KEY_HEADER": 0,
+		// withBadge, below, which the mutual reveal takes three of its steps by.
+		"CREDENTIAL_HEADER": 1,
+	} {
 		uses := strings.Count(script, name)
 		inSubmit := strings.Count(submit, name)
 		// The declaration, and the one use.
-		if uses != 2 || inSubmit != 1 {
+		if uses != 2+elsewhere || inSubmit != 1 {
 			t.Errorf("%s appears %d times in app.js, %d of them in the submit handler; "+
-				"want the declaration and one use, in the submit handler", name, uses, inSubmit)
+				"want the declaration, one use in the submit handler and %d elsewhere", name, uses, inSubmit, elsewhere)
 		}
+	}
+	reveals := squash(jsBraced(t, withoutComments(script), "connectReveals({"))
+	if !strings.Contains(reveals, "withBadge: (badge, path, init) => api(path, { ...init, headers: { ...init.headers, "+
+		"[CREDENTIAL_HEADER]: badge.token } }),") {
+		t.Error("the mutual reveal is no longer given one way to send the credential, for the badge it names")
 	}
 	// One request carries one or the other: the credential on a badged post,
 	// the key on any other.
@@ -951,21 +960,22 @@ func TestCaptchaAnswerStaysInMemory(t *testing.T) {
 			t.Errorf("%s handles the captcha; a draft carries what the poster wrote and nothing else", name)
 		}
 	}
-	// The two requests that carry an answer put it in their bodies in the
+	// The three requests that carry an answer put it in their bodies in the
 	// closure they hand sendWithCaptcha, and that closure keeps nothing at
 	// all: no storage, no cookie, no draft. Around it, where the body that
 	// held the answer is still in reach, each keeps only what it is for: the
-	// submit handler the name of an unbadged post, and submitVerification the
-	// credential the server issued.
+	// submit handler the name of an unbadged post, submitVerification the
+	// credential the server issued, and a report nothing.
 	keepers := append(banned, "cookieStore", "caches", "storeCredential", "captureDraft", "restoreDraft", "keepUnsentDraft")
 	keeps := regexp.MustCompile(`\b(` + strings.Join(keepers, "|") + `)\b`)
 	for name, allowed := range map[string][]string{
 		"the submit handler": {"storageSet(NAME_STORAGE_KEY, name)", "storageGet(NAME_STORAGE_KEY)"},
 		"submitVerification": {"storeCredential(issued.credential)"},
+		"sendReport":         nil,
 	} {
 		code := withoutComments(submitHandler(t, script))
-		if name == "submitVerification" {
-			code = withoutComments(jsFunction(t, script, "submitVerification"))
+		if name != "the submit handler" {
+			code = withoutComments(jsFunction(t, script, name))
 		}
 		send := jsBraced(t, code, "(answer) => {")
 		if !strings.Contains(send, "return api(") {
@@ -1018,7 +1028,8 @@ func TestCaptchaAnswerStaysInMemory(t *testing.T) {
 // told of the refusal), the press refused once for that, of a form with
 // something written or attached, and a post or code request refused with the
 // header saying the server spent its answer, which the reader, still on its
-// form, is about to send again.
+// form, is about to send again. A report has nothing to write in, so its dialog
+// starts one as it opens.
 func TestCaptchaIsAskedForOnlyWhenSomeoneWrites(t *testing.T) {
 	script := appScript(t)
 	code := withoutComments(script)
@@ -1062,7 +1073,9 @@ func TestCaptchaIsAskedForOnlyWhenSomeoneWrites(t *testing.T) {
 	attached := squash(withoutComments(jsFunction(t, script, "captchaImageAttached")))
 	withdrawn := squash(withoutComments(jsFunction(t, script, "withdrawBadgeOption")))
 	submitted := squash(withoutComments(submitHandler(t, script)))
-	if n := strings.Count(code, "prepareCaptcha()") - 1; n != 7 ||
+	opened := squash(withoutComments(jsFunction(t, script, "openReport")))
+	if n := strings.Count(code, "prepareCaptcha()") - 1; n != 8 ||
+		!strings.HasSuffix(opened, `drawReport(reportFormHTML(reporting), "input"); if (state.site.captcha) { prepareCaptcha(); } }`) ||
 		!strings.Contains(focus, `if (box.matches("textarea, input[type=text], input[type=email]") && captchaFormNeedsIt(box.form)) { prepareCaptcha(); }`) ||
 		!strings.Contains(send, `=== "spent")) { keepCaptcha(taken); } else if (answer && needsIt() && onScreen()) { prepareCaptcha(); }`) ||
 		!strings.Contains(toggled, `if (captchaFormNeedsIt(form) && (stopped || captchaFormHasWriting(form))) { prepareCaptcha(); }`) ||
@@ -1074,7 +1087,8 @@ func TestCaptchaIsAskedForOnlyWhenSomeoneWrites(t *testing.T) {
 		!strings.Contains(submitted, "refuseUnsent(form, badgeNoteWords(withdrawn), Boolean(body.trim()), Boolean(file)); "+
 			`const box = field(form, "badge"); if (box) box.focus(); `+
 			`if (captchaFormNeedsIt(form) && captchaFormHasWriting(form)) { prepareCaptcha(); } return; }`) {
-		t.Errorf("prepareCaptcha() is called %d times in app.js; want seven: from the focusin listener in a box to write "+
+		t.Errorf("prepareCaptcha() is called %d times in app.js; want eight: as a report's dialog opens while the "+
+			"captcha is on, from the focusin listener in a box to write "+
 			"in a form that needs an answer, on unticking the badge where the tick stopped a puzzle or something is "+
 			"written, on an image attached to a form that needs an answer, after a refusal saying it spent the answer "+
 			"of a form still on screen, once a ticked badge is taken out of a form with something written, "+
@@ -1161,7 +1175,7 @@ func TestCaptchaIsAskedForOnlyWhenSomeoneWrites(t *testing.T) {
 
 // A badged post skips the captcha, so it never waits for or carries an answer,
 // and ticking the badge stops a puzzle the reader started by writing first; a
-// code request always needs one when the captcha is on.
+// code request and a report always need one when the captcha is on.
 func TestCaptchaIsSkippedOnlyByABadgedPost(t *testing.T) {
 	script := appScript(t)
 	toggled := squash(withoutComments(jsFunction(t, script, "captchaBadgeToggled")))
@@ -1194,6 +1208,10 @@ func TestCaptchaIsSkippedOnlyByABadgedPost(t *testing.T) {
 	if !strings.Contains(verify, `sendWithCaptcha(
         () => state.site.captcha,`) {
 		t.Error("a code request no longer always carries an answer when the captcha is on")
+	}
+	if report := withoutComments(jsFunction(t, script, "sendReport")); !strings.Contains(report, `sendWithCaptcha(
+      () => state.site.captcha,`) {
+		t.Error("a report no longer always carries an answer when the captcha is on")
 	}
 	needs := squash(withoutComments(jsFunction(t, script, "captchaFormNeedsIt")))
 	if !strings.Contains(needs, "!(badge && badge.checked)") {
@@ -1829,10 +1847,11 @@ func TestForgettingTheBrowserCancelsWhatIsOnItsWay(t *testing.T) {
 	// option to post with the badge, which names the institution, and what the
 	// content rules said there, which can quote the name. So does the page's
 	// notice that a post written here is held, or did not go up and where help
-	// is, which is no business of whoever sits at the browser next.
+	// is, which is no business of whoever sits at the browser next, and what a
+	// thread on screen shows of this browser's mutual reveals.
 	page := squash(withoutComments(jsFunction(t, script, "forgetOnThisPage")))
 	if !strings.Contains(page, `{ browserForgets += 1; state.verification.badge = null; badgeLost = ""; `+
-		`verifyStep = { step: "email", label: "" }; pagePosterKey = ""; storedHere.clear(); `+
+		`verifyStep = { step: "email", label: "" }; pagePosterKey = ""; storedHere.clear(); forgetReveals(); `+
 		`for (const form of el.main.querySelectorAll("form[data-kind]")) { forgetForm(form); } `+
 		`if ([HELD_ELSEWHERE, SUPPORT_ELSEWHERE].some((words) => noticeSaid().includes(words))) { clearNotice(); } }`) {
 		t.Error("forgetOnThisPage no longer drops everything the page holds that the forget covers")
@@ -1921,7 +1940,7 @@ func TestForgettingTheBrowserCancelsWhatIsOnItsWay(t *testing.T) {
 	if n := strings.Count(code, "drawBadgeOption(form)"); n != 4 || !strings.Contains(withoutComments(submitHandler(t, script)), "drawBadgeOption(form);") ||
 		!strings.Contains(withoutComments(jsFunction(t, script, "withdrawBadgeOption")), "const ticked = drawBadgeOption(form);") ||
 		!strings.Contains(withoutComments(jsFunction(t, script, "forgetForm")), "drawBadgeOption(form);") ||
-		strings.Count(code, "slot.innerHTML") != 1 || strings.Count(code, "offerHeldBadge(") != 5 ||
+		strings.Count(code, "slot.innerHTML") != 1 || strings.Count(code, "offerHeldBadge(") != 6 ||
 		!strings.Contains(withoutComments(jsFunction(t, script, "followCredentialStorage")), "offerHeldBadge(") {
 		t.Errorf("the badge option is drawn again in a form %d times besides in drawBadgeOption; want three, the submit "+
 			"handler's, a forget's and withdrawBadgeOption's, which offerHeldBadge calls for followCredentialStorage among others", n-1)
@@ -2069,15 +2088,15 @@ func TestForgettingTheBrowserReachesEveryTab(t *testing.T) {
 		t.Errorf("storageAnswers no longer says whether this tab can read storage, or is asked somewhere besides "+
 			"the channel's listener: %s", answers)
 	}
-	// forgetBrowser, whole: what the page holds, then the key and the name out
-	// of storage, then the credential emptied, the last of the three and what
+	// forgetBrowser, whole: what the page holds, then what the mutual reveals
+	// keep, the key and the name out of storage, then the credential emptied, the last of the three and what
 	// the other tabs hear, before it is removed, then the message, which says
 	// whether storage took the emptying. Emptied first, a tab would hear with
 	// the key and the name still in its view of storage, find them as it stored
 	// them, and remove a key made or a name stored in another tab since. The
 	// only other postMessage in app.js gives the captcha's worker its puzzle.
 	forget := squash(withoutComments(jsFunction(t, script, "forgetBrowser")))
-	if forget != "function forgetBrowser() { forgetOnThisPage(); "+
+	if forget != "function forgetBrowser() { forgetOnThisPage(); forgetReveals({ stored: true }); "+
 		"for (const key of [POSTER_KEY_STORAGE_KEY, NAME_STORAGE_KEY]) { try { localStorage.removeItem(key); } catch { } } "+
 		"const emptied = emptyCredential(); forgetCredential(); "+
 		"if (forgetChannel) { forgetChannel.postMessage(emptied ? FORGET_MESSAGE : FORGET_UNSTORED); } }" {
@@ -2168,9 +2187,15 @@ func TestForgettingTheBrowserReachesEveryTab(t *testing.T) {
 	if !strings.Contains(submit, "storageSet(NAME_STORAGE_KEY, name); storedHere.set(NAME_STORAGE_KEY, name);") {
 		t.Error("the submit handler no longer notes the name it stores as it stores it")
 	}
-	if !strings.Contains(code, "\nconst storedHere = new Map();\n") || strings.Count(code, "storedHere.set(") != 3 ||
-		strings.Count(code, "storedHere") != 6 || strings.Count(code, "of storedHere)") != 1 || strings.Count(code, "storedHere.clear();") != 1 {
-		t.Error("storedHere is written, read or cleared somewhere besides where the three are stored, forgottenElsewhere and forgetOnThisPage")
+	// So does what the mutual reveal keeps, through the one way it is given to
+	// keep anything.
+	if !strings.Contains(squash(code), "storageKeep: (key, value) => { storageSet(key, value); "+
+		"if (storageGet(key) !== value) return false; storedHere.set(key, value); return true; },") {
+		t.Error("what a mutual reveal keeps is no longer noted as it is stored")
+	}
+	if !strings.Contains(code, "\nconst storedHere = new Map();\n") || strings.Count(code, "storedHere.set(") != 4 ||
+		strings.Count(code, "storedHere") != 7 || strings.Count(code, "of storedHere)") != 1 || strings.Count(code, "storedHere.clear();") != 1 {
+		t.Error("storedHere is written, read or cleared somewhere besides where the three and a reveal's key are stored, forgottenElsewhere and forgetOnThisPage")
 	}
 	if strings.Count(code, "forgottenElsewhere(") != 3 || strings.Count(code, "forgetOnThisPage(") != 3 {
 		t.Error("forgetOnThisPage or forgottenElsewhere is called from somewhere besides a forget")
@@ -2212,7 +2237,7 @@ func TestForgettingTheBadgeReachesEveryTab(t *testing.T) {
 	script := appScript(t)
 	code := withoutComments(script)
 	forget := squash(jsBraced(t, code, `if (event.target.closest('[data-action="forget-verification"]')) {`))
-	if !strings.Contains(forget, "event.preventDefault(); forgetCredential();") ||
+	if !strings.Contains(forget, "event.preventDefault(); forgetReveals({ stored: true }); forgetCredential();") ||
 		!strings.Contains(squash(withoutComments(jsFunction(t, script, "forgetCredential"))), "localStorage.removeItem(CREDENTIAL_STORAGE_KEY);") {
 		t.Error("Forget this credential no longer takes the credential out of storage, which is what the other tabs hear")
 	}
@@ -2229,9 +2254,10 @@ func TestForgettingTheBadgeReachesEveryTab(t *testing.T) {
 		"state.verification.badge = state.verification.enabled ? readBadge() : null; const held = state.verification.badge; "+
 		"const changed = held ? !(offered && held.token === offered.token) : offered !== null; "+
 		"if (held && changed) { codeSpentElsewhere(); } return changed; }" ||
-		strings.Count(code, "readStoredBadge(") != 3 {
+		strings.Count(code, "readStoredBadge(") != 4 {
 		t.Errorf("the badge read again from storage no longer says whether it changed, or puts away a code step for one "+
-			"newly verified elsewhere, or is read somewhere besides followCredentialStorage and a badged post's refusal: %s", read)
+			"newly verified elsewhere, or is read somewhere besides followCredentialStorage and the refusal of a badged "+
+			"post or a reveal's step: %s", read)
 	}
 	// A held form a redraw has taken off the screen, while a post link's
 	// lookup draws its skeleton say, misses the change, so as it is put back
@@ -2281,7 +2307,7 @@ func TestForgettingTheBadgeReachesEveryTab(t *testing.T) {
 	// say, or by a forget with its notice (renderVerify, held whole by
 	// TestVerifyStepIsDrawnForAReaderArriving).
 	if !strings.Contains(forget, `verifyStep = { step: "email", label: "" }; renderVerify().then((drawn) => {`) ||
-		strings.Count(squash(code), panelRedrawn) != 2 {
+		strings.Count(squash(code), panelRedrawn) != 3 {
 		t.Error("a redraw of /verify for a change of the badge no longer draws the page again, or one draws it that should not")
 	}
 	if store := squash(withoutComments(jsFunction(t, script, "storeCredential"))); !strings.HasSuffix(store,
@@ -2302,7 +2328,8 @@ func TestForgettingTheBadgeReachesEveryTab(t *testing.T) {
 		t.Errorf("CODE_SPENT_ELSEWHERE = %s, want it to say an address was verified in another tab and the code no "+
 			"longer works, and not that the one is why: a confirmation from the tab may have spent the code itself", got)
 	}
-	// What followCredentialStorage and a badged post's refusal look for is the
+	// What followCredentialStorage and the refusals of a badged post and a
+	// reveal's step look for is the
 	// badge panel's own button, and only the panel draws it; a pending code
 	// step is drawn whatever badge is held.
 	view := squash(withoutComments(jsFunction(t, script, "verifyViewHTML")))
@@ -2311,7 +2338,7 @@ func TestForgettingTheBadgeReachesEveryTab(t *testing.T) {
 	if !strings.Contains(view, panel) || strings.Count(view, `data-action="forget-verification"`) != 1 ||
 		strings.Index(view, `data-action="forget-verification"`) < strings.Index(view, panel) ||
 		codeAt < 0 || codeAt > strings.Index(view, panel) ||
-		strings.Count(code, `data-action="forget-verification"`) != 5 {
+		strings.Count(code, `data-action="forget-verification"`) != 6 {
 		t.Error("the badge panel is no longer the one part of /verify that draws Forget this credential, or a pending code " +
 			"step is put away for the panel when a badge is held")
 	}
@@ -2607,9 +2634,17 @@ func TestAFormSendsOnlyTheBadgeItWasDrawnFor(t *testing.T) {
 		t.Error("a badged post refused as expired or revoked no longer brings the other forms on screen into line, " +
 			"or no longer draws /verify again where it shows that badge's panel")
 	}
+	// A reveal's step refused as a badged post is does the same, on the thread
+	// it was taken from or whatever page the reader went to.
+	if reveal := squash(withoutComments(jsFunction(t, script, "revealBadgeRefused"))); !strings.Contains(reveal,
+		"{ if (storedCredential() === badge.token) { forgetCredential(); badgeLost = ") ||
+		!strings.HasSuffix(reveal, "} else { readStoredBadge(); } offerHeldBadge(); "+panelRedrawn+" }") {
+		t.Errorf("a reveal's step refused for its badge no longer forgets that badge alone, or no longer brings the "+
+			"forms on screen and /verify into line: %s", reveal)
+	}
 	if strings.Count(code, "state.verification.badge = ") != 5 || strings.Count(code, "state.verification = ") != 1 ||
-		strings.Count(code, "readBadge()") != 5 || strings.Count(code, "forgetCredential();") != 7 ||
-		strings.Count(code, "readStoredBadge(") != 3 || strings.Count(code, "offerHeldBadge(") != 5 ||
+		strings.Count(code, "readBadge()") != 5 || strings.Count(code, "forgetCredential();") != 8 ||
+		strings.Count(code, "readStoredBadge(") != 4 || strings.Count(code, "offerHeldBadge(") != 6 ||
 		strings.Count(code, "withdrawBadgeOption(") != 5 {
 		t.Error("the page's badge changes somewhere this test does not read, or a form's option is drawn again from " +
 			"somewhere it does not, which may leave a form on screen offering a badge the page no longer holds")
@@ -2979,17 +3014,18 @@ func TestAHeldFormSurvivesARedrawOfItsPage(t *testing.T) {
 	// the skeleton, the age screen and an error, and the page drawn in its
 	// place, which sets both for itself, renderThread noting its thread, and
 	// drawVerifyStep forgetting both for every /verify it draws, after a forget
-	// say.
+	// say. A post that its report hid takes an image open in it along
+	// (hideReported).
 	if leave := squash(withoutComments(jsFunction(t, script, "leavePage"))); leave !=
 		"function leavePage() { state.thread = null; expandedLink = null; }" {
 		t.Errorf("leavePage no longer forgets the page's thread and its open image: %s", leave)
 	}
 	if code := withoutComments(script); strings.Count(code, "leavePage()") != 4 || strings.Count(render, "leavePage();") != 2 ||
 		strings.Count(code, "state.thread = ") != 5 || strings.Count(render, "state.thread = ") != 2 ||
-		strings.Count(code, "expandedLink = ") != 6 || strings.Count(render, "expandedLink = ") != 1 {
+		strings.Count(code, "expandedLink = ") != 7 || strings.Count(render, "expandedLink = ") != 1 {
 		t.Error("a page's thread or open image is forgotten, or set, somewhere besides leavePage, the page render " +
-			"draws, a kept page's failed redraw, renderThread, the /verify drawVerifyStep draws and the image's own " +
-			"expand and collapse")
+			"draws, a kept page's failed redraw, renderThread, the /verify drawVerifyStep draws, a post its report " +
+			"hid and the image's own expand and collapse")
 	}
 	// The address bar put back is half of what keeps the page. The other half
 	// is popstate, which Back and a jump within the page fire: it draws nothing
@@ -2998,9 +3034,11 @@ func TestAHeldFormSurvivesARedrawOfItsPage(t *testing.T) {
 	// kept link, and every jump within the kept page, rely on it: a popstate
 	// that always rendered would load the kept page's own address again (after
 	// Update, that of the page that failed too) and, while that will not load,
-	// draw its error over the kept page, its draft and its notice.
+	// draw its error over the kept page, its draft and its notice. It closes a
+	// report's dialog first, which draws nothing on the page.
 	pop := squash(withoutComments(jsBlock(t, script, `window.addEventListener("popstate", () => {`, "});")))
-	if pop != `window.addEventListener("popstate", () => { if (window.location.pathname + window.location.search === renderedPath) { `+
+	if pop != `window.addEventListener("popstate", () => { closeReport(); `+
+		`if (window.location.pathname + window.location.search === renderedPath) { `+
 		"focusHash(); return; } render(); });" || strings.Count(withoutComments(script), `"popstate"`) != 1 {
 		t.Errorf("popstate no longer only moves to the fragment when the address is the one the page was drawn for: %s", pop)
 	}
@@ -3061,7 +3099,7 @@ func TestAHeldFormSurvivesARedrawOfItsPage(t *testing.T) {
 			t.Errorf("app.js no longer draws /verify, saying what it says only where it drew, with %s", call)
 		}
 	}
-	if strings.Count(code, "renderVerify(") != 9 || strings.Count(squashed, panelRedrawn) != 2 ||
+	if strings.Count(code, "renderVerify(") != 10 || strings.Count(squashed, panelRedrawn) != 3 ||
 		!strings.Contains(render, `case "verify": await renderVerify();`) {
 		t.Error("renderVerify is called somewhere this test does not read")
 	}
@@ -3112,7 +3150,9 @@ func TestTheCaptchaFAQSaysWhatThePageDoes(t *testing.T) {
 	answer = answer[strings.Index(answer, "answer: `")+len("answer: `"):]
 	answer = squash(answer[:strings.Index(answer, "`")])
 	for _, want := range []string{
-		"the puzzle starts when you move into a box to write in, quote a post or attach an image,",
+		"before each post or report goes, and before it asks for a badge code.",
+		"the puzzle starts when you move into a box to write in, quote a post, attach an image or press <strong>Report</strong>,",
+		"Each answer is used once, for one post, report or code request.",
 		"If the puzzle hasn't finished when you press the button, the button says <strong>Checking…</strong> until it has.",
 	} {
 		if !strings.Contains(answer, want) {
@@ -3121,6 +3161,9 @@ func TestTheCaptchaFAQSaysWhatThePageDoes(t *testing.T) {
 	}
 	if !strings.Contains(withoutComments(jsFunction(t, script, "insertQuote")), "textarea.focus();") {
 		t.Error("quoting a post no longer moves the focus into the reply box, which is what starts the puzzle")
+	}
+	if !strings.Contains(squash(withoutComments(jsFunction(t, script, "openReport"))), "if (state.site.captcha) { prepareCaptcha(); }") {
+		t.Error("pressing Report no longer starts the puzzle")
 	}
 	if !strings.Contains(submitHandler(t, script), `button.textContent = solving ? "Checking…" : sending;`) {
 		t.Error("the submit handler no longer says Checking… on its button while it waits for the puzzle")
@@ -4110,7 +4153,7 @@ func TestVerifyCodeBoxShowsWhileACodeIsPending(t *testing.T) {
 	// TestVerifyAnswersBelongToTheStepTheyWereSentFrom. The page's submit
 	// listener, which waits on it, is held up to the end of its Verify branch,
 	// and it is the one listener for a Verify form's submit: the age screen's
-	// is the only other.
+	// and a report's are the only others, each on a dialog outside the page.
 	holdLines(t, "the page's submit listener up to the end of its Verify branch", jsLines(submitHandler(t, script)),
 		`el.main.addEventListener("submit", async (event) => {`, "}", []string{
 			"event.preventDefault();",
@@ -4119,27 +4162,28 @@ func TestVerifyCodeBoxShowsWhileACodeIsPending(t *testing.T) {
 			"await submitVerification(form);",
 			"return;",
 		})
-	if n := len(regexp.MustCompile(`addEventListener\("submit"|\bonsubmit\b`).FindAllString(code, -1)); n != 2 {
-		t.Errorf("app.js listens for a submit %d times; want twice, the age screen and the page, whose listener sends "+
-			"a Verify form and is held here", n)
+	if n := len(regexp.MustCompile(`addEventListener\("submit"|\bonsubmit\b`).FindAllString(code, -1)); n != 3 ||
+		!strings.Contains(code, `reportDialog.addEventListener("submit", sendReport);`) {
+		t.Errorf("app.js listens for a submit %d times; want three: the age screen, a report's dialog, and the page, "+
+			"whose listener sends a Verify form and is held here", n)
 	}
 
-	// renderVerify is called from eight places, and what each runs once it
+	// renderVerify is called from nine places, and what each runs once it
 	// returns is held: the answer to Verify (held above, with showHeldBadge
 	// whole), the two forget buttons and the follows of a forget and of a code
 	// step spent in another tab (forgottenElsewhere, codeSpentElsewhere), whose
-	// callbacks are held here whole, and render(), below. The other two, a
-	// change of badge in another tab (followCredentialStorage) and a badged
-	// post refused (submit), call it as a statement of its own, with nothing
+	// callbacks are held here whole, and render(), below. The other three, a
+	// change of badge in another tab (followCredentialStorage), a badged post
+	// refused (submit) and a reveal's step refused (revealBadgeRefused), call it as a statement of its own, with nothing
 	// waiting on it or chained to it: what follows it runs before it has
 	// asked the server, let alone drawn.
-	if n := strings.Count(code, "renderVerify()"); n != 9 {
-		t.Errorf("app.js names renderVerify() %d times; want nine: its definition, render(), the answer to Verify, "+
-			"the two forget buttons, the two follows of another tab, each held from where it returns, and the two "+
+	if n := strings.Count(code, "renderVerify()"); n != 10 {
+		t.Errorf("app.js names renderVerify() %d times; want ten: its definition, render(), the answer to Verify, "+
+			"the two forget buttons, the two follows of another tab, each held from where it returns, and the three "+
 			"redraws of the badge panel that nothing waits on", n)
 	}
-	if n := strings.Count(squash(code), panelRedrawn); n != 2 || !strings.HasSuffix(panelRedrawn, "{ renderVerify(); }") {
-		t.Errorf("app.js draws the badge panel again, with nothing waiting on it, %d times; want two", n)
+	if n := strings.Count(squash(code), panelRedrawn); n != 3 || !strings.HasSuffix(panelRedrawn, "{ renderVerify(); }") {
+		t.Errorf("app.js draws the badge panel again, with nothing waiting on it, %d times; want three", n)
 	}
 	for _, then := range []string{
 		"renderVerify().then((drawn) => {\n" +
@@ -4438,6 +4482,10 @@ func TestOnlyKnownPlacesTellWhetherABadgeIsHeld(t *testing.T) {
 		"function followCredentialStorage(event) {": 2,
 		"function readStoredBadge() {":              8,
 		"function forgetOnThisPage() {":             2,
+		// The mutual reveal, which only a thread has: the badge its forms are
+		// drawn for and sent with, and a step refused for its badge.
+		"connectReveals({": 4,
+		"function revealBadgeRefused(badge, reason) {": 3,
 		// Asking the server whether verification is on, for the posting
 		// forms, when the first page past the age screen loads.
 		"async function loadSite() {": 1,
@@ -5234,18 +5282,20 @@ func TestVerifyButtonsLetGoAPressAimedAtTheStepBefore(t *testing.T) {
 	// landed on took it otherwise, and on a wide screen that was Forget this
 	// browser, for the reader's next Enter to press. A press on what the
 	// content rules just answered in a posting form is let go the same way
-	// (TestPostAnywayIsNeverPressedByAccident).
+	// (TestPostAnywayIsNeverPressedByAccident), and so is one on a report's
+	// dialog that has just opened or changed.
 	if got, want := jsLines(jsFunction(t, script, "pressedTooSoon")), []string{
 		"function pressedTooSoon(event) {",
 		"const moved = event.target.closest(VERIFY_MOVES) || event.target.closest(VERIFY_ATTESTATION);",
 		`const answer = event.target.closest("[data-support], [data-form-notice]");`,
-		"const since = moved ? verifyShown.at : answer ? contentAnswerAt : -Infinity;",
+		`const report = event.target.closest(".report-dialog");`,
+		"const since = moved ? verifyShown.at : answer ? contentAnswerAt : report ? reportDrawnAt : -Infinity;",
 		"return event.timeStamp - since < VERIFY_SETTLE_MS;",
 		"}",
 	}; !slices.Equal(got, want) {
 		t.Errorf("pressedTooSoon runs\n\t%s\nwant it to say whether a press is on one of the Verify page's buttons, "+
 			"or on its attestation, within VERIFY_SETTLE_MS of a step being drawn, or on the content rules' answer "+
-			"that soon after it opened:\n\t%s",
+			"or a report's dialog that soon after it opened:\n\t%s",
 			strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
 	}
 	for _, name := range []string{"VERIFY_MOVES", "VERIFY_ATTESTATION"} {

@@ -1,0 +1,111 @@
+/* The mutual reveal (reveal.js): the section under a thread's reply form, the
+   mark on the posts of people open to one, and the line at the top of the
+   thread. Tokens and form controls are app.css's. */
+
+.reveal {
+  max-width: 68ch;
+  margin: 0 0 20px;
+  padding: 16px 18px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  display: grid;
+  gap: 14px;
+  font-size: 14px;
+}
+
+.reveal h2 { margin: 0; font-size: 16px; line-height: 1.3; }
+.reveal h3 { margin: 0; font-size: 14px; line-height: 1.7; }
+.reveal p { margin: 0; line-height: 1.6; overflow-wrap: anywhere; }
+.reveal .muted,
+.reveal .hint { color: var(--muted); }
+.reveal .hint { font-size: 12px; }
+.reveal .pid { white-space: nowrap; }
+
+.reveal .fields { display: grid; gap: 12px; }
+.reveal .fields input { max-width: 100%; }
+.reveal .fields [aria-invalid="true"] { border-color: var(--danger); }
+.reveal .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
+
+/* One request, or one reveal. */
+.reveal-card {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+}
+
+.reveal summary { cursor: pointer; line-height: 1.7; }
+.reveal details[open] > summary { margin-bottom: 10px; }
+.reveal details > * + * { margin-top: 10px; }
+details.reveal-card { display: block; }
+
+.reveal-card dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 14px;
+  margin: 0;
+}
+
+.reveal-card dt { color: var(--muted); }
+.reveal-card dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.reveal-card dd .muted { display: block; font-size: 13px; }
+
+.reveal-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  line-height: 1.7;
+}
+
+.reveal-door {
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.reveal .reveal-said { color: var(--green); font-weight: 600; }
+.reveal .reveal-refused { color: var(--danger); }
+.reveal .reveal-said[hidden],
+.reveal .reveal-refused[hidden] { display: none; }
+
+/* On a post, beside the poster's ID. A button, since it starts a request, but
+   drawn as the other marks on a post are. */
+button.reveal-mark {
+  font-family: inherit;
+  line-height: inherit;
+  color: var(--violet);
+  border-color: rgba(210, 168, 255, 0.5);
+  background: rgba(210, 168, 255, 0.12);
+  cursor: pointer;
+}
+
+button.reveal-mark:hover { border-color: var(--violet); }
+
+.reveal-note {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  font-size: 14px;
+}
+
+@media (max-width: 640px) {
+  .reveal { padding: 14px; }
+  .reveal-card { padding: 12px; }
+  .reveal-card dl { grid-template-columns: 1fr; gap: 2px; }
+  .reveal-card dd + dt { margin-top: 8px; }
+}
+
+/* A mark is small to read and has to be big enough to press. */
+@media (pointer: coarse) {
+  button.reveal-mark { min-height: 32px; padding: 4px 12px; }
+  .reveal button.link,
+  .reveal-note button.link { min-height: 32px; }
+}

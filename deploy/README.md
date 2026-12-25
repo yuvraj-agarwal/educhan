@@ -101,10 +101,9 @@ that domain, behind a load balancer with Cloud Armor, and closes `run.app` to
 the public once the domain answers (section 2.10).
 
 With `ALERT_EMAILS=you@example.com` in front, it also has Google Cloud send an
-email when the content rules hold a post for a moderator, and when a reader
-reports something urgent. Section 2.11 says how to read the held posts, which
-somebody has to do every day with or without those emails, and which posts bring
-none.
+email when the content rules hold a post for a moderator. Section 2.11 says how
+to read the held posts, which somebody has to do every day with or without that
+email, and which posts bring none.
 
 It runs builds as a service account of its own (`educhan-build`) rather than
 the project's default build account, so the build grants below are the same in
@@ -842,6 +841,24 @@ addresses of its own (`2606:4700:…`), which are no record of yours and go when
 the record is **DNS only**. On a machine with no `dig`, which Cloud Shell also
 has, the script says that it did not look for `AAAA` records.
 
+**A site that waits for its opening day.** Those two records are what opens the
+site on its domain, so it can be built first and opened later. Deploy it once
+without `DOMAIN`, and close `run.app` before the run with `DOMAIN`:
+
+```bash
+gcloud run services update educhan --region asia-south1 \
+  --ingress internal-and-cloud-load-balancing
+```
+
+Google then answers every visitor with a `404`, and the script leaves it so. The
+run builds the load balancer, says to leave the records out until the site may
+open, and ends with "educhan is deployed, but did not answer" and a warning that
+DNS does not lead to the load balancer. Both are as they should be while the site
+waits. On the day, run the script again to ship the latest release, and add the
+records after it. The site opens once its certificates are issued. One that has
+waited for weeks can have failed for good by then: **Certificates**, below, says
+how to see it and what to do.
+
 Two settings in Cloudflare are worth changing once the site answers on the
 domain. Raise the TTL of both records from **Auto**, which is five minutes, to
 a day: the address does not change, and resolvers then ask Cloudflare less
@@ -882,7 +899,7 @@ What the run builds, all named so a later run finds it again:
 | --- | --- | --- |
 | Global address | `educhan-ip` | The IPv4 address the DNS records point at |
 | Serverless network endpoint group | `educhan-neg` (in `REGION`) | How the load balancer reaches the Cloud Run service |
-| Backend service | `educhan-backend` | `EXTERNAL_MANAGED`, request logging off, the Armor policy attached, and `Strict-Transport-Security: max-age=31536000` on every answer from the service |
+| Backend service | `educhan-backend` | `EXTERNAL_MANAGED`, request logging off, the Armor policy attached (unless there is none yet: "Without Cloud Armor", below), and `Strict-Transport-Security: max-age=31536000` on every answer from the service |
 | Cloud Armor policy | `educhan-edge` | One rule at priority 1000: more than 1200 requests a minute from one address get `429`. The script makes the rule where the policy has none and leaves one that is there as it stands, so a rule changed by hand stays changed; a run with `EDGE_RATE=n`, from 1 to 1000000, sets every part of the script's rule again, with `n` requests a minute, and takes it out of preview |
 | Certificates | `educhan-cert`, `educhan-cert-www` | Google-managed, one per name, so each goes live with its own DNS record |
 | SSL policy | `educhan-tls` | `MODERN`, TLS 1.2 and up |
@@ -1179,13 +1196,68 @@ it carries, about a cent per GiB in each direction. The certificates, the SSL
 policy and the address, while a forwarding rule uses it, cost nothing extra.
 Prices move: Google's pricing pages for [Cloud Load
 Balancing](https://cloud.google.com/load-balancing/pricing) and [Cloud
-Armor](https://cloud.google.com/armor/pricing) have the current ones. A
-billing account still in its free trial can have no Cloud Armor allowance at
-all. The policy then fails with a quota error that names a limit of 0, and the
-script stops there, with the site still at the address it had; activating the
-full account is the thing to try. The address that run reserved stays
-reserved, and one that no forwarding rule uses is billed by the hour. A later
-run without `DOMAIN` notes it and says how to give it up safely.
+Armor](https://cloud.google.com/armor/pricing) have the current ones.
+
+**A Cloud Armor limit of 0.** A billing account still in its free trial can have
+no Cloud Armor allowance at all, and the load balancer needs one policy with two
+rules. So while there is no load balancer yet, the script reads the project's
+limits first, and stops before it makes or deploys anything when
+`SECURITY_POLICIES` or `SECURITY_POLICY_RULES` is 0. Activating the full account
+is the thing to try. If a limit is still 0 an hour later, ask Google to raise it
+on the console's [Quotas page](https://console.cloud.google.com/iam-admin/quotas),
+to at least 1 and 2, which can take some days. That page can refuse an account
+that has little history, and then [Google's sales
+team](https://cloud.google.com/contact) is the one to ask. To look for yourself:
+
+```bash
+gcloud compute project-info describe --project PROJECT_ID \
+  --flatten='quotas[]' --format='table(quotas.metric,quotas.limit)' |
+  grep SECURITY_POLIC
+```
+
+The script looks at the limits for the other parts of the load balancer in the
+same way. A new project has 10 or more of each, so none of them should ever stop
+a run.
+
+A limit that the script could not read shows only later, when the policy fails
+with a quota error that names a limit of 0. That run stops with the site deployed
+and still at the address it had. The address it reserved for the load balancer
+stays reserved, and one that no forwarding rule uses is billed by the hour. A
+later run without `DOMAIN` notes it and says how to give it up safely.
+
+**Without Cloud Armor.** Where Google does not raise those limits yet, this
+builds everything else:
+
+```bash
+ALLOW_NO_ARMOR=1 DOMAIN=educhan.org bash deploy/first-deploy.sh YOUR_PROJECT_ID
+```
+
+It takes nothing away: where there is an allowance, the run is the same as one
+without it. The runs after it need no `ALLOW_NO_ARMOR`. Each of them reads the
+limits again, and the first that finds them above 0 makes the policy with its
+rule and attaches it. Until then every run ships its release and ends with a
+warning.
+
+What is missing meanwhile is the limit on how many requests one address can make.
+The app's own waits are about posting, and nothing in it limits reading
+([Flood control](../README.md#flood-control)). So one person with a script can
+make every page slow for as long as it runs, because the smallest database serves
+a few hundred reads a second at best. It costs money too. `--max-instances 4`
+caps the processor time, at about $9 a day, but not the data that is sent out,
+and a fast home line can draw some 1,000 GiB in a day, about $130 at the prices of
+December 2026. What Google's load balancer does by itself, with or without a
+policy, is absorb attacks on the network underneath.
+
+To stop such a flood, close the site. Google then answers every request with a
+`404`, and none of them reaches the app. The second command opens the site again:
+
+```bash
+REGION=asia-south1
+gcloud run services update educhan --region "$REGION" --ingress internal
+gcloud run services update educhan --region "$REGION" --ingress internal-and-cloud-load-balancing
+```
+
+While the first is in force the script stops at once and leaves the site closed.
 
 **Moving to another domain** is not a re-run, because the badge, the poster key
 and anything else a browser keeps belong to the address it was kept under, and
@@ -1309,57 +1381,45 @@ is an offence in itself in India ([IT
 Act](https://www.indiacode.nic.in/bitstream/123456789/13116/1/it_act_2000_updated.pdf),
 section 67B). Leave it where it is, and ask the police how they want it.
 
-**Emails when something waits.** Without them, nothing tells anyone that a post
-is held, or that a reader has reported one. To get them, run the script with the
-addresses to write to, up to 16, with a comma and no space between them:
+**An email when a post is held.** Without one, nothing tells anyone that a post
+is waiting. To get one, run the script with the addresses to write to, up to 16,
+with a comma and no space between them:
 
 ```bash
 ALERT_EMAILS=you@example.com,friend@example.com bash deploy/first-deploy.sh YOUR_PROJECT_ID
 ```
 
 Run it in Cloud Shell, which has the part of `gcloud` that this needs (`gcloud
-beta`). The script makes two alert policies in Cloud Monitoring, which watch the
-service's log, and a notification channel for each address, which both write to:
+beta`). The script makes an alert policy in Cloud Monitoring, which watches the
+service's log for the line that a held post leaves, and a notification channel
+for each address. Later runs without `ALERT_EMAILS` leave them as they are. A
+run with it sets them again, and the list it is given is the whole list: an
+address that is no longer on it gets no more emails, and its channel is deleted.
 
-- **A post is held.** This one goes by the line that a held post leaves.
-- **A report is urgent.** This one goes by the line that the site logs when a
-  reader says that a post is child abuse or a threat, that somebody may hurt or
-  kill themselves, or that the post is about them. Any other report brings no
-  email.
+The email comes from `alerting-noreply@google.com`. Look in the spam folder for
+the first one, and have a group address accept mail from that sender. It says
+that a post is waiting and may be a threat, and links to the moderators' page
+and to this section. It has none of the post's words, because the log it goes by
+has none. It cannot say which rule held the post either: the site does not log
+that. The link to the page is on the domain that the site had in the last run
+with `ALERT_EMAILS`, so once that changes (section 2.10), make another such run.
 
-Later runs without `ALERT_EMAILS` leave them as they are. A run with it sets
-them again, and the list it is given is the whole list: an address that is no
-longer on it gets no more emails, and its channel is deleted.
+It does not take the place of reading the held posts every day:
 
-The emails come from `alerting-noreply@google.com`. Look in the spam folder for
-the first ones, and have a group address accept mail from that sender. Each says
-what is waiting, and links to the moderators' page and to this section. It has
-none of the post's words, because the log it goes by has none. It cannot say
-which rule held the post, or what the reader reported it for, either: the site
-does not log that. The link to the page is on the domain that the site had in
-the last run with `ALERT_EMAILS`, so once that changes (section 2.10), make
-another such run.
-
-They do not take the place of looking every day:
-
-- **One email in five minutes at most** for each of the two, the shortest wait
-  Google allows, and none later for what came in between. So look again five
+- **One email in five minutes at most**, the shortest wait Google allows, and
+  none later for a post that was held in between. So read them again five
   minutes after an email came.
-- **20 emails a day at most** for each. After that nothing comes until Google
-  starts its count again, however many posts are held or reported.
+- **20 emails a day at most.** After that nothing comes until Google starts its
+  count again, however many posts are held.
 - **No reminder.** A post that nobody reads is not mentioned twice.
 
-Give new alerts a few minutes to start, then try them once. This logs a line
-like the one that each of them waits for, in a log of its own, and makes no post
-and no report. Two emails should come:
+Give a new alert a few minutes to start, then try it once. This logs a line like
+the one that a held post leaves, in a log of its own, and makes no post:
 
 ```bash
-for line in '{"msg":"request","method":"POST","path":"/alert-test","status":202}' \
-    '{"msg":"report waiting","urgent":true}'; do
-  gcloud logging write educhan-alert-test "$line" \
-    --payload-type=json --monitored-resource-type=cloud_run_revision \
-    --monitored-resource-labels=project_id=YOUR_PROJECT_ID,service_name=educhan,configuration_name=educhan,revision_name=alert-test,location=asia-south1
-done
+gcloud logging write educhan-alert-test '{"msg":"request","method":"POST","path":"/alert-test","status":202}' \
+  --payload-type=json --monitored-resource-type=cloud_run_revision \
+  --monitored-resource-labels=project_id=YOUR_PROJECT_ID,service_name=educhan,configuration_name=educhan,revision_name=alert-test,location=asia-south1
 ```
 
 Put a volunteer's address on the list only if they agree to it. The script keeps
@@ -1367,11 +1427,11 @@ the addresses in this Google Cloud project alone. One that is taken off the list
 is deleted with its channel, but the project's audit log can still show it for
 400 days, and that log cannot be switched off.
 
-To stop the emails, delete what the script made. The policies go first, because
+To stop the emails, delete what the script made. The policy goes first, because
 Google does not delete a channel that a policy still uses:
 
 ```bash
-for policy in $(gcloud monitoring policies list --filter='userLabels.educhan=("held-posts" "urgent-reports")' --format='value(name)'); do
+for policy in $(gcloud monitoring policies list --filter='userLabels.educhan="held-posts"' --format='value(name)'); do
   gcloud monitoring policies delete "$policy" --quiet
 done
 for channel in $(gcloud beta monitoring channels list --filter='userLabels.educhan="held-posts"' --format='value(name)'); do
@@ -1379,9 +1439,9 @@ for channel in $(gcloud beta monitoring channels list --filter='userLabels.educh
 done
 ```
 
-They cost nothing for now: Google says that it will not charge for alerts before
-1 September 2027, and lists under a dollar a month for the two of them after that
-([prices](https://cloud.google.com/products/observability/pricing)).
+It costs nothing for now: Google says that it will not charge for alerts before
+1 September 2027, and lists well under a dollar a month for one like this after
+that ([prices](https://cloud.google.com/products/observability/pricing)).
 
 ### 2.12 Volunteer moderators
 
@@ -1411,7 +1471,7 @@ domain first (section 2.10): after a move, every volunteer needs a new link.
 The rest has to come from you:
 
 - **Look every day.** Nothing tells them that a post is waiting, unless they
-  agree to have their address on the alerts' list (section 2.11).
+  agree to have their address on the alert's list (section 2.11).
 - **Leave a serious post where it is**: a threat that could be real, somebody
   who may really be after a child, or sexual talk with or about somebody under
   18. Rejecting it destroys the only copy, which the police may need. They tell

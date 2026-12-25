@@ -389,8 +389,9 @@ func (a *App) handleVerifyConfirm(w http.ResponseWriter, r *http.Request) {
 // that record rather than from the header, so the server's word is what a badge
 // says.
 //
-// This is the only place in the server that reads credentialHeader, and
-// postBadge is the only caller — a credential is examined when it is being
+// This is the only place in the server that reads credentialHeader, and it has
+// two callers: postBadge, and revealStep for the mutual reveal's three steps
+// that another badge holder relies on. A credential is examined when it is being
 // used, on the request that uses it, and at no other time. There is
 // deliberately no cookie fallback: a cookie would arrive on every request to
 // the origin, and a credential that arrives everywhere is a session identifier

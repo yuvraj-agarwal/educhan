@@ -426,9 +426,9 @@ func TestSweepStopsWhenCancelled(t *testing.T) {
 	if err == nil {
 		t.Fatal("a cancelled sweep reported success")
 	}
-	// The step it stopped at is its first, before any batch: ExpireHeld.
+	// The step it stopped at is its first: SweepRemoved.
 	if !errors.Is(err, context.Canceled) ||
-		err.Error() != "sweep archived threads: expire held threads: context canceled" {
+		err.Error() != "sweep removed posts: context canceled" {
 		t.Errorf("a sweep cancelled before it began returned %q, want the stop and nothing else", err)
 	}
 	stoppedSweepPruned(t, h, &logs, before, report, SweepReport{SpentCaptchas: 1})
@@ -1093,9 +1093,9 @@ func TestSweepLogsOnlyCounts(t *testing.T) {
 	delete(record, "time")
 	delete(record, "level")
 	delete(record, "msg")
-	want := map[string]any{"threads": 1.0, "posts": 1.0, "attachments": 1.0,
+	want := map[string]any{"threads": 1.0, "posts": 1.0, "attachments": 1.0, "removed": 0.0,
 		"blobs_removed": 2.0, "blob_failures": 0.0, "blobs_missing": 0.0, "credentials_rewritten": 1.0,
-		"spent_captchas": 1.0}
+		"spent_captchas": 1.0, "reveals_wiped": 0.0}
 	if fmt.Sprint(record) != fmt.Sprint(want) {
 		t.Errorf("sweep record = %v, want exactly %v", record, want)
 	}
@@ -2466,9 +2466,9 @@ func TestSweepFailsWhenVacuumLeavesATableInItsFile(t *testing.T) {
 	delete(record, "time")
 	delete(record, "level")
 	delete(record, "msg")
-	want := map[string]any{"threads": 0.0, "posts": 0.0, "attachments": 0.0,
+	want := map[string]any{"threads": 0.0, "posts": 0.0, "attachments": 0.0, "removed": 0.0,
 		"blobs_removed": 0.0, "blob_failures": 0.0, "blobs_missing": 0.0, "credentials_rewritten": 1.0,
-		"spent_captchas": 0.0}
+		"spent_captchas": 0.0, "reveals_wiped": 0.0}
 	if fmt.Sprint(record) != fmt.Sprint(want) {
 		t.Errorf("sweep record = %v, want exactly %v", record, want)
 	}
