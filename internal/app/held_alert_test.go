@@ -25,15 +25,18 @@ import (
 // heldAlertTerm is one comparison of the alert's log filter.
 type heldAlertTerm struct{ field, op, value string }
 
-// heldAlertFilter reads the alert's log filter from first-deploy.sh.
+// heldAlertFilter reads the alert's log filter from first-deploy.sh. It is the
+// part that every alert on the log has, with this one's own in place of $2.
 func heldAlertFilter(t *testing.T) []heldAlertTerm {
 	t.Helper()
 	script := repositoryFile(t, "deploy/first-deploy.sh")
-	block := regexp.MustCompile(`conditionMatchedLog:\n( +)filter: >-\n((?: +.*\n)+?)[a-zA-Z]`).FindStringSubmatch(script)
-	if block == nil {
+	shared := regexp.MustCompile(`conditionMatchedLog:\n +filter: >-\n((?: +.*\n)+?)[a-zA-Z]`).FindStringSubmatch(script)
+	own := regexp.MustCompile(`\n +alert_policy held-posts "[^"]+" "\$\(when_logged "[^"]+" \\\n +'([^']+)'\)"`).FindStringSubmatch(script)
+	if shared == nil || own == nil {
 		t.Fatal("deploy/first-deploy.sh has no log filter for the held-post alert that this test can read")
 	}
-	filter := strings.ReplaceAll(strings.Join(strings.Fields(block[2]), " "), "${SERVICE}", "educhan")
+	filter := strings.NewReplacer("${SERVICE}", "educhan", "$2", own[1]).
+		Replace(strings.Join(strings.Fields(shared[1]), " "))
 	comparison := regexp.MustCompile(`^([A-Za-z_.]+)(!=|=)("[^"]*"|\d+)$`)
 	var terms []heldAlertTerm
 	for _, term := range strings.Split(filter, " AND ") {
@@ -188,22 +191,27 @@ func TestHeldPostAlertOpensTheModeratorsPage(t *testing.T) {
 	}
 }
 
-// The second link says what to do about a post that could be real, and how to
-// read the held posts with the moderation key.
-func TestHeldPostAlertLinksToTheGuide(t *testing.T) {
+// Each alert's email links to a section of the deploy guide. The held posts' says
+// what to do about a post that could be real, and how to read the held posts with
+// the moderation key. The one about a flood says how to tell a crowd from an
+// attack, and how to close the site and open it again.
+func TestAlertEmailsLinkToTheGuide(t *testing.T) {
 	script := repositoryFile(t, "deploy/first-deploy.sh")
-	link := regexp.MustCompile(`https://github\.com/yuvraj-agarwal/educhan/blob/main/(\S+)#(\S+)`).FindStringSubmatch(script)
-	if link == nil {
-		t.Fatal("deploy/first-deploy.sh has no link in the held-post alert's email that this test can read")
+	var sections []string
+	for _, link := range regexp.MustCompile(`https://github\.com/yuvraj-agarwal/educhan/blob/main/(\S+)#(\S+)`).FindAllStringSubmatch(script, -1) {
+		sections = append(sections, link[2])
+		// A heading's anchor on GitHub: lower case, punctuation gone, a hyphen for a space.
+		var anchors []string
+		for _, heading := range regexp.MustCompile(`(?m)^#+ (.+)$`).FindAllStringSubmatch(repositoryFile(t, link[1]), -1) {
+			anchor := regexp.MustCompile(`[^a-z0-9 _-]`).ReplaceAllString(strings.ToLower(heading[1]), "")
+			anchors = append(anchors, strings.ReplaceAll(anchor, " ", "-"))
+		}
+		if !slices.Contains(anchors, link[2]) {
+			t.Errorf("an alert's email links to %s#%s, and no heading there has that anchor", link[1], link[2])
+		}
 	}
-	// A heading's anchor on GitHub: lower case, punctuation gone, a hyphen for a space.
-	var anchors []string
-	for _, heading := range regexp.MustCompile(`(?m)^#+ (.+)$`).FindAllStringSubmatch(repositoryFile(t, link[1]), -1) {
-		anchor := regexp.MustCompile(`[^a-z0-9 _-]`).ReplaceAllString(strings.ToLower(heading[1]), "")
-		anchors = append(anchors, strings.ReplaceAll(anchor, " ", "-"))
-	}
-	if !slices.Contains(anchors, link[2]) {
-		t.Errorf("the held-post alert's email links to %s#%s, and no heading there has that anchor", link[1], link[2])
+	if want := []string{"211-held-posts", "213-when-the-site-is-flooded"}; !slices.Equal(sections, want) {
+		t.Errorf("the alerts' emails link to the sections %v, want %v", sections, want)
 	}
 }
 
