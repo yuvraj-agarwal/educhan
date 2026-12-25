@@ -1297,6 +1297,13 @@ func TestTheModeratorsPageFitsTogether(t *testing.T) {
 		}
 	}
 
+	// Every card has the address of its post, whether or not readers can see it: a
+	// moderator copies it for whoever has to act on the post.
+	if card := jsFunction(t, script, "fillIn"); !strings.Contains(card, "part(\"context\").href = `${boardPath(post.board)}thread/${post.thread_no}#p${post.no}`;") ||
+		strings.Contains(card, `part("context").hidden`) {
+		t.Error("mod.js has a card without a link to the post itself")
+	}
+
 	// Each decision goes to a route there is, and each route has one. None is said
 	// to delete anything, because nothing a moderator does deletes a post.
 	decisions := jsBlock(t, script, "const DECISIONS = {", "};")

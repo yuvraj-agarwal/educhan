@@ -529,12 +529,9 @@ function fillIn(card, post) {
   };
   const state = stateOf(post);
   const kinds = kindsOf(post);
-  const open = !post.thread_hidden && !post.thread_expired;
-
-  const up = state === "reported" && open && !post.hidden;
 
   card.classList.toggle("urgent", state !== "removed" && isUrgent(post));
-  card.classList.toggle("up", up);
+  card.classList.toggle("up", state === "reported" && !post.hidden && !post.thread_hidden && !post.thread_expired);
   fill("state", visibility(post));
   const reasons = kinds.map(({ name }, i) => (
     post.reports.length ? `${name} (${counted(post.reports[i].count, "report", "reports")})` : name
@@ -543,11 +540,11 @@ function fillIn(card, post) {
 
   let thread = `thread ${post.thread_no}`;
   if (post.is_op) thread = state === "held" ? "a new thread" : `a thread with ${counted(post.replies, "reply", "replies")}`;
-  fill("where", `${calledOf(post)}, ${post.is_op ? "" : "a reply in "}${open ? "" : thread}`);
+  fill("where", `${calledOf(post)}, ${post.is_op ? "" : "a reply in "}`);
   fill("in-thread", thread);
-  part("context").hidden = !open;
-  // A reply that is on the site is in the thread to be found.
-  part("context").href = `${boardPath(post.board)}thread/${post.thread_no}${up && !post.is_op ? `#p${post.no}` : ""}`;
+  // The post's own address, also while readers can't open it: it is what to copy
+  // for whoever sent the link, who can act on the post with it.
+  part("context").href = `${boardPath(post.board)}thread/${post.thread_no}#p${post.no}`;
 
   fill("name", post.name);
   fill("trip", post.tripcode);

@@ -27,8 +27,8 @@ var (
 	errConflict       = errors.New("already exists")
 	errNotHeld        = errors.New("post is not held")
 	errNotReported    = errors.New("post has no report waiting")
-	errRemoved        = errors.New("post has been removed")
-	errNotRemoved     = errors.New("post has not been removed")
+	errRemoved        = errors.New("post is already removed")
+	errNotRemoved     = errors.New("post is not removed")
 	errLegalHold      = errors.New("post is under a legal hold")
 )
 
@@ -1151,14 +1151,13 @@ func (s *Store) queuedPosts(ctx context.Context, which string, limit int, args .
 	for rows.Next() {
 		var (
 			h          = HeldPost{QueuedPost: QueuedPost{Reports: []ReportCount{}}}
-			removedAt  *time.Time
 			categories []string
 			counts     []int
 			att        attachmentRow
 		)
 		dest := append([]any{&h.Board, &h.ThreadNo, &h.No, &h.OP, &h.CreatedAt, &h.Subject,
 			&h.Name, &h.Tripcode, &h.PosterID, &h.Body, &h.Badge, &h.Replies,
-			&h.ThreadHidden, &h.ThreadExpired, &categories, &counts, &h.Reason, &removedAt,
+			&h.ThreadHidden, &h.ThreadExpired, &categories, &counts, &h.Reason, &h.RemovedAt,
 			&h.LegalHoldSince}, att.dest()...)
 		if err := rows.Scan(append(dest, &total)...); err != nil {
 			return nil, 0, err
@@ -1168,8 +1167,8 @@ func (s *Store) queuedPosts(ctx context.Context, which string, limit int, args .
 		for i, category := range categories {
 			h.Reports = append(h.Reports, ReportCount{Category: category, Count: counts[i]})
 		}
-		if removedAt != nil {
-			undo, deleted := removedAt.Add(undoFor), removedAt.Add(removedKeptFor)
+		if h.RemovedAt != nil {
+			undo, deleted := h.RemovedAt.Add(undoFor), h.RemovedAt.Add(removedKeptFor)
 			h.UndoUntil, h.DeletedAfter = &undo, &deleted
 		}
 		posts = append(posts, h)

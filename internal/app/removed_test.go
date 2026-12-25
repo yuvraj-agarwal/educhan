@@ -279,12 +279,12 @@ func TestARemovedPostIsPutBackOnlyOnPurpose(t *testing.T) {
 		posts  []int64
 		want   string
 	}{
-		{"a moderator", volunteer, "approve", []int64{rejected.No, down.No}, "post has been removed"},
-		{"a moderator", volunteer, "reject", []int64{rejected.No, down.No}, "post has been removed"},
-		{"a moderator", volunteer, "put-back", []int64{published.No, waiting.No}, "post has not been removed"},
-		{"the key", key, "approve", []int64{rejected.No, down.No}, "post has been removed"},
-		{"the key", key, "remove", []int64{rejected.No, down.No}, "post has been removed"},
-		{"the key", key, "put-back", []int64{published.No, waiting.No}, "post has not been removed"},
+		{"a moderator", volunteer, "approve", []int64{rejected.No, down.No}, "post is already removed"},
+		{"a moderator", volunteer, "reject", []int64{rejected.No, down.No}, "post is already removed"},
+		{"a moderator", volunteer, "put-back", []int64{published.No, waiting.No}, "post is not removed"},
+		{"the key", key, "approve", []int64{rejected.No, down.No}, "post is already removed"},
+		{"the key", key, "remove", []int64{rejected.No, down.No}, "post is already removed"},
+		{"the key", key, "put-back", []int64{published.No, waiting.No}, "post is not removed"},
 	} {
 		for _, no := range c.posts {
 			if status, out := c.decide(c.action, no); status != http.StatusConflict || out["error"] != c.want {
@@ -366,7 +366,7 @@ func TestTheQueueListsRemovedPostsOnlyWhenAsked(t *testing.T) {
 				t.Errorf("%s, %q: status %d, %+v; want the threat alone and 3 removed", name, query, status, q)
 				continue
 			}
-			if p := q.Posts[0]; !p.ThreadHidden || p.UndoUntil != nil || p.DeletedAfter != nil || len(p.Reports) != 0 {
+			if p := q.Posts[0]; !p.ThreadHidden || p.RemovedAt != nil || p.UndoUntil != nil || p.DeletedAfter != nil || len(p.Reports) != 0 {
 				t.Errorf("%s: the threat is listed as %+v, want its thread hidden and nothing about reports or a removal", name, p)
 			}
 		}
@@ -392,6 +392,9 @@ func TestTheQueueListsRemovedPostsOnlyWhenAsked(t *testing.T) {
 			t.Errorf("%s: the reply is listed as %+v, want both its reasons", name, reply)
 		}
 		for _, p := range q.Posts {
+			if p.RemovedAt == nil || time.Since(*p.RemovedAt) < 0 || time.Since(*p.RemovedAt) > time.Minute {
+				t.Errorf("%s: post %d was removed at %v, want just now", name, p.No, p.RemovedAt)
+			}
 			for what, times := range map[string]struct {
 				until *time.Time
 				after time.Duration

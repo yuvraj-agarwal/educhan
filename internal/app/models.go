@@ -141,9 +141,10 @@ type HeldPost struct {
 	// Reason is what the content filter held the post for, which one that was
 	// rejected keeps, or heldTakenDown for one that readers had seen.
 	Reason string `json:"held_reason"`
-	// UndoUntil is how long any moderator can put back a post that was removed,
-	// and DeletedAfter how long it is kept: the first sweep after that deletes
-	// it. Both are nil for one that waits, which it does until it is decided.
+	// RemovedAt is when the post was removed, UndoUntil how long any moderator
+	// can put it back, and DeletedAfter how long it is kept: the first sweep
+	// after that deletes it. All are nil for a post that was not removed.
+	RemovedAt    *time.Time `json:"removed_at,omitempty"`
 	UndoUntil    *time.Time `json:"undo_until,omitempty"`
 	DeletedAfter *time.Time `json:"deleted_after,omitempty"`
 	// LegalHoldSince is when the post was put under a legal hold, for a post

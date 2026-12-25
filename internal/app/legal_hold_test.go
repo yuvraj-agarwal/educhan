@@ -237,14 +237,14 @@ func TestLegalHoldsAreOnAListOfTheirOwn(t *testing.T) {
 			t.Errorf("post %d is listed as %+v, want everything the site has about it", p.No, p)
 		}
 	}
-	if p := q.Posts[0]; p.Reason != "" || p.UndoUntil != nil || p.DeletedAfter != nil || !slices.Equal(p.Reports, []ReportCount{{"threat", 2}}) {
+	if p := q.Posts[0]; p.Reason != "" || p.RemovedAt != nil || p.UndoUntil != nil || p.DeletedAfter != nil || !slices.Equal(p.Reports, []ReportCount{{"threat", 2}}) {
 		t.Errorf("the one that is up is listed as %+v, want its reports and nothing about a removal", p)
 	}
-	if p := q.Posts[1]; p.Reason != holdThreat || p.UndoUntil != nil || p.DeletedAfter != nil {
+	if p := q.Posts[1]; p.Reason != holdThreat || p.RemovedAt != nil || p.UndoUntil != nil || p.DeletedAfter != nil {
 		t.Errorf("the one that waits is listed as %+v, want what it is held for", p)
 	}
-	if p := q.Posts[2]; p.Reason != holdSelfHarm || p.DeletedAfter == nil {
-		t.Errorf("the rejected one is listed as %+v, want what it was held for and when its time is over", p)
+	if p := q.Posts[2]; p.Reason != holdSelfHarm || p.RemovedAt == nil || p.DeletedAfter == nil {
+		t.Errorf("the rejected one is listed as %+v, want what it was held for, since when it is removed and when its time is over", p)
 	}
 
 	for name, ask := range h.bothQueues(asha) {
