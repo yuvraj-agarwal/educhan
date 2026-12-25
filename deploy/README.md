@@ -101,10 +101,11 @@ that domain, behind a load balancer with Cloud Armor, and closes `run.app` to
 the public once the domain answers (section 2.10).
 
 With `ALERT_EMAILS=you@example.com` in front, it also has Google Cloud send an
-email when the content rules hold a post for a moderator, and when far more
-traffic than usual reaches the site. Section 2.11 says how to read the held
-posts, which somebody has to do every day with or without that email, and which
-posts bring none. Section 2.13 says what to do about a flood.
+email when the content rules hold a post for a moderator, when a reader reports
+something urgent, and when far more traffic than usual reaches the site. Section
+2.11 says how to read the held and the reported posts, which somebody has to do
+every day with or without those emails, and which posts bring none. Section 2.13
+says what to do about a flood.
 
 It runs builds as a service account of its own (`educhan-build`) rather than
 the project's default build account, so the build grants below are the same in
@@ -358,9 +359,9 @@ grant it at the project level.
 Two of those verbs are load-bearing and worth naming, because a narrower role
 looks tempting and breaks something:
 
-- **delete** is how a moderator removing a post removes its image and its
-  thumbnail. `roles/storage.objectCreator` alone leaves every deleted post's
-  blobs in the bucket for ever.
+- **delete** is how the sweep, and the moderation key, delete a post's image and
+  its thumbnail with it. `roles/storage.objectCreator` alone leaves every deleted
+  post's blobs in the bucket for ever.
 - **list** is how the server checks at startup that the bucket is usable. The
   API answers `404` for a missing bucket and a missing object alike, so without
   that check a mistyped name or a missing grant would show up as every image
@@ -462,13 +463,20 @@ threads as live, and its pruning deletes them with their images left in the
 bucket. **Nor across `0009`**, to an image from before posts could be held
 (`0009` to `0011` arrive together): that code knows nothing of `held_at`, so
 every post and thread the content rules held back for a moderator (threats,
-self-harm encouragement, grooming cues) would show in its thread, the index and
-the catalog for anyone to read and reply to, and nothing of `expired_at`, so
-every archived thread a held reply kept past its time would be back in the
-archive. On any board where the old pruning reaches a held thread, every new
-thread would fail too: that code counts held threads against `thread_limit` and
-archives whatever falls past it, and the schema forbids archiving a held thread.
-A held thread nobody replies to sinks with every new thread until it gets there.
+self-harm encouragement, grooming cues), or that a moderator took down, would
+show in its thread, the index and the catalog for anyone to read and reply to,
+and nothing of `expired_at`, so every archived thread a held reply kept past its
+time would be back in the archive. On any board where the old pruning reaches a
+held thread, every new thread would fail too: that code counts held threads
+against `thread_limit` and archives whatever falls past it, and the schema
+forbids archiving a held thread. A held thread nobody replies to sinks with every
+new thread until it gets there.
+
+Across `0020`, to an image from before reports, going back is safer. Readers still
+see no post that was taken down or that a report hid. But the moderators' page
+then lists those posts among the ones that wait, and rejecting one there deletes
+it for good, so tell the moderators to reject nothing until you have gone forward
+again.
 
 A binary that finds migrations it does not know logs an error saying so and
 still serves, so read the log after any rollback. `-sweep` refuses to run at all
@@ -629,10 +637,14 @@ excludes them too.
 
 A thread that falls off the end of its board is archived, and the sweeper
 deletes it, with its images, once its board's `archive_days` (7 by default) have
-passed. An archived thread with a held reply is the exception: the sweep that
-would have deleted it takes it out of public view instead (`expired_at`), and a
-later sweep removes it once its last held reply is approved or deleted. A held
-thread is never archived.
+passed. It deletes a post that a moderator took down or rejected 180 days after
+that (section 2.11).
+
+An archived thread with a post in it that has to stay is the exception: one that
+waits for a moderator, held or reported, one that was removed less than 180 days
+ago, or one under a legal hold. The sweep that would have deleted the thread
+takes it out of public view instead (`expired_at`), and a later one deletes it
+once nothing in it has to stay. A held thread is never archived.
 
 Each run also rewrites the verification tables, so that every credential issued
 before it carries the run's transaction id rather than its own; the root
@@ -1319,17 +1331,31 @@ honest posts about SQL or `<script>` until tuned.
 
 ### 2.11 Held posts
 
-The content rules hold a post that may be a threat, a grooming cue or
-encouragement of self-harm. It stays out of sight until a moderator approves or
-deletes it ([Held posts](../README.md#held-posts)), so somebody has to read
-them: every day, and soon after one comes in, because a threat may be meant for
-today.
+Two kinds of post wait for a moderator:
 
-**Reading them.** The easy way is the moderators' page, `/mod` on the site, which
-works on a phone too. It shows what is waiting, with a button to approve each
-post and one to reject it, which deletes it. Everybody who reads there needs a
-sign-in link first, you as well, and section 2.12 says how to make one. With the
-moderation key the same can be done in Cloud Shell:
+- **Held.** The content rules hold a post that may be a threat, a grooming cue or
+  encouragement of self-harm. No reader can see it until a moderator approves it
+  ([Held posts](../README.md#held-posts)).
+- **Reported.** A reader says that a post breaks the rules. It stays up until a
+  moderator has decided, unless the reader says that it is about them, which
+  hides it at once ([Reports](../README.md#reports)).
+
+So somebody has to read both: every day, and soon after one comes in, because a
+threat may be meant for today.
+
+**Reading them.** Both are on the moderators' page, `/mod` on the site, which
+works on a phone too. The ones that can least wait come first, each with what the
+rules say to do about it. Everybody who reads there needs a sign-in link first,
+you as well, and section 2.12 says how to make one.
+
+Nothing is deleted there. A post that is rejected or taken down is hidden, with
+its whole thread if it opened one. Any moderator can put it back for 14 days, and
+the moderation key can for as long as the post is kept. The nightly sweep
+(section 2.9) deletes it once it has been hidden for 180 days ([Removed
+posts](../README.md#removed-posts)).
+
+The held posts, but not the reported ones, can be read in Cloud Shell too, with
+the moderation key:
 
 ```bash
 gcloud config set project YOUR_PROJECT_ID
@@ -1338,83 +1364,125 @@ MOD_KEY="$(gcloud secrets versions access latest --secret=educhan-mod-key)"
 curl -sS "${SITE}/api/held" -H "X-Mod-Key: ${MOD_KEY}" | python3 -m json.tool --no-ensure-ascii
 ```
 
-`"total": 0` in the answer means that nothing is waiting. Otherwise threats come
-first, the oldest at the top, and then the rest. Each post shows its `board`,
-the number of its thread as `thread_no`, its own number as `no`, and why it was
-held as `held_reason`. Put the first three in place of `BOARD`, `THREAD` and
-`POST` in one of these commands. The upper one publishes the post, and the lower
-one deletes it:
+`"total": 0` in the answer means that none is held. Otherwise threats come first,
+the oldest at the top, and then the rest. Each post shows its `board`, the number
+of its thread as `thread_no`, its own number as `no`, and why it was held as
+`held_reason`. Put the first three in place of `BOARD`, `THREAD` and `POST` in one
+of these commands. The upper one publishes a held post. The lower one hides a
+post, whether it was held or up, and with `put-back` in place of `remove` it puts
+the post back:
 
 ```bash
 curl -sS -X POST "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST/approve" -H "X-Mod-Key: ${MOD_KEY}"
+curl -sS -X POST "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST/remove" -H "X-Mod-Key: ${MOD_KEY}"
+```
+
+For a post on the page, its link has all three: `/BOARD/thread/THREAD#pPOST`. On
+an institution's board that is `/u/NAME/thread/THREAD#pPOST`, and `BOARD` is
+`u-NAME`.
+
+**If somebody may be in danger now**, call the emergency number before you do
+anything else. It is [112](https://112.gov.in/about) in India. For a place in
+another country, call the police there. That goes for a writer who says that they
+will soon end their life as well. Leave such a post up, because saying how one
+feels is allowed, and answer it with the helplines from the site's rules.
+
+**For the police.** Three kinds of post have to be reported in any case, and
+straight away: a threat that may be real, a post by somebody who may really be
+after a child, and sexual talk with or about somebody under 18.
+
+1. **Hide it and keep it.** If readers can see it, take it down. If it is held,
+   leave it where it is. Then put it under a legal hold. From then on nothing
+   deletes it, neither the sweep nor the key, and nobody can approve it or put it
+   back. The hold itself hides nothing, so a post that is still up stays up:
+
+   ```bash
+   curl -sS -X POST "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST/legal-hold" -H "X-Mod-Key: ${MOD_KEY}"
+   ```
+
+2. **Tell the police** what the post says, its board and numbers, and its
+   `created_at`. In India you can do that at
+   [cybercrime.gov.in](https://cybercrime.gov.in), the Home Ministry's site,
+   which passes each report to the police of the state concerned. If it is about
+   a child, tell the local police yourself as well. In India anybody who knows of
+   a sexual offence against a child, or fears one, has to tell them or their
+   Special Juvenile Police Unit ([POCSO
+   Act](https://www.indiacode.nic.in/bitstream/123456789/2079/1/AA2012-32.pdf),
+   section 19).
+3. **Never copy the post or take a picture of it**, and open no link in it. It is
+   kept where it is, so ask the police how they want to see it. This matters most
+   for a post that describes a child sexually: collecting such material is an
+   offence in itself in India ([IT
+   Act](https://www.indiacode.nic.in/bitstream/123456789/13116/1/it_act_2000_updated.pdf),
+   section 67B).
+
+The posts under a legal hold are no longer on the page. Read them as you read the
+held ones, with `/api/legal-holds` in place of `/api/held`. When the police no
+longer need a post, the command in step 1 with `-X DELETE` in place of `-X POST`
+lifts the hold.
+
+**Somebody's private details**, such as a phone number or an address, need not be
+kept for 180 days. Once such a post has been taken down, the key can delete it at
+once and for good, with its whole thread if it opened one. Never do that to a post
+that the police may need, because it destroys the only copy:
+
+```bash
 curl -sS -X DELETE "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST" -H "X-Mod-Key: ${MOD_KEY}"
 ```
 
-Leave three kinds of post where they are: a threat that may be real, a post by
-somebody who may really be after a child, and sexual talk with or about somebody
-under 18. Deleting one destroys the only copy, and one that waits is hidden from
-every reader. Report it straight away:
-
-- **If somebody may be in danger now**, call the emergency number, which is
-  [112](https://112.gov.in/about) in India. For a place in another country, call
-  the police there.
-- **If not**, tell the police. In India you can do that at
-  [cybercrime.gov.in](https://cybercrime.gov.in), the Home Ministry's site,
-  which passes each report to the police of the state concerned.
-- **If it is about a child**, tell the local police yourself as well. In India
-  anybody who knows of a sexual offence against a child, or fears one, has to
-  tell them or their Special Juvenile Police Unit ([POCSO
-  Act](https://www.indiacode.nic.in/bitstream/123456789/2079/1/AA2012-32.pdf),
-  section 19).
-
-Tell them what the post says, its board and numbers, and its `created_at`.
-Delete it only when they no longer need it. **Never copy or save a post that
-describes a child sexually**, and open no link in it: collecting such material
-is an offence in itself in India ([IT
-Act](https://www.indiacode.nic.in/bitstream/123456789/13116/1/it_act_2000_updated.pdf),
-section 67B). Leave it where it is, and ask the police how they want it.
-
-**An email when a post is held.** Without one, nothing tells anyone that a post
-is waiting. To get one, run the script with the addresses to write to, up to 16,
-with a comma and no space between them:
+**Emails when something waits.** Without them, nothing tells anyone that a post
+is held, or that a reader has reported one. To get them, run the script with the
+addresses to write to, up to 16, with a comma and no space between them:
 
 ```bash
 ALERT_EMAILS=you@example.com,friend@example.com bash deploy/first-deploy.sh YOUR_PROJECT_ID
 ```
 
 Run it in Cloud Shell, which has the part of `gcloud` that this needs (`gcloud
-beta`). The script makes an alert policy in Cloud Monitoring, which watches the
-service's log for the line that a held post leaves, and a notification channel
-for each address. It makes a second policy for the same addresses, which writes
-when the site is flooded (section 2.13). Later runs without `ALERT_EMAILS` leave
-them as they are. A run with it sets them again, and the list it is given is the
-whole list: an address that is no longer on it gets no more emails, and its
-channel is deleted.
+beta`). The script makes alert policies in Cloud Monitoring, and a notification
+channel for each address, which all of them write to. Two of the policies watch
+the service's log:
 
-The email comes from `alerting-noreply@google.com`. Look in the spam folder for
-the first one, and have a group address accept mail from that sender. It says
-that a post is waiting and may be a threat, and links to the moderators' page
-and to this section. It has none of the post's words, because the log it goes by
-has none. It cannot say which rule held the post either: the site does not log
-that. The link to the page is on the domain that the site had in the last run
-with `ALERT_EMAILS`, so once that changes (section 2.10), make another such run.
+- **A post is held.** This one goes by the line that a held post leaves.
+- **A report is urgent.** This one goes by the line that the site logs when a
+  reader says that a post is child abuse or a threat, that somebody may hurt or
+  kill themselves, or that the post is about them. A report for any other reason
+  brings no email.
 
-It does not take the place of reading the held posts every day:
+The third writes when the site is flooded (section 2.13). Later runs without
+`ALERT_EMAILS` leave them all as they are. A run with it sets them again, and the
+list it is given is the whole list: an address that is no longer on it gets no
+more emails, and its channel is deleted.
 
-- **One email in five minutes at most**, the shortest wait Google allows, and
-  none later for a post that was held in between. So read them again five
-  minutes after an email came.
-- **20 emails a day at most.** After that nothing comes until Google starts its
-  count again, however many posts are held.
+The emails come from `alerting-noreply@google.com`. Look in the spam folder for
+the first ones, and have a group address accept mail from that sender. These two
+say what is waiting, and link to the moderators' page and to this section. They
+have none of the post's words, because the log they go by has none. They cannot
+say which rule held the post, or what the reader reported it for, either: the site
+does not log that. The link to the page is on the domain that the site had in the
+last run with `ALERT_EMAILS`, so once that changes (section 2.10), make another
+such run.
+
+They do not take the place of looking every day:
+
+- **One email of each kind in five minutes at most**, the shortest wait Google
+  allows, and none later for what came in between. So look again five minutes
+  after an email came.
+- **20 emails of each kind a day at most.** After that nothing comes until Google
+  starts its count again, however many posts are held or reported.
 - **No reminder.** A post that nobody reads is not mentioned twice.
 
-Give a new alert a few minutes to start, then try it once. This logs a line like
-the one that a held post leaves, in a log of its own, and makes no post:
+Give new alerts a few minutes to start, then try both once. This logs a line like
+the one that each of them goes by, in a log of its own, and makes no post and no
+report. Two emails should come:
 
 ```bash
-gcloud logging write educhan-alert-test '{"msg":"request","method":"POST","path":"/alert-test","status":202}' \
-  --payload-type=json --monitored-resource-type=cloud_run_revision \
-  --monitored-resource-labels=project_id=YOUR_PROJECT_ID,service_name=educhan,configuration_name=educhan,revision_name=alert-test,location=asia-south1
+for line in '{"msg":"request","method":"POST","path":"/alert-test","status":202}' \
+    '{"msg":"report waiting","urgent":true}'; do
+  gcloud logging write educhan-alert-test "$line" \
+    --payload-type=json --monitored-resource-type=cloud_run_revision \
+    --monitored-resource-labels=project_id=YOUR_PROJECT_ID,service_name=educhan,configuration_name=educhan,revision_name=alert-test,location=asia-south1
+done
 ```
 
 Put a volunteer's address on the list only if they agree to it. They then get
@@ -1429,7 +1497,7 @@ The policies go first, because Google does not delete a channel that a policy
 still uses:
 
 ```bash
-for policy in $(gcloud monitoring policies list --filter='userLabels.educhan=("held-posts" "flood")' --format='value(name)'); do
+for policy in $(gcloud monitoring policies list --filter='userLabels.educhan=("held-posts" "urgent-reports" "flood")' --format='value(name)'); do
   gcloud monitoring policies delete "$policy" --quiet
 done
 for channel in $(gcloud beta monitoring channels list --filter='userLabels.educhan="held-posts"' --format='value(name)'); do
@@ -1438,15 +1506,16 @@ done
 ```
 
 The alerts cost nothing for now: Google says that it will not charge for them
-before 1 September 2027, and lists about a dollar a month for these two after
-that ([prices](https://cloud.google.com/products/observability/pricing)).
+before 1 September 2027, and lists about $1.50 a month for these three after that
+([prices](https://cloud.google.com/products/observability/pricing)).
 
 ### 2.12 Volunteer moderators
 
-Volunteers decide the held posts on a page of their own, `/mod`, and never get
-the moderation key ([The moderators'
-page](../README.md#the-moderators-page)). They can read what is waiting, and
-approve a post or reject it, which deletes it. Their sign-in opens nothing else.
+Volunteers decide the held and the reported posts on a page of their own, `/mod`,
+and never get the moderation key ([The moderators'
+page](../README.md#the-moderators-page)). They can approve a held post or reject
+it, leave a reported one up or take it down, and put back what was hidden in the
+last 14 days. They can delete nothing, and their sign-in opens nothing else.
 
 **Adding one.** Ask only adults you trust, and have two at least, so that one
 can be away. In Cloud Shell, in an up-to-date checkout:
@@ -1460,7 +1529,8 @@ only that person can read it, because it signs in whoever uses it first. It
 works once, in one browser, within a day. For a second device, or once a link
 has ended, run the same command again. The name is for you and for the record of
 what was decided, so a first name or a nickname will do. Add yourself as well:
-on the page you can read the held posts from your phone, without the key.
+the reported posts are listed on the page alone, and it works from your phone,
+without the key.
 
 A link and a sign-in are good for one address only. So put the site on its own
 domain first (section 2.10): after a move, every volunteer needs a new link.
@@ -1469,20 +1539,20 @@ domain first (section 2.10): after a move, every volunteer needs a new link.
 The rest has to come from you:
 
 - **Look every day.** Nothing tells them that a post is waiting, unless they
-  agree to have their address on the alert's list (section 2.11).
-- **Leave a serious post where it is**: a threat that could be real, somebody
-  who may really be after a child, or sexual talk with or about somebody under
-  18. Rejecting it destroys the only copy, which the police may need. They tell
-  you at once which board and number it is, and never copy the post or take a
-  picture of it.
+  agree to have their address on the list for the emails (section 2.11).
+- **A serious post** is a threat that could be real, one by somebody who may
+  really be after a child, or sexual talk with or about somebody under 18. If
+  readers can see it, they take it down. If it is held, they leave it where it is.
+  Either way they tell you at once which board and number it is, and never copy
+  the post or take a picture of it.
 - **How to reach you**, at any hour. If somebody may be in danger now, they do
   not wait for you: they call the emergency number themselves, which is 112 in
   India.
 - **They can stop whenever they need to.** These posts can be hard to read.
 
-Report a post that they tell you about as section 2.11 says, and let them know
-when you have. In India the duty to report an offence against a child is theirs
-as much as yours.
+Section 2.11 says what to do with a post that they tell you about. Let them know
+when you have done it. In India the duty to report an offence against a child is
+theirs as much as yours.
 
 **Afterwards.** The same script shows who they are and what they decided, and
 removes one:
@@ -1493,8 +1563,9 @@ bash deploy/moderators.sh YOUR_PROJECT_ID log           # what was decided and w
 bash deploy/moderators.sh YOUR_PROJECT_ID remove Asha   # signs them out everywhere at once
 ```
 
-Read the log from time to time, and more often while a volunteer is new: the
-address beside a post they approved opens it. It goes back 90 days, and says
+Read the log from time to time, and more often while a volunteer is new. The
+address beside a post opens it, if readers can see it. One that a volunteer hid
+by mistake is on the page, under Removed. The log goes back 180 days, and says
 `the key` where somebody used the moderation key instead. Remove a volunteer who
 stops. Remove one who loses a device that they were signed in on as well, and
 then add them again.
@@ -1658,7 +1729,7 @@ ones whose value differs between a development machine and Cloud Run:
 | `EDUCHAN_VERIFY_SECRET` | unset unless testing verification | **unset** | Institutional verification. Unset switches it off; rotating it revokes every badge. Left off on Cloud Run until a mail `Sender` exists — see below |
 | `EDUCHAN_TRUST_PROXY` | `0` | `1`, or `2` behind the load balancer | How many entries at the end of `X-Forwarded-For` Google wrote. On `run.app`, Cloud Run's front end appends one, the caller's address. The load balancer of section 2.10 appends two, the visitor's address and then its own. Raised only after `run.app` is closed, and lowered before it opens again (section 2.10) |
 | `EDUCHAN_LOG_FORMAT` | `text` (default) | `json` | JSON is what Cloud Logging parses into structured fields |
-| `EDUCHAN_THREAD_COOLDOWN` / `_POST_` / `_UPLOAD_` | `30` / `5` / `15` | same | Seconds; `0` disables one |
+| `EDUCHAN_THREAD_COOLDOWN` / `_POST_` / `_UPLOAD_` / `_REPORT_` | `30` / `5` / `15` / `5` | same | Seconds; `0` disables one |
 | `EDUCHAN_MAX_UPLOAD_BYTES` | `8388608` | `8388608` | Cloud Run's own request limit is 32 MiB |
 | `EDUCHAN_DB_MAX_CONNS` | `3` (default) | `3` | Connection pool cap per instance; times `maxScale` it must fit the Cloud SQL tier (section 3) |
 | `EDUCHAN_UPLOADS_ENABLED` | `1` when testing images | **`false`** | Off refuses image posts with `403`. Keep it off until images are stripped of metadata and scanned |
