@@ -1417,10 +1417,12 @@ gcloud logging write educhan-alert-test '{"msg":"request","method":"POST","path"
   --monitored-resource-labels=project_id=YOUR_PROJECT_ID,service_name=educhan,configuration_name=educhan,revision_name=alert-test,location=asia-south1
 ```
 
-Put a volunteer's address on the list only if they agree to it. The script keeps
-the addresses in this Google Cloud project alone. One that is taken off the list
-is deleted with its channel, but the project's audit log can still show it for
-400 days, and that log cannot be switched off.
+Put a volunteer's address on the list only if they agree to it. They then get
+the email about a flood as well, which asks them to tell you at once if they
+can't close the site. The script keeps the addresses in this Google Cloud project
+alone. One that is taken off the list is deleted with its channel, but the
+project's audit log can still show it for 400 days, and that log cannot be
+switched off.
 
 To stop the emails, these and the ones about a flood, delete what the script made.
 The policies go first, because Google does not delete a channel that a policy
