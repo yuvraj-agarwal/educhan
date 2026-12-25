@@ -1435,8 +1435,12 @@ between the two, and what has to stay true.
   in the same transaction, as `CreateThread` does. A post that is not held is
   `409 post is not held` (`errNotHeld`). Rejecting a held post is deleting it, by the
   routes that delete any other.
-- **Not built**: reports, a place of their own in storage for held images, and any way
-  to tell a moderator that a threat is held. Somebody has to read the queue.
+- **Not built**: reports, and a place of their own in storage for held images. The app
+  tells no moderator that a post is held, threats included, so somebody has to read the
+  queue. `deploy/first-deploy.sh` can have Google Cloud send an email (`ALERT_EMAILS`,
+  `deploy/README.md` section 2.11), one in five minutes at most. That alert goes by the
+  request's line in the log, a `POST` answered `202`, so a new handler that answers
+  `202` needs a place in its filter (`held_alert_test.go`).
 
 ```bash
 EDUCHAN_MOD_KEY=dev-mod-key EDUCHAN_POST_COOLDOWN=0 make run
@@ -2299,8 +2303,8 @@ curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO/posts/$PNO \
   `internal/app/verify_api_test.go`, `internal/app/verify_transport_test.go`,
   `internal/app/migrate_test.go`, `internal/app/markup_api_test.go`,
   `internal/app/logging_test.go`, `internal/app/media_backend_test.go`,
-  `internal/app/captcha_api_test.go`, `internal/app/filter_api_test.go`, and
-  `TestClientKnowsTheServersImageRefusals`,
+  `internal/app/captcha_api_test.go`, `internal/app/filter_api_test.go`,
+  `internal/app/held_alert_test.go`, and `TestClientKnowsTheServersImageRefusals`,
   `TestClientReadsTheContentRulesAnswersTheServerGives`,
   `TestClientKnowsWhenNoCodeIsPending` and `TestAnExpiredCodeIsSaidToHaveExpired` in
   `internal/app/web_invariants_test.go`) run the whole app against an isolated schema in
