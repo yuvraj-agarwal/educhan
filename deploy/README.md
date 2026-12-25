@@ -1197,6 +1197,10 @@ gcloud compute project-info describe --project PROJECT_ID \
   grep SECURITY_POLIC
 ```
 
+The script looks at the limits for the other parts of the load balancer in the
+same way. A new project has 10 or more of each, so none of them should ever stop
+a run.
+
 A limit that the script could not read shows only later, when the policy fails
 with a quota error that names a limit of 0. That run stops with the site deployed
 and still at the address it had. The address it reserved for the load balancer

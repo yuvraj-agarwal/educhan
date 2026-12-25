@@ -455,21 +455,62 @@ if [[ -n "$DOMAIN" ]]; then
       sleep 10
     done
   fi
-  # Cloud Armor's limits, read before anything is made. A project can have none
-  # of it, as while its billing account is on the free trial, and the run would
-  # then stop at the policy, far down: the site deployed, with no load balancer
-  # in front of it. Only a limit that reads 0 counts, and NO_ARMOR holds those.
-  # One that can't be read, or that Google does not list, is left to that step to
+  # Google's limits for what the load balancer is made of, read before anything
+  # is made. A project can have none of Cloud Armor, as while its billing account
+  # is on the free trial, and the run would then stop at the policy, far down:
+  # the site deployed, with no load balancer in front of it. Only a limit that
+  # reads 0 counts: NO_ARMOR holds Cloud Armor's, and NO_EDGE the others. One
+  # that can't be read, or that Google does not list, is left to its own step to
   # find out. A site that is behind its load balancer gets its release whatever
   # the limits say, and Cloud Armor's policy, where it has none yet, from the
   # first run that finds an allowance.
   NO_ARMOR=""
-  if ! exists gcloud compute security-policies describe "$EDGE_POLICY" --global; then
-    NO_ARMOR="$(gcloud compute project-info describe --flatten='quotas[]' \
+  NO_EDGE=""
+  policy_made=""
+  if exists gcloud compute security-policies describe "$EDGE_POLICY" --global; then
+    policy_made=1
+  fi
+  if [[ -z "$policy_made" || -z "$EDGE_DOMAIN" ]]; then
+    zero_limits="$(gcloud compute project-info describe --flatten='quotas[]' \
       --format='value(quotas.metric,quotas.limit)' </dev/null 2>/dev/null |
-      awk '($1 == "SECURITY_POLICIES" || $1 == "SECURITY_POLICY_RULES") && $2 != "" && $2 == 0 { print "  " $1 }' || true)"
-    if [[ -n "$NO_ARMOR" && -z "$ALLOW_NO_ARMOR" && -z "$EDGE_DOMAIN" ]]; then
-      cat >&2 <<EOF
+      awk '$2 != "" && $2 == 0 { print "  " $1 }' || true)"
+    if [[ -z "$policy_made" ]]; then
+      NO_ARMOR="$(grep -xE '  SECURITY_POLIC(IES|Y_RULES)' <<<"$zero_limits" || true)"
+    fi
+    if [[ -z "$EDGE_DOMAIN" ]]; then
+      edge_limits='NETWORK_ENDPOINT_GROUPS|SSL_(CERTIFICATES|POLICIES)|URL_MAPS|TARGET_HTTPS?_PROXIES'
+      edge_limits+='|GLOBAL_EXTERNAL_MANAGED_(BACKEND_SERVICES|FORWARDING_RULES)'
+      NO_EDGE="$(grep -xE "  (${edge_limits})" <<<"$zero_limits" || true)"
+    fi
+  fi
+  # The end of a run that such a limit stops.
+  stop_at_limits() {
+    if [[ "$INGRESS" != "$CLOSED" ]]; then
+      echo "Without DOMAIN the script puts the site on a run.app address meanwhile." >&2
+    fi
+    exit 1
+  }
+  if [[ -n "$NO_EDGE" ]]; then
+    if [[ -n "$NO_ARMOR" ]]; then
+      NO_EDGE+=$'\n'"$NO_ARMOR"
+    fi
+    cat >&2 <<EOF
+
+The load balancer for ${DOMAIN} can't be built yet, because Google's limit for
+this project is 0 on:
+
+${NO_EDGE}
+
+So this run stops here, before it makes or deploys anything. Ask Google to raise
+all of that to 3 or more, which is enough for this site:
+
+  https://console.cloud.google.com/iam-admin/quotas?project=${PROJECT_ID}
+
+Then run this script again.
+EOF
+    stop_at_limits
+  elif [[ -n "$NO_ARMOR" && -z "$ALLOW_NO_ARMOR" && -z "$EDGE_DOMAIN" ]]; then
+    cat >&2 <<EOF
 
 The load balancer for ${DOMAIN} needs Cloud Armor, one policy with two rules,
 and Google's limit for this project is 0 on:
@@ -494,13 +535,9 @@ without Cloud Armor meanwhile, and a later run adds that once it can. Until
 then nothing limits how many requests one address can make: read what that
 means in deploy/README.md section 2.10 first.
 EOF
-      if [[ "$INGRESS" != "$CLOSED" ]]; then
-        echo "Without DOMAIN the script puts the site on a run.app address meanwhile." >&2
-      fi
-      exit 1
-    fi
-    if [[ -n "$NO_ARMOR" && -n "$EDGE_RATE" ]]; then
-      cat >&2 <<EOF
+    stop_at_limits
+  elif [[ -n "$NO_ARMOR" && -n "$EDGE_RATE" ]]; then
+    cat >&2 <<EOF
 
 EDGE_RATE sets Cloud Armor's flood limit, and this project can have none yet:
 Google's limit for it is 0 on:
@@ -510,8 +547,7 @@ ${NO_ARMOR}
 So this run stops here, before it makes or deploys anything. Run it without
 EDGE_RATE.
 EOF
-      exit 1
-    fi
+    exit 1
   fi
   # An IPv4 address and no IPv6 one, for now. The app counts an IPv6 client by
   # its /64, but Cloud Armor's limit counts every address apart, and the count
