@@ -927,7 +927,9 @@ type DeletedPost struct {
 type lockedPost struct {
 	id, threadID int64
 	isOP         bool
-	// heldReason is empty while the post is published, and only then.
+	// heldReason is empty while the post is published, and only then. Otherwise
+	// it is what the content filter holds it for (holdReasons), heldReported or
+	// heldTakenDown.
 	heldReason string
 	// removed is set once a moderator or the key has taken the post out of
 	// sight, and undoable as well while any moderator can still put it back
@@ -1081,9 +1083,9 @@ const heldQueueLimit = 500
 func (s *Store) HeldPosts(ctx context.Context, reason string, limit int) (held []HeldPost, total int, err error) {
 	return s.queuedPosts(ctx, `
 		WHERE p.held_at IS NOT NULL AND p.removed_at IS NULL AND ($3 = '' OR p.held_reason = $3)
-		  AND l.post_id IS NULL
+		  AND p.held_reason <> $4 AND l.post_id IS NULL
 		ORDER BY p.held_reason = 'threat' DESC, p.held_at, p.id
-		LIMIT $2`, limit, reason)
+		LIMIT $2`, limit, reason, heldReported)
 }
 
 // RemovedPosts lists at most limit of the posts (limit is at least one) that
@@ -1116,8 +1118,8 @@ func (s *Store) LegalHolds(ctx context.Context, limit int) (held []HeldPost, tot
 // The lists of posts to decide leave out a held or removed one that is under a
 // legal hold: until that is lifted there is nothing to decide about it.
 //
-// A post on the site is listed with the reports of it that wait, and one that
-// was removed with those that waited then.
+// A reported post is listed with the reports of it that wait, and one that was
+// removed with those that waited then.
 func (s *Store) queuedPosts(ctx context.Context, which string, limit int, args ...any) (posts []HeldPost, total int, err error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT b.slug, t.no, p.no, p.is_op, p.created_at,
@@ -1162,6 +1164,7 @@ func (s *Store) queuedPosts(ctx context.Context, which string, limit int, args .
 			return nil, 0, err
 		}
 		h.Attachment = att.toAttachment()
+		h.Hidden = h.Reason == heldReported
 		for i, category := range categories {
 			h.Reports = append(h.Reports, ReportCount{Category: category, Count: counts[i]})
 		}
@@ -1206,7 +1209,7 @@ func (s *Store) HeldCounts(ctx context.Context, since time.Time) (byReason map[s
 		if err := rows.Scan(&reason, &waiting, &gone); err != nil {
 			return nil, 0, err
 		}
-		if waiting > 0 {
+		if slices.Contains(holdReasons, reason) {
 			byReason[reason] = waiting
 		}
 		removed += gone
@@ -1307,10 +1310,10 @@ func (s *Store) RejectHeld(ctx context.Context, board Board, threadNo, postNo in
 // anything does: the content filter does not hold it, or it has been removed.
 func waitsForApproval(post lockedPost) error {
 	switch {
-	case post.heldReason == "":
-		return errNotHeld
 	case post.removed:
 		return errRemoved
+	case !slices.Contains(holdReasons, post.heldReason):
+		return errNotHeld
 	}
 	return nil
 }
@@ -1324,7 +1327,7 @@ func (s *Store) Remove(ctx context.Context, board Board, threadNo, postNo int64,
 			return "", errRemoved
 		}
 		action := modTakeDown
-		if post.heldReason != "" {
+		if slices.Contains(holdReasons, post.heldReason) {
 			action = modReject
 		}
 		return action, hide(ctx, tx, post)
@@ -1388,10 +1391,17 @@ func hide(ctx context.Context, tx pgx.Tx, post lockedPost) error {
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE posts SET removed_at = now(), held_at = COALESCE(held_at, now()),
-		                 held_reason = CASE WHEN held_at IS NULL THEN $2 ELSE held_reason END
-		WHERE id = $1`, post.id, heldTakenDown); err != nil {
+		                 held_reason = CASE WHEN held_reason IN ('', $3) THEN $2 ELSE held_reason END
+		WHERE id = $1`, post.id, heldTakenDown, heldReported); err != nil {
 		return fmt.Errorf("remove post: %w", err)
 	}
+	return hideWithPost(ctx, tx, post)
+}
+
+// hideWithPost takes out of sight what goes with a post that has just been
+// hidden: its thread, if it opened one, and otherwise its place in the thread's
+// counts.
+func hideWithPost(ctx context.Context, tx pgx.Tx, post lockedPost) error {
 	if !post.isOP {
 		return recountThread(ctx, tx, post.threadID)
 	}
@@ -1449,38 +1459,93 @@ func freeOfLegalHolds(ctx context.Context, tx pgx.Tx, threadID, postID int64) er
 // and proves nothing about how many people complained.
 const reportsToReopen = 3
 
-// ReportPost counts one more report of a post for category, and says whether
-// that is what made the post wait for a moderator for that reason. It returns
-// errNotFound when the board has no such post that a reader can see.
+// ReportPost counts one more report of a post for category. It says whether that
+// is what made the post wait for a moderator for that reason, and whether it hid
+// the post, which the first report of it as aboutMe does while there is room
+// (hideReported). It returns errNotFound when the board has no such post that a
+// reader can see.
 //
 // It holds the post as it is until the report is in, so that one arriving while
 // a moderator decides waits for the decision (lockPost) and is then counted, or
 // not, by what became of the post.
-func (s *Store) ReportPost(ctx context.Context, board Board, postNo int64, category string) (opened bool, err error) {
-	err = s.pool.QueryRow(ctx, `
-		INSERT INTO reports AS r (post_id, category, count, opened_at)
-		SELECT p.id, $3, 1, now()
-		FROM posts p
-		JOIN threads t ON t.id = p.thread_id
-		WHERE p.board_id = $1 AND p.no = $2 AND p.held_at IS NULL
-		  AND t.held_at IS NULL AND t.expired_at IS NULL
-		FOR SHARE OF p
-		ON CONFLICT (post_id, category) DO UPDATE SET count = r.count + 1,
-		    opened_at = CASE WHEN r.opened_at IS NULL AND r.count + 1 >= $4 THEN now() ELSE r.opened_at END
-		RETURNING r.opened_at IS NOT DISTINCT FROM now()`, board.ID, postNo, category, reportsToReopen).Scan(&opened)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, errNotFound
-	}
-	return opened, err
+func (s *Store) ReportPost(ctx context.Context, board Board, postNo int64, category string) (opened, hidden bool, err error) {
+	err = s.inTx(ctx, func(tx pgx.Tx) error {
+		var post lockedPost
+		err := tx.QueryRow(ctx, `
+			SELECT p.id, t.id, p.is_op
+			FROM threads t
+			JOIN posts p ON p.thread_id = t.id
+			WHERE p.board_id = $1 AND p.no = $2 AND p.held_at IS NULL
+			  AND t.held_at IS NULL AND t.expired_at IS NULL
+			FOR UPDATE OF t, p`, board.ID, postNo).Scan(&post.id, &post.threadID, &post.isOP)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		}
+		if err != nil {
+			return err
+		}
+		var before bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM reports WHERE post_id = $1 AND category = $2)`,
+			post.id, category).Scan(&before); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO reports AS r (post_id, category, count, opened_at) VALUES ($1, $2, 1, now())
+			ON CONFLICT (post_id, category) DO UPDATE SET count = r.count + 1,
+			    opened_at = CASE WHEN r.opened_at IS NULL AND r.count + 1 >= $3 THEN now() ELSE r.opened_at END
+			RETURNING opened_at IS NOT DISTINCT FROM now()`, post.id, category, reportsToReopen).Scan(&opened); err != nil {
+			return err
+		}
+		if category == aboutMe && !before {
+			hidden, err = hideReported(ctx, tx, post)
+		}
+		return err
+	})
+	return opened, hidden, err
 }
 
-// KeepReported leaves a reported post up. It returns errNotReported when no
-// report of the post is waiting: nobody sent one, or somebody has just settled
-// it.
+// hideReportedLockID namespaces the advisory lock under which reports hide
+// posts, one report at a time, so that no two find the same last place free.
+const hideReportedLockID = 8125437190022
+
+// hideReported takes a post out of sight until a moderator has decided about it,
+// with its thread if it opened one, and says whether it did. It does not while
+// hiddenByReports posts are out of sight that way already, or when the post
+// opened a pinned thread, which whoever holds the key has read.
+//
+// A post under a legal hold is not for a moderator to decide, so it takes up no
+// place.
+func hideReported(ctx context.Context, tx pgx.Tx, post lockedPost) (bool, error) {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, hideReportedLockID); err != nil {
+		return false, fmt.Errorf("lock reports that hide: %w", err)
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE posts due SET held_at = now(), held_reason = $2
+		WHERE due.id = $1
+		  AND NOT (due.is_op AND (SELECT sticky FROM threads WHERE id = due.thread_id))
+		  AND (SELECT count(*) FROM posts p
+		       WHERE p.held_at IS NOT NULL AND p.held_reason = $2 AND NOT `+onLegalHold+`) < $3`,
+		post.id, heldReported, hiddenByReports)
+	if err != nil {
+		return false, fmt.Errorf("hide post: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	return true, hideWithPost(ctx, tx, post)
+}
+
+// KeepReported leaves a reported post up, and puts one that its report hid back
+// where it was, as PutBack does. It returns errNotReported when no report of the
+// post is waiting: nobody sent one, or somebody has just settled it.
 func (s *Store) KeepReported(ctx context.Context, board Board, threadNo, postNo int64, by *int64) (Decision, error) {
 	return s.decide(ctx, board, threadNo, postNo, by, func(tx pgx.Tx, post lockedPost) (string, error) {
 		if err := waitsReported(ctx, tx, post); err != nil {
 			return "", err
+		}
+		if post.heldReason == heldReported {
+			return modKeep, publish(ctx, tx, board, post, false)
 		}
 		return modKeep, forgetReports(ctx, tx, post.id)
 	})
@@ -1523,14 +1588,15 @@ func forgetReports(ctx context.Context, tx pgx.Tx, postID int64) error {
 	return nil
 }
 
-// ReportedPosts lists the posts on the site that have a report waiting for a
-// moderator, limit of them at most (at least one), and how many there are in
-// all. The one reported for the most serious thing comes first, and among those
-// the one that has waited longest: a report that somebody is in danger should
-// never be behind a page of others.
+// ReportedPosts lists the posts that have a report waiting for a moderator,
+// limit of them at most (at least one), and how many there are in all. The one
+// reported for the most serious thing comes first, and among those the one that
+// has waited longest: a report that somebody is in danger should never be behind
+// a page of others.
 func (s *Store) ReportedPosts(ctx context.Context, limit int) (reported []QueuedPost, total int, err error) {
 	posts, total, err := s.queuedPosts(ctx, `
-		WHERE p.held_at IS NULL AND p.id IN (SELECT post_id FROM reports WHERE opened_at IS NOT NULL)
+		WHERE p.id IN (SELECT post_id FROM reports WHERE opened_at IS NOT NULL)
+		  AND (p.held_at IS NULL OR l.post_id IS NULL)
 		ORDER BY r.worst, r.since, p.id
 		LIMIT $2`, limit)
 	if err != nil {

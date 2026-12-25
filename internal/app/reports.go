@@ -10,24 +10,45 @@ import (
 //
 // Every reader can report any post they can see, for one of a short list of
 // reasons and with nothing to type. The report goes on the moderators' list,
-// where one of them leaves the post up or takes it out of sight. No number of
-// reports hides anything by itself: whoever could send enough of them could
-// empty a board.
+// where one of them leaves the post up or takes it out of sight. Until then the
+// post stays where it is, however many reports of it come in: whoever could hide
+// a post by reporting it could empty a board.
+//
+// The one exception is a post that a reader says is about them. What it shows or
+// says of them spreads while it waits, so the first such report takes it out of
+// sight until a moderator has decided, and a few posts at most are out of sight
+// for that alone (hiddenByReports).
 //
 // Nothing about who sent a report is kept or logged. The server counts it
 // against a category of a post and forgets the request.
 
 // reportCategories is everything a post can be reported for, as
 // reports.category stores it (the migration's CHECK lists the same values), the
-// most serious first, which is the order the moderators' list is in.
+// most serious first, which is the order the moderators' list is in. Child
+// abuse is a reason of its own, and nothing else shares it: whoever has to
+// report that should not have to look for it under another name.
 var reportCategories = []string{
-	"sexual", "threat", "self_harm", "contact", "about_me",
-	"personal_info", "harassment", "spam", "other",
+	"child_abuse", "threat", "self_harm", "about_me", "sexual",
+	"contact", "personal_info", "harassment", "spam", "other",
 }
 
 // urgentReports are the reasons somebody should look at as soon as they can,
-// whatever the hour: a child, a threat, a life.
-var urgentReports = []string{"sexual", "threat", "self_harm"}
+// whatever the hour: a child, a threat, a life, and what is on the site about
+// the very person who reports it.
+var urgentReports = []string{"child_abuse", "threat", "self_harm", "about_me"}
+
+// aboutMe is the reason that hides a post at once.
+const aboutMe = "about_me"
+
+// hiddenByReports is how many posts at most are out of sight at any moment only
+// because somebody reported them as being about themselves. Zero would leave
+// every reported post up until a moderator has decided.
+const hiddenByReports = 5
+
+// heldReported is posts.held_reason for a post that such a report hides until a
+// moderator has decided. It is not one of holdReasons, which are the content
+// filter's own.
+const heldReported = "reported"
 
 // handleReport takes a reader's report of a post. The post is named in the
 // body, so that the record of requests does not say which one it was.
@@ -74,7 +95,7 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 	if !a.allowAction(w, "reporting", cooldowns) {
 		return
 	}
-	opened, err := a.store.ReportPost(r.Context(), board, req.Post, req.Category)
+	opened, hidden, err := a.store.ReportPost(r.Context(), board, req.Post, req.Category)
 	if err != nil {
 		a.fail(w, r, err, "could not store the report")
 		return
@@ -85,7 +106,7 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 	if opened {
 		a.log.Info("report waiting", "urgent", slices.Contains(urgentReports, req.Category))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"received": true})
+	writeJSON(w, http.StatusOK, map[string]any{"received": true, "hidden": hidden})
 }
 
 // handleModReports is the list of reported posts for a signed-in moderator, a

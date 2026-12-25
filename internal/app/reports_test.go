@@ -29,6 +29,7 @@ type reportedPost struct {
 		Count    int    `json:"count"`
 	} `json:"reports"`
 	Replies       int         `json:"replies"`
+	Hidden        bool        `json:"hidden"`
 	ThreadHidden  bool        `json:"thread_hidden"`
 	ThreadExpired bool        `json:"thread_expired"`
 	Attachment    *Attachment `json:"attachment"`
@@ -117,6 +118,20 @@ func readersSee(t *testing.T, h *harness, board string) string {
 
 /* Sending one -------------------------------------------------------------- */
 
+// A post can be reported for these reasons and no others, listed with what can
+// least wait first. Child abuse has one of its own, which nothing else shares,
+// so that nobody has to look for it under another name.
+func TestWhatAPostCanBeReportedFor(t *testing.T) {
+	want := []string{"child_abuse", "threat", "self_harm", "about_me", "sexual",
+		"contact", "personal_info", "harassment", "spam", "other"}
+	if !slices.Equal(reportCategories, want) {
+		t.Errorf("a post can be reported for %q, want %q", reportCategories, want)
+	}
+	if !slices.Equal(urgentReports, want[:4]) {
+		t.Errorf("urgent are %q, want the first four, %q", urgentReports, want[:4])
+	}
+}
+
 // Any reader can report a post, and a moderator then finds it on a list, the
 // most serious first, with why it was reported and how often.
 func TestAReportPutsAPostInFrontOfTheModerators(t *testing.T) {
@@ -140,11 +155,11 @@ func TestAReportPutsAPostInFrontOfTheModerators(t *testing.T) {
 	h.reported("rep", thread.No, "harassment")
 	h.reported("rep", first.No, "spam", "threat")
 	h.reported("two", elsewhere.No, "threat")
-	h.reported("rep", third.No, "sexual")
+	h.reported("rep", third.No, "child_abuse")
 
 	place := fmt.Sprintf("/rep/%d/", thread.ThreadNo)
 	want := []string{
-		fmt.Sprintf("%s%d sexual:1", place, third.No),
+		fmt.Sprintf("%s%d child_abuse:1", place, third.No),
 		fmt.Sprintf("%s%d threat:1 spam:2", place, first.No),
 		fmt.Sprintf("/two/%d/%d threat:1", elsewhere.ThreadNo, elsewhere.No),
 		fmt.Sprintf("%s%d harassment:1", place, thread.No),
@@ -368,10 +383,10 @@ func TestABurstOfReportsFromOneAddressSendsOne(t *testing.T) {
 }
 
 // When a post begins to wait for a reason, the log gets one line for whoever
-// has to look: that something waits, and whether it is about a child, a threat
-// or self-harm. It names no post and no reason. Of the reports themselves it
-// has the request, as it has every request, and nowhere is there anything about
-// who sent one.
+// has to look: that something waits, and whether it is urgent, which a child, a
+// threat, a life and what is about the reader themselves are. It names no post
+// and no reason. Of the reports themselves it has the request, as it has every
+// request, and nowhere is there anything about who sent one.
 func TestTheLogSaysThatAReportWaitsAndNothingMore(t *testing.T) {
 	var logs syncBuffer
 	h := testServerLogging(t, func(cfg *Config) {
@@ -382,7 +397,12 @@ func TestTheLogSaysThatAReportWaitsAndNothingMore(t *testing.T) {
 	h.addBoard("quietboard")
 	thread := h.createThread("quietboard", "", "", "op")
 	reply := h.reply("quietboard", thread.ThreadNo, "", "markerreply", false)
+	posts := map[string]createdPost{}
+	for _, category := range reportCategories {
+		posts[category] = h.reply("quietboard", thread.ThreadNo, "", "a reply for "+category, false)
+	}
 	asha := h.volunteer("Asha")
+	waitUntil(t, "the sign-in is logged", func() bool { return strings.Contains(logs.String(), "/api/mod/session") })
 
 	const address, key = "203.0.113.77", "marker-poster-key"
 	report := func(postNo int64, category string) string {
@@ -424,12 +444,13 @@ func TestTheLogSaysThatAReportWaitsAndNothingMore(t *testing.T) {
 		}
 	}
 
-	for _, category := range reportCategories {
-		urgent := category == "sexual" || category == "threat" || category == "self_harm"
-		expect(reply.No, category, fmt.Sprintf("urgent %v", urgent))
+	urgent := []string{"child_abuse", "threat", "self_harm", "about_me"}
+	for category, post := range posts {
+		expect(post.No, category, fmt.Sprintf("urgent %v", slices.Contains(urgent, category)))
 	}
 	// It is said once, until a moderator has settled it and enough new reports
 	// put the post back on the list.
+	expect(reply.No, "threat", "urgent true")
 	expect(reply.No, "threat", "")
 	if status, out := asha.judge("keep", "quietboard", thread.ThreadNo, reply.No); status != http.StatusOK {
 		t.Fatalf("keep: status %d (%v)", status, out)

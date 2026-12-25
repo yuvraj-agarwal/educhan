@@ -114,6 +114,9 @@ type QueuedPost struct {
 	// Replies is how many published replies an opening post's thread has: they
 	// go out of sight with it and come back with it. It is zero for a reply.
 	Replies int `json:"replies"`
+	// Hidden is set while a report keeps the post out of sight until a moderator
+	// has decided (heldReported).
+	Hidden bool `json:"hidden,omitempty"`
 	// ThreadHidden is set while the post's thread is out of public view with
 	// its opening post, held or taken down, and ThreadExpired once the thread's
 	// days in the archive are over and it is not coming back.

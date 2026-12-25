@@ -21,8 +21,8 @@
 CREATE TABLE IF NOT EXISTS reports (
     post_id   BIGINT NOT NULL REFERENCES posts (id) ON DELETE CASCADE,
     category  TEXT NOT NULL CONSTRAINT reports_category_known CHECK (category IN (
-                  'sexual', 'threat', 'self_harm', 'contact', 'about_me',
-                  'personal_info', 'harassment', 'spam', 'other')),
+                  'child_abuse', 'threat', 'self_harm', 'about_me', 'sexual',
+                  'contact', 'personal_info', 'harassment', 'spam', 'other')),
     count     INTEGER NOT NULL CONSTRAINT reports_counted CHECK (count >= 0),
     opened_at TIMESTAMPTZ,
     PRIMARY KEY (post_id, category)
@@ -35,11 +35,15 @@ CREATE INDEX IF NOT EXISTS reports_open_idx ON reports (opened_at) WHERE opened_
 -- sight. A removed post is held all along, so everything that keeps held posts
 -- from readers keeps it from them. held_reason still says what the filter held
 -- it for, or is 'taken_down' when it had been published before.
+--
+-- 'reported' is a post that its first report as being about the reader hides
+-- until a moderator has decided. It waits with the reports, and not with what
+-- the filter holds.
 ALTER TABLE posts
     ADD COLUMN IF NOT EXISTS removed_at TIMESTAMPTZ,
     DROP CONSTRAINT IF EXISTS posts_held_reason_known,
     ADD CONSTRAINT posts_held_reason_known
-        CHECK (held_reason IN ('', 'threat', 'grooming', 'self_harm', 'taken_down')),
+        CHECK (held_reason IN ('', 'threat', 'grooming', 'self_harm', 'reported', 'taken_down')),
     ADD CONSTRAINT posts_removed_hidden
         CHECK (removed_at IS NULL OR held_at IS NOT NULL),
     ADD CONSTRAINT posts_taken_down_removed
