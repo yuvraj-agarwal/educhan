@@ -6,9 +6,9 @@ by PostgreSQL. Boards, anonymous posting (tripcodes, per-thread poster IDs), ima
 attachments, a paginated index, a catalog view, a per-board archive, threads with quote
 links and post markup (spoilers, highlighted code, maths, cross-board links), per-client
 flood control, a self-hosted proof-of-work captcha, content rules that send back or hold
-posts (with a page where volunteer moderators decide the held ones), key-authenticated
-moderation and board management, and optional institutional verification badges are
-implemented. Bans and reports are not.
+posts, a Report button on every post, a page where volunteer moderators decide about the
+held and the reported ones, key-authenticated moderation and board management, and
+optional institutional verification badges are implemented. Bans are not.
 
 ## Stack & layout
 
@@ -17,9 +17,10 @@ implemented. Bans and reports are not.
   (PBKDF2, for the captcha).
 - `cmd/server` — entrypoint (config, logger, graceful shutdown), plus the one-shot
   `-sweep` mode that deletes archived threads past their board's archive period (one
-  with a held reply leaves public view instead, until the reply is decided), rewrites
-  and vacuums the verification tables, deletes spent captcha answers, the sealed names
-  of mutual reveals past their day and old moderation records, and exits.
+  with a post in it that has to stay leaves public view instead) and the posts that were
+  removed 180 days ago, rewrites and vacuums the verification tables, deletes spent
+  captcha answers, the sealed names of mutual reveals past their day and old moderation
+  records, and exits.
 - `internal/app`
   - `app.go` — wiring and routes; `config.go` — environment configuration.
   - `handlers.go` — HTTP handlers, validation, JSON responses.
@@ -28,6 +29,10 @@ implemented. Bans and reports are not.
     held-post queue and approval; `moderators.go` — the volunteer moderators: adding and
     removing them with the key, their one-time links and sign-in, and the routes their
     page uses.
+  - `reports.go` — what readers report a post for, and the moderators' list of those
+    posts; `removed.go` — how a post is taken out of sight and put back, how long it is
+    kept, and what every decision about a post does alike (`decide`); `legal_hold.go` —
+    keeping one post for the police or a court.
   - `filter.go` — the content filter: normalisation, the rule tables and validators, and
     `checkContent`, which every post goes through before it is stored;
     `testdata/filter_corpus/` — the labelled made-up posts `TestFilterCorpus` runs
@@ -264,22 +269,24 @@ psql -h localhost -p 5432 -U educhan -d educhan \
 ```
 
 Flood control is on by default (`EDUCHAN_THREAD_COOLDOWN=30`, `EDUCHAN_POST_COOLDOWN=5`,
-`EDUCHAN_UPLOAD_COOLDOWN=15` seconds, and `EDUCHAN_REFUSAL_LIMIT=60` posts the content
-rules send back per minute), so scripted loops will see `429` with a `Retry-After`
-header. Set them to `0` when a test needs to post rapidly, or to probe the content rules
-with many refused posts:
+`EDUCHAN_UPLOAD_COOLDOWN=15`, `EDUCHAN_REPORT_COOLDOWN=5` seconds, and
+`EDUCHAN_REFUSAL_LIMIT=60` posts the content rules send back per minute), so scripted
+loops will see `429` with a `Retry-After` header. Set them to `0` when a test needs to
+post or report rapidly, or to probe the content rules with many refused posts:
 
 ```bash
-EDUCHAN_THREAD_COOLDOWN=0 EDUCHAN_POST_COOLDOWN=0 EDUCHAN_UPLOAD_COOLDOWN=0 EDUCHAN_REFUSAL_LIMIT=0 make run
+EDUCHAN_THREAD_COOLDOWN=0 EDUCHAN_POST_COOLDOWN=0 EDUCHAN_UPLOAD_COOLDOWN=0 \
+  EDUCHAN_REPORT_COOLDOWN=0 EDUCHAN_REFUSAL_LIMIT=0 make run
 ```
 
 The captcha is off unless `EDUCHAN_CAPTCHA_SECRET` is set, to at least 32 bytes, and
 `GET /api/site` says which. The curl examples above assume it is off: with it on, every
-post without a badge and every code request is refused (`403`, `"captcha": "required"`)
-unless it carries a solved puzzle as `"captcha"` (a form field beside an image), so test
-it in a browser at `http://localhost:8080`, where the page solves one. A badged post
-needs none. The puzzle needs Web Crypto, which a browser gives `localhost` but not a LAN
-address over plain HTTP, where the page says the check needs https instead:
+post without a badge, every report and every code request is refused (`403`,
+`"captcha": "required"`) unless it carries a solved puzzle as `"captcha"` (a form field
+beside an image), so test it in a browser at `http://localhost:8080`, where the page
+solves one. A badged post needs none. The puzzle needs Web Crypto, which a browser gives
+`localhost` but not a LAN address over plain HTTP, where the page says the check needs
+https instead:
 
 ```bash
 EDUCHAN_CAPTCHA_SECRET=$(openssl rand -hex 32) make run
@@ -464,8 +471,9 @@ properties and needs a browser check before the test changes.
   said to have taken too long (`CAPTCHA_TOO_SLOW`) only when every copy did, failed
   (`CAPTCHA_FAILED`) otherwise. The answer is kept in the `captcha` object in memory
   only, never in storage or a draft, and read only by `captchaAnswer`, `takeCaptcha`,
-  `keepCaptcha` and `solveCaptcha`. `sendWithCaptcha` sends a post or a code request,
-  solving first when needed, and only from a form still on screen (`formOnScreen`: in
+  `keepCaptcha` and `solveCaptcha`. `sendWithCaptcha` sends a post, a code request or a
+  report, solving first when needed: a report only while its dialog is open for it (**The
+  Report dialog**, below), others only from a form still on screen (`formOnScreen`: in
   the document, and on the page it was pressed on, by `routeKey` for a posting form,
   which a redraw of its page carries, and, for a `/verify` form, which none does, by the
   render it was drawn for) in a browser not forgotten since the press, asked once it has
@@ -656,18 +664,20 @@ properties and needs a browser check before the test changes.
   (`TestAFailedCaptchaLookupOrSpendKeepsTheAnswer`, where it posts once the database is
   back). A spend the database applied but whose reply was lost answers the same, though
   the answer is spent (above). Flood control comes in two halves: the check
-  (`notCoolingDown`, or `waitedOut` for a code request) refuses with a `429` and starts
-  nothing, then the content rules read a post (`refuseContent`, whose refusals keep the
-  answer), then the answer is spent (`spendCaptcha`), and only then does `allow` (or
-  `allowAction`) check again and start the cooldowns, before any upload is processed. So
-  a request refused as used, which only a replay racing its original can be at that
-  point, starts no cooldown (`TestALostSpendStartsNoCooldown`), and of a burst from one
-  address that all passed the first check and need the same cooldown (new threads or
-  replies on one board, or images anywhere), or of code requests from one client or for
-  one email address, at most one goes ahead, and the second check refuses a request only
-  for a cooldown one that went ahead started (`TestABurstFromOneAddressPostsOnce` for
-  threads, `TestABurstOfRepliesFromOneAddressPostsOnce` for replies,
-  `TestABurstOfImagesFromOneAddressPostsOnce` for images on two boards, and
+  (`notCoolingDown`, or `waitedOut` for a code request or a report) refuses with a `429`
+  and starts nothing, then the content rules read a post (`refuseContent`, whose
+  refusals keep the answer), then the answer is spent (`spendCaptcha`), and only then
+  does `allow` (or `allowAction`) check again and start the cooldowns, before any upload
+  is processed. So a request refused as used, which only a replay racing its original
+  can be at that point, starts no cooldown (`TestALostSpendStartsNoCooldown`), and of a
+  burst from one address that all passed the first check and need the same cooldown (new
+  threads or replies on one board, or images anywhere), of reports or code requests from
+  one client, or of code requests for one email address, at most one goes ahead, and the
+  second check refuses a request only for a cooldown one that went ahead started
+  (`TestABurstFromOneAddressPostsOnce` for threads,
+  `TestABurstOfRepliesFromOneAddressPostsOnce` for replies,
+  `TestABurstOfImagesFromOneAddressPostsOnce` for images on two boards,
+  `TestABurstOfReportsFromOneAddressSendsOne` for reports, and
   `TestABurstOfCodeRequestsFromOneClientSendsOneCode` and
   `TestABurstOfCodeRequestsForOneAddressSendsOneCode` for code requests; each holds its
   burst at the spends (`spendingBurst`) until all of it has passed the first check, so
@@ -678,7 +688,7 @@ properties and needs a browser check before the test changes.
   the halves, so the first check alone holds it and the test does not pin the second. In
   the posting handlers the check is the last refusal before flood control; in
   `handleVerifyRequest` it comes straight after the 18+ attestation, before the address
-  is parsed.
+  is parsed, and in `handleReport` once the reason and the post are known.
 - A re-render replaces the posting form, so `captureDraft`/`restoreDraft` carry the
   half-written post — the attached file included, via `DataTransfer` — across it. New
   fields need adding there too. The spoiler box lives in the file preview and is
@@ -743,7 +753,25 @@ properties and needs a browser check before the test changes.
     `support_seen` encodings are held to the server by
     `TestClientReadsTheContentRulesAnswersTheServerGives`. Copy here follows the rules
     page: plain, kind, no claim that a check keeps anyone safe or that anyone is
-    watching, and no "this was a mistake" button until reports exist.
+    watching, and no "this was a mistake" button: nobody would read it, since a report is
+    about a post on the site and one that was sent back never was.
+- **The Report dialog** (`openReport`, `sendReport`). `postHTML` puts **Report** in the
+  heading of every post, and it opens one dialog, outside `<main>`, so that a page still
+  loading is drawn under it. The dialog is drawn afresh each time, asks for one reason
+  with none of them chosen, and has nothing to type in
+  (`TestTheReportDialogAsksForOneReasonOnly`). For half a second after it opens or
+  changes it takes no press (`pressedTooSoon`), since the second of a double press on
+  Report would choose a reason. The request has the board, the post, the reason and the
+  captcha's answer, nothing about who sends it, and nothing of it stays in the browser
+  (`TestAReportSaysNothingAboutWhoSendsIt`), so Forget this browser leaves one on its
+  way alone. It goes through `sendWithCaptcha`, whose `onScreen` here is that the dialog
+  is open for that same report (`reporting`), so closing it calls off one that waits for
+  its puzzle. The words after it say what happens to the post and promise neither a time
+  nor an answer, and they come with `HELPLINES_HTML` after the reasons that may be about
+  the reader, and `DANGER_HTML` after the others (`TestTheThankYouSaysWhatHappensNext`).
+  A post that its report hid leaves the page with a note in its place, and nothing else
+  is drawn again, so what the reader has written stays
+  (`TestAPostItsReportHidLeavesThePage`).
 - A spoilered attachment (`attachment.spoiler`) renders as a `<button>` tile with the
   caption and thumbnail in a `hidden` wrapper behind it; the server thumbnails it as
   usual, and hiding it is entirely the client's job. Keep the thumbnail inside the
@@ -769,21 +797,23 @@ properties and needs a browser check before the test changes.
   Every sentence that names the age is built from `MIN_AGE`.
 - The FAQ (`FAQ_SECTIONS`) makes claims about what the code does — poster IDs and the
   poster key, tripcodes, what is logged, the badge, the age screen, the content checks
-  (`faq-checks`). So do the rules, about what the content checks send back, hold, and
-  answer with where to get help first, what a moderator can do to a post (approve a held
-  one, delete it or its thread, lock the thread) and what is not built yet (reports). A
-  change to any of those changes the pages in the same commit, and neither page
-  describes a feature before it exists. Both end with `HELPLINES_HTML`, one static list
-  for every reader: no lookup of where they are, and external links carry
+  (`faq-checks`), what becomes of a report and of a post that is taken down
+  (`faq-report`). So do the rules, about what the content checks send back, hold, and
+  answer with where to get help first, how to report a post, and what a moderator can do
+  (approve a held post, take down a post or its thread, lock the thread). A change to
+  any of those changes the pages in the same commit, and neither page describes a
+  feature before it exists. Both end with `HELPLINES_HTML`, one static list for every
+  reader: no lookup of where they are, and external links carry
   `rel="noopener noreferrer"` and open in a new tab (`target="_blank"`, said to screen
   readers), because the list is also the support panel's and leaving in the same tab
   would lose the unsent draft. The rules and FAQ are readable before the age screen, so
   they must not depend on anything fetched: what a server can switch off — images, the
   badge — they qualify in words ("Not every educhan site …") rather than by reading a
-  flag. The footer is not one of those pages, so its sentence inviting readers to verify
-  (`data-verify-footer` in `index.html`) stays hidden until `GET /api/verify` says the
-  feature is on. The header's Verify link stays regardless: `/verify` also holds Forget
-  this browser.
+  flag. Both send a reader to `/contact` only where the footer links it
+  (`hasContactPage`, `TestTheContactPageIsOfferedWhereThereIsOne`). The footer is not
+  one of those pages, so its sentence inviting readers to verify (`data-verify-footer`
+  in `index.html`) stays hidden until `GET /api/verify` says the feature is on. The
+  header's Verify link stays regardless: `/verify` also holds Forget this browser.
 - The verification credential lives in `localStorage` under `educhan:credential` and is
   attached in two places in the whole application: to the badged post, in `submit`, and,
   through `withBadge`, the one way `reveal.js` is given to send it, to the three steps
@@ -1252,8 +1282,9 @@ written on, not just the code. Section numbers are design-recommendations.md's.
   - It is off unless `EDUCHAN_REVEALS_ENABLED` is set, off on Admissions, Exams and
     Advice, where school students gather, and off on a new board until a moderator says
     otherwise (`TestRevealIsOffUnlessSwitchedOn`, `TestWhichBoardsOfferReveals`). Before
-    a public site switches it on it needs a real mail sender, a way to report somebody,
-    and a fresh look at the law on minors where the site is read.
+    a public site switches it on it needs a real mail sender, a way to report a name
+    somebody was shown, which a report of a post is not, and a fresh look at the law on
+    minors where the site is read.
 - **The credential gates four things and nothing else**: the badge on a post, skipping
   the captcha, the mutual reveal, and posting on `/u/` boards, the last not built yet.
   Anything more behind it starts to make the badge an account, and accounts are what
@@ -1446,15 +1477,17 @@ between the two, and what has to stay true.
   `ReplyRefusal`, `CreateReply`, and both directions of `attachQuotes`. A new one has to
   as well. A held reply leaves `reply_count`, `image_count`, `last_post_at` and
   `bumped_at` alone, and the image cap counts published posts, so an approval can take a
-  thread past it. A held thread is `404` to everything but approval and deletion, pushes
-  nothing off its board, does not count against `thread_limit`, and is never archived
-  (`threads_held_not_archived`) or swept. `threads_board_public_order_idx`, on live
-  threads that are not held, replaces `threads_board_live_order_idx`. A rollback across
-  `0009` is
-  unsafe for the same reason as one across `0005`: older code ignores `held_at`, so every
-  held post and thread is public and takes replies. `deploy/README.md`'s rollback warning
-  says so too, as does the README's **Held posts**. The same goes for `0011`: older code
-  shows the expired threads again.
+  thread past it. A held thread is `404` to everything but a moderator's decision,
+  pushes nothing off its board, does not count against `thread_limit`, and is neither
+  archived nor swept while it waits. `threads_board_public_order_idx`, on live threads
+  that are not held, replaces `threads_board_live_order_idx`. A rollback across `0009`
+  is unsafe for the same reason as one across `0005`: older code ignores `held_at`, so
+  every held post and thread is public and takes replies. `deploy/README.md`'s rollback
+  warning says so too, as does the README's **Held posts**. The same goes for `0011`:
+  older code shows the expired threads again. Code from before `0020` shows nothing that
+  a report hid or a moderator removed, since those posts are held as well, but its
+  `/mod` lists them with the ones that wait, and what is rejected there it deletes for
+  good.
 - **The sweeper leaves a held reply to a moderator.** Deleting its archived thread would
   decide it before anyone had read it, and keeping that thread public past the others
   archived with it would tell a reader that a held post was there. So `SweepArchived`
@@ -1463,62 +1496,136 @@ between the two, and what has to stay true.
   public read filters that column too, an approval does not bring the thread back, and a
   later sweep deletes it once its held replies are decided
   (`TestHeldReplyKeepsItsThreadFromTheSweep`,
-  `TestARaisedArchivePeriodKeepsADecidedExpiredThread`).
+  `TestARaisedArchivePeriodKeepsADecidedExpiredThread`). A report that waits keeps a
+  thread the same way (`TestAThreadPastItsDaysWaitsForItsReports`), and so does whatever
+  else in it has to stay (`mustStay`): a removed post and one under a legal hold, below.
 - **Held images.** A held post's file is stored like any other, so `serveMedia` asks
   `MediaPublic` (one lookup on `0010`'s indexes) before it serves a file. That is true
-  only for a file an attachment row names, whose post is published and whose thread has
-  not expired. Any other file is `404` with `no-store`, except to a request with the
-  moderation key (`isModerator`), which gets it with `no-store` and never `immutable`
-  (`TestHeldImagesAreServedOnlyToModerators`, `TestFilesWhoseRowsAreGoneAreNotServed`).
+  only for a file an attachment row names, whose post is published and whose thread is
+  neither held nor expired. Any other file is `404` with `no-store`, except to a request
+  with the moderation key (`isModerator`), which gets it with `no-store` and never
+  `immutable` (`TestHeldImagesAreServedOnlyToModerators`,
+  `TestFilesWhoseRowsAreGoneAreNotServed`).
 - **The queue**, behind `authorizeMod`. `GET /api/held` answers
-  `{"posts","total","by_reason"}`: threats first and then oldest first, so that a
-  backlog of other holds cannot bury one, at most `heldQueueLimit` (500) of them, with
-  `total` counting every one and `by_reason` how many each reason holds; `?reason=`
+  `{"posts","total","by_reason","removed"}`: threats first and then oldest first, so
+  that a backlog of other holds cannot bury one, at most `heldQueueLimit` (500) of them,
+  with `total` counting every one and `by_reason` how many each reason holds; `?reason=`
   lists one reason alone, so that a backlog of threats cannot bury the rest
-  (`TestHeldQueuePutsThreatsFirstAndCountsEverything`).
+  (`TestHeldQueuePutsThreatsFirstAndCountsEverything`), and `?reason=removed` the
+  removed posts, which the queue itself only counts
+  (`TestTheQueueListsRemovedPostsOnlyWhenAsked`).
   `POST /api/boards/{slug}/threads/{no}/posts/{post}/approve` publishes one.
   `ApprovePost` takes the board's row before the thread's, as posting does
   (`TestApprovalRacingTheArchivingThreadDoesNotDeadlock`), and recounts the thread
   (`recountThread`). An approved reply does not bump its thread, since approval can come
   hours late; an approved opening post puts its thread at the top and prunes the board
   in the same transaction, as `CreateThread` does. A post that is not held is
-  `409 post is not held` (`errNotHeld`). Rejecting a held post is deleting it, by the
-  routes that delete any other.
-- **The volunteer moderators** (`moderators.go`, `0019_moderators.sql`) decide held
-  posts on a page of their own, `/mod`, each signed in as themselves, and never get the
-  key. The README's **The moderators' page** says how it works; what has to stay true:
+  `409 post is not held` (`errNotHeld`). With the key, a held post is rejected by
+  removing it, below.
+- **Reports** (`reports.go`, `0020_reports.sql`). Any reader can report a post they can
+  see for one of ten reasons, the most serious first (`reportCategories`). The
+  migration, the dialog, the moderators' page and the README have the same list
+  (`TestAReportsReasonsAreTheSameEverywhere`). The README's **Reports** says how it
+  works; what has to stay true:
+  - **Nothing about who reported is stored or logged, and nobody can type anything in.**
+    What a reader wrote could say who they are, or name whoever they report. `reports`
+    has one row for each post and reason, with a count and when it began to wait, and
+    the page never shows when. `report waiting` in the log says whether the reason is
+    one of `urgentReports` and nothing else
+    (`TestTheLogSaysThatAReportWaitsAndNothingMore`). An alert can go by that line, so
+    its message and its `urgent` field change only together with `deploy/`.
+  - **A report hides nothing, however many come**: whoever could hide a post by
+    reporting it could empty a board. The one exception is the first report that a post
+    is about its reader, or pretends to be them (`about_me`). It holds the post
+    (`held_reason` `reported`), with its thread if it opened one, until a moderator
+    decides, because rules for that kind of post give a site hours. Five at most are
+    hidden that way at a time (`hiddenByReports`), a pinned thread's opening post never
+    is, and only the first such report of a post can do it, so one that was left up or
+    put back is not hidden that way again
+    (`TestTheFirstReportThatAPostIsAboutItsReaderHidesIt`,
+    `TestReportsHideFivePostsAtMost`, `TestReportsAtOnceHideFivePostsAtMost`). Whoever
+    runs the site chose this, so ask them before a report hides more or less.
+  - `handleReport` refuses a reason or a post it does not know first, which costs
+    nothing (`TestOnlyAPostReadersCanSeeCanBeReported`), and then goes the way a code
+    request does: the captcha, which a badge does not skip here
+    (`TestReportsNeedTheCaptcha`), `waitedOut`, the spend, `allowAction`. Its cooldown
+    is its own, so that whoever has just answered a post can report it
+    (`TestReportsHaveACooldownOfTheirOwn`, `TestABurstOfReportsFromOneAddressSendsOne`).
+  - One decision settles every report of a post. After it was left up a reason counts
+    from zero and lists the post again at the third report (`reportsToReopen`), and one
+    never given before does at once
+    (`TestAPostLeftUpNeedsThreeMoreReportsOfTheSameReason`).
+- **Removed posts** (`removed.go`). **No moderator deletes a post.** Rejecting one,
+  taking one down and the key's `…/remove` all do the same: they set `posts.removed_at`
+  and leave the post held, so everything that keeps held posts from readers keeps these
+  from them too, and it waits on no list (`TestARejectedPostIsKeptAndCanBePutBack`,
+  `TestATakenDownPostIsInNoPublicViewUntilItIsPutBack`). `held_reason` still says what
+  the filter held it for, or `taken_down` if readers had seen it. What has to stay true:
+  - Any moderator can put a removed post back for 14 days (`undoFor`), and the key for
+    as long as it is kept, which is 180 days (`removedKeptFor`), as India's rules ask of
+    what a site removes. Whoever runs the site chose the 180. The FAQ and `/mod` say
+    both numbers, and the README too (`TestTheFAQSaysWhatAReportDoes`,
+    `TestTheModeratorsPageSaysHowLongEverythingIsKept`).
+  - Then `SweepRemoved` deletes it with its files, an opening post with its thread
+    (`TestTheSweepDeletesWhatWasRemovedOnceItsTimeIsOver`). A thread whose days are over
+    and which only a removed reply keeps loses everything else at once (`TrimExpired`,
+    `TestAThreadPastItsDaysKeepsOnlyWhatWasRemoved`): the people who wrote the rest were
+    told that it goes with the archive.
+  - Only the key deletes at once, with the two `DELETE` routes, for what should not be
+    kept at all, such as somebody's telephone number.
+- **Legal holds** (`legal_hold.go`). The key marks a post that the police or a court may
+  still need, in `legal_holds`. Until the mark is lifted nothing deletes the post, sweep
+  or key (`TestNoSweepDeletesWhatIsUnderALegalHold`,
+  `TestADeletionFindsALegalHoldJustPlaced`), and nobody decides about it while no reader
+  can see it: it is on no list of the moderators', and one who tries gets a `404`
+  (`TestAPostUnderALegalHoldStaysAsItIs`). The table's reference to the post has no
+  `ON DELETE` on purpose, so code that forgets to look fails instead of deleting. **It
+  copies nothing, and nothing in the code, the docs or the pages may tell anybody to
+  copy a post or to take a picture of one**: for some of what can be posted, that is an
+  offence of its own.
+- **The volunteer moderators** (`moderators.go`, `0019_moderators.sql`) decide held and
+  reported posts on a page of their own, `/mod`, each signed in as themselves, and never
+  get the key. The README's **The moderators' page** says how it works; what has to stay
+  true:
   - **A sign-in opens `/api/mod/…` and nothing else, and the key opens none of that**
     (`TestTheKeyAndTheSignInOpenOnlyTheirOwnRoutes`, which reads the routes out of
     `app.go`). A new right for moderators is a new route there, behind
     `signedInModerator`; never let one through `authorizeMod`.
-  - **A moderator decides only what is held.** `RejectHeld` looks for the hold in the
-    transaction that deletes the post, so one approved a moment before stays
-    (`TestARejectionFindsWhatAnApprovalJustDid`).
+  - **A moderator decides only what waits, and what was removed in the last 14 days.**
+    Every decision, the key's too, goes through `Store.decide`, which locks the board,
+    then the thread and the post, finds out what the post is by then, and records what
+    it did in the same transaction. So a decision made from an old screen never undoes a
+    newer one (`TestARejectionFindsWhatAnApprovalJustDid`,
+    `TestADecisionFindsWhatAnotherJustDecided`). A report takes the same locks in the
+    same order, before it touches `reports`; keep it, or two of them can deadlock.
   - **The cookie goes to `/api/mod` alone**, so nothing a moderator posts or reads can
     be tied to them (`TestAModeratorsCookieStaysOffEverythingElse`). Never widen its
     path, and never read it anywhere else. Every request under it also needs the
     `X-Educhan-Mod` header (`fromModPage`), which another site cannot send.
   - **No secret is stored or logged, and no word of a post is recorded.** The database
     has only the SHA-256 of a link's or a cookie's secret. `mod_actions` has who decided
-    which post and when, written in the transaction that decides it, for the key's
-    decisions too (`recordDecisions`, `TestEveryDecisionIsRecordedOnce`), and neither it
-    nor the log says what the post said or which rule it met. The log does not say who,
-    either (`TestModerationKeepsNoWordsAndNoSecrets`).
+    what about which post and when, for the key's decisions too, and its deletions of
+    what waited or was removed (`recordDeletions`, `TestEveryDecisionIsRecordedOnce`,
+    `TestEveryReportSettledIsRecordedOnce`), and neither it nor the log says what the
+    post said, or what it was held or reported for. The log does not say who, either
+    (`TestModerationKeepsNoWordsAndNoSecrets`).
   - **The page writes no markup.** It puts a stranger's words in front of somebody who
     can publish them, so `mod.js` sets `textContent` and has none of `app.js`'s HTML
     strings (`TestTheModeratorsPageWritesNoMarkup`).
-  - **Rejecting deletes the only copy of a post**, and a report to the police needs it.
-    So the page's guidance on a threat and on grooming (`REASONS` in `mod.js`) opens
-    with leaving one that could be real where it is, and any sexual talk with or about
-    a child, and telling whoever sent the link (`TestTheModeratorsPageFitsTogether`).
-  - **It cannot show a held post's picture yet**, only say that there is one, and offers
-    no way to approve such a post. Build that before uploads are switched on.
-- **Not built**: reports, and a place of their own in storage for held images. The app
-  tells no moderator that a post is held, threats included, so somebody has to read the
-  queue. `deploy/first-deploy.sh` can have Google Cloud send an email (`ALERT_EMAILS`,
-  `deploy/README.md` section 2.11), one in five minutes at most. That alert goes by the
-  request's line in the log, a `POST` answered `202`, so a new handler that answers
-  `202` needs a place in its filter (`held_alert_test.go`).
+  - **What the page says to do about each reason (`KINDS` in `mod.js`) is part of the
+    safety of the site.** A held post that could be a real threat, or come from somebody
+    after a child, is left where it is, where no reader can see it. One that readers can
+    see comes down first. Either way the moderator tells whoever sent the link, with the
+    board and the number (`TestTheModeratorsPageFitsTogether`).
+  - **It cannot show a picture yet**, only say that there is one, and offers no way to
+    put up a post whose picture readers cannot see either. Build that before uploads are
+    switched on.
+- **Not built**: bans, and a place of their own in storage for held images. The app
+  tells no moderator that a post is held or reported, threats included, so somebody has
+  to read the page. `deploy/first-deploy.sh` can have Google Cloud send an email
+  (`ALERT_EMAILS`, `deploy/README.md` section 2.11), one in five minutes at most. That
+  alert goes by the request's line in the log, a `POST` answered `202`, so a new handler
+  that answers `202` needs a place in its filter (`held_alert_test.go`).
 
 ```bash
 EDUCHAN_MOD_KEY=dev-mod-key EDUCHAN_POST_COOLDOWN=0 make run
@@ -1661,17 +1768,20 @@ curl -s -X POST localhost:8080/api/moderators -H 'X-Mod-Key: dev-mod-key' \
 - **The sweeper** (`educhan -sweep`, `sweep.go`) deletes archived threads once their
   board's `archive_days` have passed. Before them it drops the sealed names of mutual
   reveals past their day (`WipeExpiredReveals`), whether or not the reveal is still
-  switched on (`TestSweepWipesRevealsPastTheirDay`).
-  It is a one-shot mode rather than a timer because
-  Cloud Run only gives a service CPU during requests; in production it is a Cloud Run
-  Job on a Cloud Scheduler trigger, which `deploy/README.md` section 2.9 sets up.
-  `SweepArchived` in `store.go` takes batches of `sweepBatchSize` (100) with `FOR UPDATE
-  SKIP LOCKED` against a cutoff fixed when the sweep starts, so a sweep always
-  terminates. Each batch queues the storage keys of its files in `media_deletions`
-  (`0007`) in the same transaction as it deletes the rows; afterwards
+  switched on (`TestSweepWipesRevealsPastTheirDay`), and deletes the posts that were
+  removed 180 days ago (`SweepRemoved`). After them it empties the threads that only a
+  removed reply keeps (`TrimExpired`; **Removed posts** under Content rules and held
+  posts has both). It is a one-shot mode rather than a timer because Cloud Run only
+  gives a service CPU during requests; in production it is a Cloud Run Job on a Cloud
+  Scheduler trigger, which `deploy/README.md` section 2.9 sets up. `SweepArchived` in
+  `store.go`, like `SweepRemoved`, takes batches of `sweepBatchSize` (100) with
+  `FOR UPDATE SKIP LOCKED` against a cutoff fixed when the sweep starts, so a sweep
+  always terminates. Each batch queues the storage keys of its files in
+  `media_deletions` (`0007`) in the same transaction as it deletes the rows; afterwards
   `removeQueuedMedia` takes the queue one key per transaction (`NextMediaDeletion`,
   `SKIP LOCKED`), removes the file and forgets the key. A batch that fails is rolled
-  back, and the sweep removes no files after it: every key queued so far, by the batches
+  back, and the sweep deletes nothing more and removes no files after it
+  (`TestASweepThatCannotDeleteWhatWasRemovedStops`): every key queued so far, by batches
   before it or by an earlier sweep, waits for the next sweep. A file the store refuses
   to delete keeps its key and is retried by the next sweep
   (`TestSweepRetriesFilesItCouldNotRemove`). A file the store does not hold keeps its
@@ -1700,9 +1810,9 @@ curl -s -X POST localhost:8080/api/moderators -H 'X-Mod-Key: dev-mod-key' \
   (`TestSweepRemovesFilesWhenTheCaptchaCleanupFails`). `captcha_spent` is neither
   rewritten nor vacuumed: its rows' columns hold a hash and a UTC calendar day, nothing
   that points at a request or a credential, though the transaction id a row was written
-  with lies beside its post's or code request's while the row lives, and in the table's
-  file after it is deleted until its space there is written over (README's privacy
-  section and "Captcha"). A stop is no exception: the prune runs on
+  with lies beside its post's, report's or code request's while the row lives, and in
+  the table's file after it is deleted until its space there is written over (README's
+  privacy section and "Captcha"). A stop is no exception: the prune runs on
   `context.WithoutCancel`, as the file in hand does, within `spentPruneTimeout` (five
   seconds, inside the ten Cloud Run allows between SIGTERM and SIGKILL:
   `TestSweepsPruneIsGivenFiveSeconds`, and `TestSweepsPruneGivesUpAtItsBound` through
@@ -1797,14 +1907,14 @@ curl -s -X POST localhost:8080/api/moderators -H 'X-Mod-Key: dev-mod-key' \
   `WarnServingSettings`, which only `serve` in `cmd/server` calls
   (`TestSweepModeLogsNoServerWarnings`, `TestServingWarningsAreTheServersAlone`). A new
   warning about a server-only setting goes there, not in `New`. `SweepArchived` skips an
-  archived thread that has a held post in it, however long ago it was archived, so a
-  held threat cannot vanish before a moderator reads it. **Legal holds (build plan 2.10)
-  are not built**; when they are, `SweepArchived` must skip held threads the same way,
-  and its comment says so. Straight after `PruneSpentCaptchas`, on the same context and
-  in what is left of the same five seconds, `PruneModeration` deletes the moderators'
-  ended links and sign-ins, their decisions once those are ninety days old, and a
-  moderator removed that long ago (`TestTheSweepForgetsOldModeration`). Its failure
-  joins the prune's in the error.
+  archived thread with a post in it that has to stay (`mustStay`), however long ago it
+  was archived, so a held threat cannot vanish before a moderator reads it. Straight
+  after `PruneSpentCaptchas`, on the same context and in what is left of the same five
+  seconds, `PruneModeration` deletes the moderators' ended links and sign-ins, their
+  decisions once those are 180 days old (`decisionsKeptFor`), and a moderator removed
+  that long ago (`TestTheSweepForgetsOldModeration`), but keeps a decision about a post
+  under a legal hold (`TestTheRecordKeepsWhatWasDecidedAboutAPostUnderALegalHold`). Its
+  failure joins the prune's in the error.
 - **Poster IDs** are `posterID(salt, source, thread id)`, and `posterSourceFor` in
   `identity.go` picks the source: on a badged post the credential's random id, otherwise
   the browser's poster key, otherwise the client address. The poster key is 16 random
@@ -1865,21 +1975,22 @@ curl -s -X POST localhost:8080/api/moderators -H 'X-Mod-Key: dev-mod-key' \
 - Config via env vars, listed in `.env.example` and the README table: `DATABASE_URL`,
   `EDUCHAN_ADDR`, `EDUCHAN_POSTER_ID_SALT`, `EDUCHAN_TRUST_PROXY`,
   `EDUCHAN_THREAD_COOLDOWN`, `EDUCHAN_POST_COOLDOWN`, `EDUCHAN_UPLOAD_COOLDOWN`,
-  `EDUCHAN_REFUSAL_LIMIT`, `EDUCHAN_LOG_FORMAT`, `EDUCHAN_MEDIA_BACKEND`,
-  `EDUCHAN_UPLOAD_DIR`, `EDUCHAN_GCS_BUCKET`, `EDUCHAN_GCS_PREFIX`,
-  `EDUCHAN_MAX_UPLOAD_BYTES`, `EDUCHAN_MOD_KEY`, `EDUCHAN_VERIFY_SECRET`,
-  `EDUCHAN_VERIFY_CODE_TTL`, `EDUCHAN_VERIFY_CREDENTIAL_TTL`, `EDUCHAN_VERIFY_COOLDOWN`,
-  `EDUCHAN_VERIFY_DOMAINS`, `EDUCHAN_UPLOADS_ENABLED`, `EDUCHAN_MAIL_DEV`,
-  `EDUCHAN_DB_MAX_CONNS`, `EDUCHAN_CAPTCHA_SECRET`, `EDUCHAN_CAPTCHA_WORK`.
-  `listenAddr` in `config.go` also reads `PORT` — the bare port number Cloud Run injects —
-  when `EDUCHAN_ADDR` is unset, so a container listens where the platform expects. An
-  explicit `EDUCHAN_ADDR` still wins, which is why the deploy config leaves it unset.
+  `EDUCHAN_REPORT_COOLDOWN`, `EDUCHAN_REFUSAL_LIMIT`, `EDUCHAN_LOG_FORMAT`,
+  `EDUCHAN_MEDIA_BACKEND`, `EDUCHAN_UPLOAD_DIR`, `EDUCHAN_GCS_BUCKET`,
+  `EDUCHAN_GCS_PREFIX`, `EDUCHAN_MAX_UPLOAD_BYTES`, `EDUCHAN_MOD_KEY`,
+  `EDUCHAN_VERIFY_SECRET`, `EDUCHAN_VERIFY_CODE_TTL`, `EDUCHAN_VERIFY_CREDENTIAL_TTL`,
+  `EDUCHAN_VERIFY_COOLDOWN`, `EDUCHAN_VERIFY_DOMAINS`, `EDUCHAN_UPLOADS_ENABLED`,
+  `EDUCHAN_MAIL_DEV`, `EDUCHAN_DB_MAX_CONNS`, `EDUCHAN_CAPTCHA_SECRET`,
+  `EDUCHAN_CAPTCHA_WORK`. `listenAddr` in `config.go` also reads `PORT` — the bare port
+  number Cloud Run injects — when `EDUCHAN_ADDR` is unset, so a container listens where
+  the platform expects. An explicit `EDUCHAN_ADDR` still wins, which is why the deploy
+  config leaves it unset.
 - Flood control lives in `ratelimit.go` and is applied in `handlers.go` in two halves:
   `notCoolingDown` checks the cooldowns `postCooldowns` lists and starts nothing, and
   `allow` checks them again and starts them all once the content rules have let the post
   through and its captcha answer is spent, so a post those rules send back, or one
   refused because its answer was used, starts none. Thread and reply cooldowns are keyed
-  per board and client, the upload cooldown per client across the whole server. A
+  per board and client, the upload and report cooldowns per client, server-wide. A
   submission clears every cooldown that applies to it or none is started, so a post
   refused by one limit is not charged for the other; `allowAll` is what enforces that.
   It checks every cooldown and starts them all while holding one lock that every
@@ -1909,20 +2020,20 @@ curl -s -X POST localhost:8080/api/moderators -H 'X-Mod-Key: dev-mod-key' \
   everywhere in the code and the docs: an IPv4 address as it is, or an IPv6 address cut by
   `addressKey` in `middleware.go` to the first address of its /64 (`2001:db8:1:2::`),
   which is all an in-memory key holds for an IPv6 client. Every limit that takes
-  `clientIP` is keyed on it (today the posting and upload cooldowns, the refusal budget,
-  the captcha's challenge meter and the per-client half of the code-request cooldown,
-  whose other half is keyed on the email's hash), and so is the poster ID of a post with
-  no poster key. A subscriber is normally handed at least a /64 and can use any address
-  in it, so keyed on the whole address one client could take a fresh key with every
-  request. Everyone in one /64 shares those keys, as everyone behind one IPv4 NAT
-  address does (`TestClientIP`, and through the handlers `ipv6_grouping_test.go` and,
-  for the challenge meter, `TestCaptchaChallengesPerAddress`). The forwarded entry and
-  the peer both go through `addressKey`; a path into `clientIP` that skipped it would
-  give an IPv6 client a fresh key per request again. A holder of a shorter prefix, a /56
-  or a /48, still has many /64s, and so many keys: a known limit, stated in the README,
-  that the code does not close.
+  `clientIP` is keyed on it (today the posting, upload and report cooldowns, the refusal
+  budget, the captcha's challenge meter and the per-client half of the code-request
+  cooldown, whose other half is keyed on the email's hash), and so is the poster ID of a
+  post with no poster key. A subscriber is normally handed at least a /64 and can use
+  any address in it, so keyed on the whole address one client could take a fresh key
+  with every request. Everyone in one /64 shares those keys, as everyone behind one IPv4
+  NAT address does (`TestClientIP`, and through the handlers `ipv6_grouping_test.go`
+  and, for the challenge meter, `TestCaptchaChallengesPerAddress`). The forwarded entry
+  and the peer both go through `addressKey`; a path into `clientIP` that skipped it
+  would give an IPv6 client a fresh key per request again. A holder of a shorter prefix,
+  a /56 or a /48, still has many /64s, and so many keys: a known limit, stated in the
+  README, that the code does not close.
   The keys carry client addresses, so the limiters are also a privacy surface: `New`
-  builds a `cooldownSweep` over all four limiters, the refusal budget, the captcha's
+  builds a `cooldownSweep` over all five limiters, the refusal budget, the captcha's
   challenge meter (`captchaMeter`) and the mutual reveal's step meter, which holds no
   address (anything with `sweepExpired` is `expiring`), and
   starts its timer, which drops every expired entry each `cooldownSweepInterval` (one
@@ -1959,18 +2070,21 @@ curl -s -X POST localhost:8080/api/moderators -H 'X-Mod-Key: dev-mod-key' \
   falls back to the peer address. Setting it higher than what they append hands clients
   control of their own rate-limit bucket, their captcha challenge count, and their
   poster ID when they send no poster key.
-- Moderation is one shared key, but for the volunteers who decide held posts (**Content
-  rules and held posts**): `authorizeMod` in `moderation.go` is the single gate to all
-  the rest. Deleting a post or thread removes the attachment blobs after the transaction
-  commits; a failure there is logged and leaves an orphaned file rather than a broken
-  post, and `serveMedia` answers that file `404` to all but a moderator, because no row
-  names it. `removeBlobs` ignores the caller's cancellation, because the rows are
-  already gone and nothing would come back for the files later. Approving a held post
-  goes through the same gate (`handleApprovePost`), and logs where it was, never what.
-  Sticky and lock apply to live threads only: `SetThreadFlag` refuses an archived one
-  with `errThreadArchived` (`403 thread is archived`), because nothing brings a thread
-  back from the archive and a sticky that answered success would not keep it out of the
-  sweep (`TestArchivedThreadsCannotBeStickiedOrLocked`).
+- Moderation is one shared key, but for the volunteers who decide held and reported
+  posts (**Content rules and held posts**): `authorizeMod` in `moderation.go` is the
+  single gate to all the rest. Deleting a post or thread removes the attachment blobs
+  after the transaction commits; a failure there is logged and leaves an orphaned file
+  rather than a broken post, and `serveMedia` answers that file `404` to all but a
+  moderator, because no row names it. A post under a legal hold is not deleted (`409`,
+  `errLegalHold`), and `…/remove` deletes nothing: it takes a post out of sight, to be
+  put back or swept (**Removed posts**, there). `removeBlobs` ignores the caller's
+  cancellation, because the rows are already gone and nothing would come back for the
+  files later. Approving a held post goes through the same gate (`handleApprovePost`),
+  and logs where it was, never what. Sticky and lock apply to live threads only:
+  `SetThreadFlag` refuses an archived one with `errThreadArchived`
+  (`403 thread is archived`), because nothing brings a thread back from the archive and
+  a sticky that answered success would not keep it out of the sweep
+  (`TestArchivedThreadsCannotBeStickiedOrLocked`).
 - **Routes.** The UI reads any first path segment it does not recognise as a board's
   slug, so `reservedBoardSlugs` in `boards.go` holds every first segment that means
   something else — the server's own routes, `lib` (the vendored libraries), the UI's
@@ -2387,6 +2501,8 @@ curl -s -X POST localhost:8080/api/moderators -H 'X-Mod-Key: dev-mod-key' \
 - Integration tests (`internal/app/api_test.go`, `internal/app/attachments_api_test.go`,
   `internal/app/moderation_test.go`, `internal/app/boards_test.go`,
   `internal/app/moderators_test.go`, `internal/app/moderators_script_test.go`,
+  `internal/app/reports_test.go`, `internal/app/removed_test.go`,
+  `internal/app/hidden_test.go`, `internal/app/legal_hold_test.go`,
   `internal/app/archive_test.go`, `internal/app/imagelimit_test.go`,
   `internal/app/sweep_test.go`, `internal/app/poster_id_test.go`,
   `internal/app/verify_api_test.go`, `internal/app/verify_transport_test.go`,
