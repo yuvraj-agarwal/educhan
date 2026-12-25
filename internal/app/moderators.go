@@ -24,10 +24,11 @@ import (
 // The key and the sign-in are kept apart. The routes under /api/mod/ take the
 // sign-in and never the key, everything else takes the key and never the
 // sign-in, and a moderator may decide a post only while it is held or reported,
-// which the store settles in the transaction that decides it. Nothing they do
-// deletes one (removed.go). So the worst a stolen session can do is publish what
-// is waiting and hide what is reported, the record of decisions says which posts
-// it was, and all of it can be undone.
+// which the store settles in the transaction that decides it, or put one back
+// that was removed in the last fortnight. Nothing they do deletes one
+// (removed.go). So the worst a stolen session can do is publish what waits or was
+// removed, and hide what is reported. The record of decisions says which posts it
+// was, and all of it can be undone.
 
 const (
 	// modCookie holds a signed-in browser's secret. The browser sends it to
