@@ -2,7 +2,10 @@
 # embedded in it (internal/app/web.go, internal/app/migrate.go), so the runtime
 # image needs nothing but the executable and a writable upload directory.
 
-ARG GO_VERSION=1.24
+# The Go release that builds the image. CI tests with the same one: it reads
+# this line. Go fixes security holes in its two newest releases only, and a new
+# one comes out every February and August, so raise this at least once a year.
+ARG GO_VERSION=1.27
 
 # ---- build ---------------------------------------------------------------
 FROM golang:${GO_VERSION}-alpine AS build
