@@ -240,7 +240,7 @@ func TestReservedBoardSlugs(t *testing.T) {
 
 	reserved := []string{
 		"api", "media", "healthz", "lib", "verify", "mod", "u", "rules", "faq",
-		"legal", "terms", "privacy", "dmca", "report", "archive", "safety",
+		"legal", "terms", "privacy", "dmca", "report", "archive", "safety", "contact",
 	}
 	for _, slug := range reserved {
 		for _, given := range []string{slug, strings.ToUpper(slug)} {
