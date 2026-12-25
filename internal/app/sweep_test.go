@@ -1095,7 +1095,7 @@ func TestSweepLogsOnlyCounts(t *testing.T) {
 	delete(record, "msg")
 	want := map[string]any{"threads": 1.0, "posts": 1.0, "attachments": 1.0, "removed": 0.0,
 		"blobs_removed": 2.0, "blob_failures": 0.0, "blobs_missing": 0.0, "credentials_rewritten": 1.0,
-		"spent_captchas": 1.0}
+		"spent_captchas": 1.0, "reveals_wiped": 0.0}
 	if fmt.Sprint(record) != fmt.Sprint(want) {
 		t.Errorf("sweep record = %v, want exactly %v", record, want)
 	}
@@ -2468,7 +2468,7 @@ func TestSweepFailsWhenVacuumLeavesATableInItsFile(t *testing.T) {
 	delete(record, "msg")
 	want := map[string]any{"threads": 0.0, "posts": 0.0, "attachments": 0.0, "removed": 0.0,
 		"blobs_removed": 0.0, "blob_failures": 0.0, "blobs_missing": 0.0, "credentials_rewritten": 1.0,
-		"spent_captchas": 0.0}
+		"spent_captchas": 0.0, "reveals_wiped": 0.0}
 	if fmt.Sprint(record) != fmt.Sprint(want) {
 		t.Errorf("sweep record = %v, want exactly %v", record, want)
 	}

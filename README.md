@@ -7,6 +7,7 @@ educhan is a fast, high-signal imageboard designed for students, researchers, an
 ## Core Features
 
 - **Verified Anonymity** — Students aged 18 and over can optionally verify institutional email domains (`.ac.in`, `.edu`, etc.) to receive a badge naming the institution, never the person. No mail is sent yet: the only mail sender in the repository is a development one, which prints the code and the address to the server's stdout and needs `EDUCHAN_MAIL_DEV=1`, and the deploy script leaves verification switched off
+- **Mutual reveal** — Two badge holders in a thread can agree to show each other, and nobody else, the name they go by, beside the institution on their badges. No contact details are shown. It is off unless a server switches it on, and it needs verification, so it waits for a real mail sender too (see [The mutual reveal](#the-mutual-reveal))
 - **Imageboard-native experience** — Fast, ephemeral threads on topic boards, with no accounts
 - **One image per post** — JPEG, PNG, WebP or GIF; uploads are off unless a server switches them on
 - **Archive** — Threads that fall off a board stay readable in its archive for a while, then are deleted
@@ -21,11 +22,12 @@ educhan is a fast, high-signal imageboard designed for students, researchers, an
 The prototype in this repository implements the imageboard end to end: boards,
 anonymous posting with tripcodes and per-thread poster IDs, one image per post
 (switched off by default), a paginated board index, a catalog view, threads with
-quote links, optional institutional verification, a self-hosted proof-of-work
-captcha, content rules that send back posts with contact details or ID numbers
-and hold possible threats, self-harm encouragement and grooming cues for a
-moderator, a page where volunteer moderators decide those, and key-authenticated
-moderation for the rest. Bans and reports are not built yet.
+quote links, optional institutional verification, a mutual reveal between badge
+holders (switched off by default), a self-hosted proof-of-work captcha, content
+rules that send back posts with contact details or ID numbers and hold possible
+threats, self-harm encouragement and grooming cues for a moderator, a page where
+volunteer moderators decide those, and key-authenticated moderation for the
+rest. Bans and reports are not built yet.
 
 ## Verified Anonymity
 
@@ -115,14 +117,16 @@ poster's entire activity, which is the opposite of what this feature is for.
 
 So the credential is handed to the client once, at the end of the exchange, kept
 in `localStorage`, and sent in an `X-Educhan-Credential` header **only on the
-posts that asked for a badge**. The server reads it from that header and from
-nowhere else — there is no cookie fallback. Two tests hold the line from both
-directions:
+posts that asked for a badge**, and, where the [mutual reveal](#the-mutual-reveal)
+is on, on the three steps of one that somebody else relies on. The server reads
+it from that header and from nowhere else — there is no cookie fallback. Two
+tests hold the line from both directions:
 
 - `TestCredentialIsReadOnlyOnTheBadgePath` parses the package and asserts the
-  call graph: the header is read in exactly one function, that function has
-  exactly one caller (`postBadge`), and that caller has exactly two (the thread
-  and reply handlers). A new handler that reaches for the credential fails here.
+  call graph: the header is read in exactly one function, and that function has
+  exactly two callers: `postBadge`, called by the thread and reply handlers, and
+  `revealStep`, called by the handlers for opening to a reveal, asking for one
+  and agreeing to one. A new handler that reaches for the credential fails here.
 - `TestCredentialHasNoEffectOffTheBadgePath` sends a valid credential with a
   thread and a reply that do not ask for a badge and asserts neither gets one,
   then sends it with a `GET` to each of ten read-only endpoints (verification
@@ -135,9 +139,10 @@ directions:
 
 `GET /api/verify` therefore reports only whether the feature is configured. It
 cannot answer "am I verified?", because answering would mean the credential
-travelling on a request that is not posting a badge. The client already holds
+travelling on a request that does nothing with it. The client already holds
 the credential and reads the label and expiry out of it locally; a credential
-the server has since revoked is discovered on the next post that uses it.
+the server has since revoked is discovered on the next post, or step of a
+reveal, that uses it.
 
 **The trade-off.** `localStorage` is readable by JavaScript running on the
 page, where an `HttpOnly` cookie would not have been. That is the cost of the
@@ -381,8 +386,9 @@ leaves all of these off by default; leave them off.
   credential of its institution carries one between the record's and the post's.
 - Group a poster's requests by their badge. The credential is sent only on
   badged submissions, the posts that display it and the attempts the server
-  refused, so an operator watching the request layer sees it there and on
-  nothing else. On those requests it does identify the credential's stored row.
+  refused, and on opening to, asking for or agreeing to a [mutual
+  reveal](#the-mutual-reveal), so an operator watching the request layer sees it
+  there and on nothing else. On those requests it does identify the credential's stored row.
 - Join the two. There is no foreign key, and no shared column but the badge
   label, between the verification tables and `posts` or `threads`;
   `TestVerificationTablesCannotBeJoinedToPosts` asserts the exact column list of
@@ -400,6 +406,10 @@ leaves all of these off by default; leave them off.
   discloses, and it is not nothing at a small one. To an operator, it narrows
   you to that institution's stored credentials, and, unless you have verified
   again since, to those of them valid on the day you posted.**
+
+The [mutual reveal](#the-mutual-reveal) adds tables of its own, which hold
+poster IDs and the names people chose to show each other, sealed; that section
+says what they give away.
 
 Rotating `EDUCHAN_VERIFY_SECRET` invalidates every credential and orphans every
 uniqueness key, so everyone re-verifies and their old rows match nothing under
@@ -853,6 +863,88 @@ verification endpoints and nowhere else. It is `HttpOnly`, `SameSite=Lax`, and
 `Secure` whenever the request arrived over TLS. The credential is not a cookie
 at all — see above.
 
+### The mutual reveal
+
+Two people who have met in a thread sometimes want to know who they have been
+talking to. Elsewhere that means moving to another app, on trust, and one of them
+going first. Here both hold a badge, both agree, and neither sees anything before
+the other does. It is **off by default** (`EDUCHAN_REVEALS_ENABLED`), does nothing
+without verification, and is offered per board: the seeded boards where school
+students gather (`/adm/`, `/exam/` and `/adv/`) leave it off, and a new board does
+until a moderator sets `reveals`.
+
+1. **Somebody opens the door.** They say, in one thread, that badge holders may ask
+   them for a reveal. Their badged posts there get a mark everyone can see. Nobody else
+   can be asked.
+2. **Somebody else asks.** They must have posted in the thread with their badge. Their
+   name goes with the request, sealed, and is held back. There is no message, and one ID
+   can ask another once, whatever becomes of it.
+3. **The first person decides.** Agreeing sends theirs, and the one statement that
+   records it releases both. A no looks to the person who asked like no answer.
+
+What each then sees is a name, beside the institution the other's badge already names on
+their posts, and nothing else. No email address is shown, asked for or taken, though the
+badge was issued to one, because an address is a way to go on talking where nobody else
+can see, and educhan has no private channel and should not hand one out.
+
+Every step that shows somebody something needs the credential, a badged post of its
+own in the thread, and `"adult": true`, the sender's own word that they are 18 or
+over: a tick-box, like the badge's, and no check of age. Nothing is sent to anybody
+who is not looking at the thread: no mail, no notification and no list of requests
+elsewhere. A request lapses after three days and what was shown is served for seven
+days after both agree, each run on to the next midnight, UTC.
+
+A name is whatever its owner typed, and educhan cannot check it: the badge proves an
+address at the institution, not whose it is, and the page says so beside the name. It is
+up to 40 characters, letters of any script and the marks names are written with, which
+leaves no room for a number in figures, an `@` or a link. It is also read by the
+[content rules](#content-rules) as a post is, and refused with `422` for what would have
+a post sent back or held; like those rules, that misses things, a username typed as if
+it were a surname among them. Crisis language is answered with where to get help and goes
+on if it is sent again with `"support_seen": true`, as a post does, because K.M.S. can be
+somebody's initials.
+
+A post that is [held for a moderator](#held-posts) gives its author no part in a
+reveal until it is approved, and a thread that is in no public view answers `404`
+here as it does everywhere.
+
+**What is stored.** Each person's browser makes a P-256 key pair and a random token
+for the thread and keeps both in `localStorage`; **Forget this browser** and **Forget
+this credential** remove them, for every thread. The server is given the public half
+and the token, and stores the token's SHA-256. It seals what one person typed to the
+other's public key (ECDH with a key made for that seal, HKDF-SHA256, AES-256-GCM,
+padded to one length, bound to the board, the thread and both IDs), stores only that,
+and keeps nothing in the clear (`TestRevealKeepsNothingInTheClear`). The
+page opens it with Web Crypto, and looks at its own requests with the token, so the
+credential does not travel for that.
+
+**What an operator can and cannot see.** With the database: which IDs in a thread
+opened to a reveal, which asked which, and whether they agreed. Those are IDs the
+thread already shows, tied to no credential, address or account, and dated only to the
+day they run out, though, as everywhere, the transaction id on a row places it among the
+posts. The request log has a line for each step, as it does for every request: the
+thread, the step and the moment, for as long as the log is kept, and not whose it was.
+Not the names: those take the other person's browser, and an operator who changes
+the page can take them from there. The sealing is done by the server, not the sender's
+browser, because the content rules have to read the name, so **a name does reach the
+server**, over TLS, and a server that has been changed, or that records what it is sent,
+reads it. The request log never carries it. Once a reveal's day has passed the server
+stops serving it, the next [sweep](#the-archive-sweeper) deletes the sealed copies, and
+what is left of them in the table's dead rows, the write-ahead log and backups still
+needs a key only the other browser held.
+
+**What it cannot prevent.** Anyone can type a name that is not theirs, or tick the 18+
+box when they are younger. Anyone can write down or photograph the name they are shown,
+knows from then on whose the other posts under that ID are, and can look a real name up
+elsewhere. A person can verify
+again and come back with a new ID, which can ask again; opening the door is per
+thread and can be closed, by the browser that opened it, whether or not it still holds
+the badge. There is no report button yet, for this or for a post, and
+there should be one before a public site switches this on.
+
+It is limited to 20 steps an hour for each credential, counted per process like the
+[cooldowns](#flood-control).
+
 ## Posting identity
 
 ### Poster IDs
@@ -1194,12 +1286,13 @@ page](#the-moderators-page)).
   threads, and lock a thread. Boards can add their own rules under the header's **Rules**
   disclosure. `/faq` covers what educhan is, who it is for, why it asks when you were
   born, why there are no accounts or private messages, whether posts are checked before
-  they appear, what anonymity here does and does not hide, the badge, the anti-spam
-  check, tripcodes, per-thread IDs, markup, and the bump limit, image cap, and archive.
-  Both end with the same fixed list of helplines (US, UK and Ireland, India, Australia,
-  and Find A Helpline for everyone else), which is static text: nothing works out where
-  the reader is. The footer links to both on every view; its invitation to verify an
-  address shows only on a server with verification switched on.
+  they appear, what anonymity here does and does not hide, the badge, the mutual reveal,
+  the anti-spam check, tripcodes, per-thread IDs, markup, and the bump limit, image cap,
+  and archive. Both end with the same fixed list of helplines (US, UK and Ireland, India,
+  Australia, and Find A Helpline for everyone else), which is static text: nothing works
+  out where the reader is. What either says of the mutual reveal goes when `/api/site`
+  says the server has it off. The footer links to both on every view; its invitation to
+  verify an address shows only on a server with verification switched on.
 - **Reading**: a subject heads its thread, with the poster's name, tripcode, per-thread ID,
   time, and post number as secondary metadata; sticky, locked, archived, and bump-limit
   badges are tinted chips. Each board's archive lists the threads that have left it,
@@ -1384,6 +1477,7 @@ the build needs, and the rest of the walkthrough.
 | `EDUCHAN_VERIFY_COOLDOWN` | `60` (seconds) | Minimum interval between code requests, per client and per address |
 | `EDUCHAN_VERIFY_DOMAINS` | embedded list | Path to an allowlist file replacing the built-in one |
 | `EDUCHAN_MAIL_DEV` | off | Allow the development mail sender, which prints codes and addresses to stdout. Without it the server refuses to start with verification on and no real sender |
+| `EDUCHAN_REVEALS_ENABLED` | off | Offer the [mutual reveal](#the-mutual-reveal) on the boards that allow it. Does nothing without `EDUCHAN_VERIFY_SECRET`, and `GET /api/site` reports whether it is on |
 | `EDUCHAN_CAPTCHA_SECRET` | empty | Keys the [captcha](#captcha): the signature on every challenge. **Unset switches the captcha off**, so posts and code requests need no answer. At least 32 bytes (`openssl rand -hex 32` makes 64), the same on every instance; rotating it only invalidates the challenges out at the time |
 | `EDUCHAN_CAPTCHA_WORK` | `1500` | Work a challenge asks of the browser: the average counter its answer is at, so about this many PBKDF2 attempts (one more on average), before an address asking fast is given harder ones; 1 to 7500. How long an attempt takes depends on the device and the browser; for a slow phone at 4 ms an attempt, which the page's timeout is sized for, the default takes six seconds on average, and above a few thousand a slow phone waits a long while before every post |
 
@@ -1799,7 +1893,7 @@ that overwrites the header with just the peer address each count as one entry.
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/healthz` | Liveness plus a database ping |
-| `GET` | `/api/site` | Posting settings — `{"uploads","max_upload_bytes","captcha"}`: whether posts may carry an image, the largest one taken, and whether posts need a captcha answer. The same answer for every caller; it reads nothing from the request |
+| `GET` | `/api/site` | Site settings — `{"uploads","max_upload_bytes","captcha","reveals"}`: whether posts may carry an image, the largest one taken, whether posts need a captcha answer, and whether the mutual reveal is on. The same answer for every caller; it reads nothing from the request |
 | `GET` | `/api/captcha` | A captcha challenge — `{"parameters","signature"}`, ALTCHA's format; `404` when the captcha is off, `429` past 300 a minute from one address. See [Captcha](#captcha) |
 | `GET` | `/api/boards` | All boards |
 | `GET` | `/api/boards/{slug}` | One board and its limits |
@@ -1815,6 +1909,13 @@ that overwrites the header with just the peer address each count as one entry.
 | `GET` | `/api/verify` | Whether verification is configured — `{"enabled"}`. It does not read your credential |
 | `POST` | `/api/verify/request` | Ask for a code — `{"email","adult","captcha"}`; `"adult"` must be `true` |
 | `POST` | `/api/verify/confirm` | Exchange a code for a credential — `{"code"}`; returns `{"enabled","verified","credential","label","expires_at"}` |
+| `GET` | `/api/boards/{slug}/threads/{no}/reveal` | How the caller's own [reveals](#the-mutual-reveal) in a thread stand — `{"poster_id","open","incoming","outgoing","revealed"}` |
+| `POST` | `/api/boards/{slug}/threads/{no}/reveal/open` | Let badge holders in the thread ask — `{"adult","key"}` |
+| `POST` | `/api/boards/{slug}/threads/{no}/reveal/close` | Take no more requests; no body |
+| `POST` | `/api/boards/{slug}/threads/{no}/reveal/ask` | Ask somebody who is open — `{"adult","to","key","name","support_seen"}` |
+| `POST` | `/api/boards/{slug}/threads/{no}/reveal/withdraw` | Take a request back — `{"to"}` |
+| `POST` | `/api/boards/{slug}/threads/{no}/reveal/agree` | Agree to a request, which shows each the other's name — `{"adult","to","name","support_seen"}` |
+| `POST` | `/api/boards/{slug}/threads/{no}/reveal/decline` | Turn one down — `{"to"}` |
 | `GET` | `/media/original/{path}` | Full-size attachment |
 | `GET` | `/media/thumb/{path}` | Thumbnail |
 
@@ -1832,6 +1933,17 @@ base64url characters, no padding) and no other endpoint reads it. Without the
 header the poster ID comes from the client address; with a malformed one the
 post is refused with `400` and `{"error":"invalid poster key"}` before its body
 is read, so the refusal costs no cooldown.
+
+Every reveal route takes the thread's token in `X-Educhan-Reveal` (22 base64url
+characters, no padding), and answers with the caller's state as the `GET` does.
+`open`, `ask` and `agree` also need the credential in `X-Educhan-Credential`, and
+answer `403` without a usable one as a badged post does. A field that is not listed is
+refused with `400`, as everywhere, so an address cannot be sent by mistake. `"key"` is the browser's public key for the thread, an uncompressed P-256 point in
+base64. Where the reveal is off, for the site or the board, all of them answer `403`.
+A refusal the page has to act on carries a word for it in `"reveal"`, beside
+`"error"`. A thread on a board that offers the reveal carries
+`"reveal": {"open": [...]}`, the poster IDs that are open to one; no other response has
+the field, and what anybody asked or agreed to is in no response but their own.
 
 `/api/verify/request` without `"adult": true` answers `400` with
 `{"error":"the badge is for students aged 18 and over; you can still read and post anonymously"}`
@@ -2087,6 +2199,7 @@ duplicate slug answers `409`.
 | `image_limit` | 0–1000 | Posts with an image one thread may hold, the opening post included; `0` means replies can never carry one |
 | `archive_days` | 0–365 | Days an archived thread is kept before it is deleted; `0` means at the next sweep |
 | `rules` | up to 4000 characters | The board's own rules, multi-line, normalised like a post body |
+| `reveals` | `true` or `false` | Whether the board's threads offer the [mutual reveal](#the-mutual-reveal), on a site that has it on; `false` for a new board |
 
 None of the numbers has an "unlimited" value: zero is refused for the two
 limits where it would break the board, and read literally for the two where it
@@ -2221,6 +2334,10 @@ settings** — `EDUCHAN_MEDIA_BACKEND`, `EDUCHAN_GCS_BUCKET`, `EDUCHAN_GCS_PREFI
 fixed, the next sweep removes them. A file that really is gone for good (lost
 with a container's disk, or removed by hand) fails every sweep until its row is
 deleted from `media_deletions` by hand.
+
+Before the threads, it deletes the sealed names of every [mutual
+reveal](#the-mutual-reveal) whose day has passed, whether or not the site still has
+the reveal on. If that fails the rest goes ahead, and the sweep reports it at the end.
 
 Then, whatever became of the files, it deletes the verification codes that
 expired unconfirmed, rewrites the verification credentials, and runs
@@ -2390,7 +2507,7 @@ old caveat still applies — `/tmp` is per-instance and in-memory, so an image
 uploaded to one instance answers `404` from another and is lost when the
 container stops.
 
-Two things remain per instance:
+Three things remain per instance:
 
 - **Flood control.** `cooldownLimiter` (the cooldowns) and `refusalBudget`
   (`EDUCHAN_REFUSAL_LIMIT`) keep their state in process memory, so N instances
@@ -2400,6 +2517,8 @@ Two things remain per instance:
   challenges in process memory too, so behind N instances an address gets N
   times the challenges before they grow harder or are refused. Spent answers are
   not per instance: they are in `captcha_spent`.
+- **The mutual reveal's count** of each credential's steps (`actionMeter`), so N
+  instances allow N times as many.
 
 ## Development
 

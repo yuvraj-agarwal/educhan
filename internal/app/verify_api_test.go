@@ -1007,7 +1007,23 @@ func TestEveryTableHasItsColumnsPinned(t *testing.T) {
 		"captcha_spent": {"expires_at", "signature_hash"},
 		// Board settings, nothing about posters.
 		"boards": {"archive_days", "bump_limit", "created_at", "description", "id",
-			"image_limit", "name", "next_post_no", "rules", "slug", "sort_order", "thread_limit"},
+			"image_limit", "name", "next_post_no", "reveals", "rules", "slug", "sort_order", "thread_limit"},
+		// Somebody open to a mutual reveal in a thread, or asking for one. A
+		// person is the ID their badged posts already show there; nothing
+		// points at a credential, an address or a post.
+		"reveal_parties": {
+			"id",         // internal primary key
+			"open",       // whether they may be asked, public in the thread
+			"poster_id",  // public on their posts in the thread
+			"public_key", // made by their browser for this thread alone
+			"thread_id",  // goes with its thread
+			"token_hash", // of a token their browser made for this thread alone
+		},
+		// One of them asking another, by reveal_parties ids. The names are
+		// sealed to a key only the other's browser has, and dropped once the
+		// day in expires_at, a UTC midnight, has come. No time of asking or of
+		// answering.
+		"reveal_requests": {"asked_id", "asker_id", "expires_at", "sealed_for_asked", "sealed_for_asker", "state"},
 		// The volunteer moderators, by the name whoever holds the key gave them,
 		// and nothing about posters.
 		"mods": {"added_at", "id", "name", "removed_at"},

@@ -74,6 +74,7 @@ func TestConfigFromEnvOverrides(t *testing.T) {
 	t.Setenv("EDUCHAN_VERIFY_COOLDOWN", "90")
 	t.Setenv("EDUCHAN_UPLOADS_ENABLED", "true")
 	t.Setenv("EDUCHAN_MAIL_DEV", "1")
+	t.Setenv("EDUCHAN_REVEALS_ENABLED", "true")
 	t.Setenv("EDUCHAN_DB_MAX_CONNS", "7")
 
 	cfg, err := ConfigFromEnv()
@@ -119,6 +120,9 @@ func TestConfigFromEnvOverrides(t *testing.T) {
 	}
 	if !cfg.UploadsEnabled || !cfg.MailDev {
 		t.Errorf("UploadsEnabled/MailDev = %t/%t, want both on", cfg.UploadsEnabled, cfg.MailDev)
+	}
+	if !cfg.RevealsEnabled {
+		t.Error("RevealsEnabled is off, want it on")
 	}
 	for raw, want := range map[string]int{"3": 3, " 25 ": 25, "0": 0} {
 		t.Setenv("EDUCHAN_REFUSAL_LIMIT", raw)
