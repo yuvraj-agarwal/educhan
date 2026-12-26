@@ -55,7 +55,7 @@ const KINDS = [
     reported: "about_me",
     urgent: true,
     name: "It's about me, or pretends to be me",
-    help: "Take it down if the person could be recognised, if it is cruel, or if you can't tell. If it is about their private life, or has a private or fake picture of them, tell whoever sent you your link straight away as well. It can stay if it is plainly about nobody in particular.",
+    help: "Take it down if the person could be recognised, if it is cruel, or if you can't tell. If it is about their private life, or has a private or fake picture of them, tell whoever sent you your link straight away as well. It can stay if it is plainly about nobody in particular, or only about what somebody in public life does in that job, such as a politician or the head of a university.",
   },
   {
     held: "grooming",

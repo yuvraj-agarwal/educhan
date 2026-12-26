@@ -45,6 +45,9 @@ func TestTheRulesOpenWithWhatIsNeverTakenDown(t *testing.T) {
 		"<li>being rude about an idea, a book, a course, a company, a government, a university or educhan itself</li>",
 		"<li>being short, basic, badly written, or asked a hundred times before</li>",
 		"If you disagree with a post, answer it or scroll past it.",
+		// Saying that you want to die breaks no rule, and is what one of the
+		// reasons to report is for.
+		"that are about you, or that make you worry that somebody may get hurt.",
 		"A post that breaks one of the rules below comes down, even if it is also an opinion or a joke.",
 		"So does a post that is against the law, or that a court or an authority with the power to do so orders us to remove.",
 		"If the post that opened a thread comes down, its replies go with it.",
@@ -107,6 +110,8 @@ func TestTheRulesSayWhatTheyLeaveAlone(t *testing.T) {
 func TestModeratorsHelpFollowsTheRules(t *testing.T) {
 	script := modPageFile(t, "mod.js")
 	for category, wants := range map[string][]string{
+		"about_me":      {"only about what somebody in public life does in that job"},
+		"personal_info": {"such as a politician or the head of a university, about their public work"},
 		"harassment": {"goes after a person, not what they said", "One post can be enough", "caste",
 			"Leave it up if it only disagrees strongly, if it is rude about what somebody said", "says that a religion, a country or a government is wrong",
 			"only insults a god, a prophet or a holy book stays up too, but tell whoever sent you your link"},

@@ -3485,7 +3485,8 @@ function renderRules() {
         <li>being short, basic, badly written, or asked a hundred times before</li>
       </ul>
       <p>If you disagree with a post, answer it or scroll past it. <strong>Report</strong> is for
-        posts that break a rule or the law, or that are about you.</p>
+        posts that break a rule or the law, that are about you, or that make you worry that
+        somebody may get hurt.</p>
       <p>A post that breaks one of the rules below comes down, even if it is also an opinion or a
         joke. So does a post that is against the law, or that a court or an authority with the
         power to do so orders us to remove. If the post that opened a thread comes down, its
