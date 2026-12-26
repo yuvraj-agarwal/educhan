@@ -125,14 +125,16 @@ function usualHint() {
 }
 
 // topicRulesHTML is the chosen board's own rules, as the top of the board shows
-// them, or nothing for a board without any. For a community it is also what its
-// own form says above the button.
+// them, and its reminder, as the form there does; or nothing for a board without
+// either. For a community it is its rules and what its own form says above the
+// button.
 export function topicRulesHTML(slug) {
   const board = places().find((b) => b.slug === slug);
   if (board && board.community) return communityFormNote() + communityRules(board);
-  return board && board.rules
+  const rules = board && board.rules
     ? `<details class="board-rules"><summary>Rules for ${app.esc(board.name)}</summary><div class="rules-text">${app.esc(board.rules)}</div></details>`
     : "";
+  return rules + app.reminder(slug);
 }
 
 // chosenTopic is the slug of the board a form's post would go to, or "" while

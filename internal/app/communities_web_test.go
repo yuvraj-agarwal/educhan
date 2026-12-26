@@ -107,7 +107,7 @@ func TestACommunitysNoticeIsAlwaysInSight(t *testing.T) {
 	form := squash(jsFunction(t, script, "formHTML"))
 	inOrder(t, "formHTML", form,
 		"if (community && community.closed) { return communityClosed(); }",
-		`${image}${community ? communityFormNote() : ""}`,
+		`${image} ${reminder}${community ? communityFormNote() : ""}`,
 		"data-form-notice",
 		`<button class="btn primary" type="submit">`)
 	for page, want := range map[string]string{
