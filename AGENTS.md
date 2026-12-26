@@ -1553,8 +1553,9 @@ between the two, and what has to stay true.
     has one row for each post and reason, with a count and when it began to wait, and
     the page never shows when. `report waiting` in the log says whether the reason is
     one of `urgentReports` and nothing else
-    (`TestTheLogSaysThatAReportWaitsAndNothingMore`). An alert can go by that line, so
-    its message and its `urgent` field change only together with `deploy/`.
+    (`TestTheLogSaysThatAReportWaitsAndNothingMore`). An alert of
+    `deploy/first-deploy.sh` goes by that line, so its message and its `urgent` field
+    change only together with the script (`held_alert_test.go`).
   - **A report hides nothing, however many come**: whoever could hide a post by
     reporting it could empty a board. The one exception is the first report that a post
     is about its reader, or pretends to be them (`about_me`). It holds the post
@@ -1643,10 +1644,11 @@ between the two, and what has to stay true.
     switched on.
 - **Not built**: bans, and a place of their own in storage for held images. The app
   tells no moderator that a post is held or reported, threats included, so somebody has
-  to read the page. `deploy/first-deploy.sh` can have Google Cloud send an email
-  (`ALERT_EMAILS`, `deploy/README.md` section 2.11), one in five minutes at most. That
-  alert goes by the request's line in the log, a `POST` answered `202`, so a new handler
-  that answers `202` needs a place in its filter (`held_alert_test.go`).
+  to read the page. `deploy/first-deploy.sh` can have Google Cloud send an email when a
+  post is held and another when a report is urgent (`ALERT_EMAILS`, `deploy/README.md`
+  section 2.11), one of each in five minutes at most. The first goes by the request's line
+  in the log, a `POST` answered `202`, so a new handler that answers `202` needs a place
+  in its filter (`held_alert_test.go`).
 
 ```bash
 EDUCHAN_MOD_KEY=dev-mod-key EDUCHAN_POST_COOLDOWN=0 make run

@@ -2292,8 +2292,8 @@ with `legal_hold_since`.
 
 The app tells no moderator when a post is held or reported, threats included;
 both lists have to be read. On Google Cloud, `ALERT_EMAILS` has an email sent
-when one is held, one in five minutes at most ([`deploy/README.md` section
-2.11](deploy/README.md#211-held-posts)).
+when one is held and another when a report is urgent, one of each in five minutes
+at most ([`deploy/README.md` section 2.11](deploy/README.md#211-held-posts)).
 
 #### The moderators' page
 

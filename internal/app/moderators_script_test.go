@@ -189,8 +189,9 @@ func TestTheModeratorsScriptTakesAVolunteerInAndOut(t *testing.T) {
 	if said := o.does("list"); !strings.Contains(said, "no moderators") {
 		t.Errorf("the list with nobody on it:\n%s", said)
 	}
-	if said := o.does("log"); !strings.Contains(said, "Nothing has been decided") {
-		t.Errorf("the log before any decision:\n%s", said)
+	kept := days(decisionsKeptFor)
+	if said := o.does("log"); !strings.Contains(said, "Nothing has been decided in the last "+kept) {
+		t.Errorf("the log before any decision, which the app keeps for %s:\n%s", kept, said)
 	}
 
 	page, secret, said := o.adds("Asha")
@@ -258,8 +259,8 @@ func TestTheModeratorsScriptTakesAVolunteerInAndOut(t *testing.T) {
 		t.Errorf("the log is whole, and says it is not:\n%s", said)
 	}
 
-	if said := o.does("remove", "ASHA"); !strings.Contains(said, "Asha is no longer a moderator") {
-		t.Errorf("removing Asha said:\n%s", said)
+	if said := o.does("remove", "ASHA"); !strings.Contains(said, "Asha is no longer a moderator") || !strings.Contains(said, "for "+kept) {
+		t.Errorf("removing Asha said, want that her decisions stay for %s:\n%s", kept, said)
 	}
 	if status, _ := asha.queue(""); status != http.StatusUnauthorized {
 		t.Errorf("Asha's browser once she is removed: status %d, want 401", status)
@@ -269,6 +270,24 @@ func TestTheModeratorsScriptTakesAVolunteerInAndOut(t *testing.T) {
 	}
 	if said := o.does("log"); !strings.Contains(said, "Asha") {
 		t.Errorf("what Asha decided is gone from the log with her:\n%s", said)
+	}
+}
+
+// days is a time the way the script and the guide write it.
+func days(d time.Duration) string { return fmt.Sprintf("%d days", int(d.Hours()/24)) }
+
+// The deploy guide tells whoever runs the site how long a post that was taken
+// down can be put back, and how long it and what was decided are kept.
+func TestTheDeployGuideSaysHowLongPostsAreKept(t *testing.T) {
+	guide := strings.Join(strings.Fields(repositoryFile(t, "deploy/README.md")), " ")
+	for _, want := range []string{
+		"put it back for " + days(undoFor),
+		"once it has been hidden for " + days(removedKeptFor),
+		"The log goes back " + days(decisionsKeptFor),
+	} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("deploy/README.md does not say %q", want)
+		}
 	}
 }
 
