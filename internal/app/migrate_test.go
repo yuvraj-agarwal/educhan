@@ -194,6 +194,31 @@ func TestBoardSetLeavesExistingBoardsAlone(t *testing.T) {
 	}
 }
 
+// 0023 gives the board set its rules and reminders, and leaves a board alone
+// whose rules somebody has written already.
+func TestBoardRulesLeaveWrittenOnesAlone(t *testing.T) {
+	pool, url := databaseAt(t, 20)
+	if _, err := pool.Exec(context.Background(), `
+		UPDATE boards SET rules = 'Lab coats on.' WHERE slug = 'chem'`); err != nil {
+		t.Fatalf("write rules: %v", err)
+	}
+
+	h := serverOn(t, url)
+	var chem, med, math Board
+	h.get("/api/boards/chem", &chem)
+	h.get("/api/boards/med", &med)
+	h.get("/api/boards/math", &math)
+	if chem.Rules != "Lab coats on." || chem.Reminder != "" {
+		t.Errorf("/chem/ has the rules %q and the reminder %q, want the rules it had and no reminder", chem.Rules, chem.Reminder)
+	}
+	if !strings.HasPrefix(med.Rules, "1. ") || !strings.Contains(med.Rules, "\n\n2. ") || med.Reminder == "" {
+		t.Errorf("/med/ has the rules %q and the reminder %q, want two rules and a reminder", med.Rules, med.Reminder)
+	}
+	if math.Rules != "" || math.Reminder == "" {
+		t.Errorf("/math/ has the rules %q and the reminder %q, want a reminder alone", math.Rules, math.Reminder)
+	}
+}
+
 // Phase 0 reserved only the server's own routes, so a moderator could open
 // /archive/ or /rules/; those words are now pages of the site, and the UI
 // reads the path as the page. Starting up moves such a board to

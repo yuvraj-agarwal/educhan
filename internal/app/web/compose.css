@@ -84,6 +84,7 @@
 .more-fields[open] > * + * { margin-top: 12px; }
 
 .topic-rules:empty { display: none; }
+.topic-rules > * + * { margin-top: 10px; }
 
 @media (max-width: 700px) {
   /* Across from the name of the site, on the header's first row. */

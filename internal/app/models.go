@@ -69,6 +69,9 @@ type Board struct {
 	ArchiveDays int `json:"archive_days"`
 	// Rules is the board's own rules text, shown alongside the site-wide ones.
 	Rules string `json:"rules"`
+	// Reminder is a tip shown above the button of the form that starts a thread
+	// here. It is not a rule: nothing comes down for passing it over.
+	Reminder string `json:"reminder"`
 	// Reveals is whether threads here offer the mutual reveal, on a site that
 	// has it switched on (Site.Reveals).
 	Reveals bool `json:"reveals"`

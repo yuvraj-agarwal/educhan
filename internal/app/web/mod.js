@@ -55,7 +55,7 @@ const KINDS = [
     reported: "about_me",
     urgent: true,
     name: "It's about me, or pretends to be me",
-    help: "Take it down if the person could be recognised, if it is cruel, or if you can't tell. If it is about their private life, or has a private or fake picture of them, tell whoever sent you your link straight away as well. It can stay if it is plainly about nobody in particular.",
+    help: "Take it down if the person could be recognised, if it is cruel, or if you can't tell. If it is about their private life, or has a private or fake picture of them, tell whoever sent you your link straight away as well. It can stay if it is plainly about nobody in particular, or only about what somebody in public life does in that job, such as a politician or the head of a university.",
   },
   {
     held: "grooming",
@@ -80,22 +80,22 @@ const KINDS = [
   {
     reported: "personal_info",
     name: "Shares someone's personal information",
-    help: "Take it down if it names somebody from the writer's own life, or gives a phone number, an address, a class or a username they could be found by. Then tell whoever sent you your link, who can delete it for good. Leave it up if it names a public person about their public work, or who wrote a book.",
+    help: "Take it down if it names somebody from the writer's own life, or gives a phone number, an address, a class or a username they could be found by. Then tell whoever sent you your link, who can delete it for good. Leave it up if it names a public person, such as a politician or the head of a university, about their public work, or who wrote a book.",
   },
   {
     reported: "harassment",
     name: "Bullying or hate",
-    help: "Take it down if it insults or mocks somebody here, or attacks people for who they are, such as their race, religion, caste, sex, sexuality or disability. Leave it up if it only disagrees strongly, or discusses hate as a subject.",
+    help: "Take it down if it goes after a person, not what they said: it humiliates or degrades them, for example about their looks, body, family, health or money, tells them that they are worthless, joins a pile-on, or follows them from thread to thread. One post can be enough. If the person says they are under 18 or having a hard time, and you aren't sure, take it down.\nTake it down too if it attacks people for who they are, such as their race, religion, caste, nationality, sex, gender, sexuality or disability.\nLeave it up if it only disagrees strongly, if it is rude about what somebody said, even with a word like \"idiot\", if it says that a religion, a country or a government is wrong, or if it discusses hate as a subject. One that only insults a god, a prophet or a holy book stays up too, but tell whoever sent you your link about it the same day, because in India it can be a crime.",
   },
   {
     reported: "spam",
     name: "Spam or adverts",
-    help: "Take it down if it sells something, says the same thing again and again, or fills a thread with junk. Leave it up if somebody names a book or a course that helped them.",
+    help: "Take it down if it sells something, says the same thing again and again, or floods a thread or a board. Leave it up if it is only short, basic or badly written, or if somebody names a book or a course that helped them.",
   },
   {
     reported: "other",
     name: "Something else that breaks the rules",
-    help: "Check it against the rules, which are linked at the bottom of this page. Look out for drugs, weapons or stolen things for sale, easy money and fake jobs, fake papers and leaked exams, dangerous dares, and gore that is only meant to shock. If it praises a terrorist attack, take it down and tell whoever sent you your link straight away. Leave it up if you only disagree with it.",
+    help: "Check it against the rules, which are linked at the bottom of this page, and the board's own, which some boards have at the top. Look out for drugs, weapons or stolen things for sale, easy money and fake jobs, fake papers, leaked exams, essays for sale, dangerous dares, and gore that is only meant to shock. If it praises a terrorist attack, take it down and tell whoever sent you your link straight away. Leave it up if it is only rude or in bad taste, about educhan and its moderators included, or if you only disagree with it.",
   },
 ];
 

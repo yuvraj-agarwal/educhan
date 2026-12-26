@@ -73,7 +73,7 @@ func TestComposeKeepsAndSendsNothing(t *testing.T) {
 	}
 	// And what it is handed by app.js cannot do either.
 	helpers := squash(withoutComments(jsBraced(t, appScript(t), "connectCompose({")))
-	if want := "connectCompose({ main: el.main, esc, label: boardLabel, boards: () => state.boards, chosen: rewordRefusal, }"; helpers != want {
+	if want := "connectCompose({ main: el.main, esc, label: boardLabel, boards: () => state.boards, reminder: reminderHTML, chosen: rewordRefusal, }"; helpers != want {
 		t.Errorf("compose.js is handed %s; want %s", helpers, want)
 	}
 }

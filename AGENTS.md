@@ -816,6 +816,12 @@ properties and needs a browser check before the test changes.
   `MIN_AGE` years back is refused without being stored: that person may have turned
   `MIN_AGE` this week, and next month the same answer passes.
   Every sentence that names the age is built from `MIN_AGE`.
+- The rules (`renderRules`) open with what a post is never taken down for: opinions, being
+  wrong, swearing and bad taste, rudeness about things, and short or basic posts. The
+  owner approved those words and the rules under them, so changing what may be posted is
+  the owner's decision and not a matter of copy. What the moderators' page says to do
+  about a report (`KINDS` in `mod.js`) follows the same rules and changes with them
+  (`web_rules_test.go`).
 - The FAQ (`FAQ_SECTIONS`) makes claims about what the code does — poster IDs and the
   poster key, tripcodes, what is logged, the badge, the age screen, the content checks
   (`faq-checks`), what becomes of a report and of a post that is taken down
@@ -2132,7 +2138,10 @@ curl -s -X POST localhost:8080/api/moderators -H 'X-Mod-Key: dev-mod-key' \
   `/meta/` is about educhan itself.
 - Board management (`boards.go`) reuses that gate. `0002` gives `boards` its bump and
   thread limits and `next_post_no`; `0005` adds `image_limit`, `archive_days`, and
-  `rules`. The API defaults in `boards.go` mirror the column defaults, and
+  `rules`; `0023` adds `reminder`, the tip `reminderHTML` draws above the button of the
+  form that starts a thread, and writes the opening rules and reminders of the seeded
+  boards that had no rules. A reminder is never enforced, so it stays out of `rules`. The
+  API defaults in `boards.go` mirror the column defaults, and
   `TestCreateBoardDefaults` holds the two together. Slugs are validated and normalised
   before they reach SQL, a duplicate comes back as `errConflict` from the unique index
   (`409`), and the slug itself is not updatable because it is the board's address.

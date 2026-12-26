@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // modBody sends an authenticated moderation request carrying a JSON body.
@@ -76,6 +77,7 @@ func TestCreateBoardAndPostToIt(t *testing.T) {
 		"name":         "Computer Science",
 		"description":  "Algorithms and all that",
 		"rules":        "1. Show your working.\n2. No homework dumps.",
+		"reminder":     "Say which language it is.",
 		"bump_limit":   50,
 		"thread_limit": 20,
 		"image_limit":  30,
@@ -85,6 +87,7 @@ func TestCreateBoardAndPostToIt(t *testing.T) {
 		Slug: "comp-sci", Name: "Computer Science",
 		Description: "Algorithms and all that", BumpLimit: 50, ThreadLimit: 20,
 		ImageLimit: 30, ArchiveDays: 14, Rules: "1. Show your working.\n2. No homework dumps.",
+		Reminder: "Say which language it is.",
 	}
 	if created != want {
 		t.Errorf("created board = %+v, want %+v", created, want)
@@ -148,8 +151,8 @@ func TestCreateBoardDefaults(t *testing.T) {
 		t.Errorf("image limit and archive days = %d/%d, want the schema defaults %d/%d",
 			created.ImageLimit, created.ArchiveDays, defaultBoardImageLimit, defaultBoardArchiveDays)
 	}
-	if created.Rules != "" {
-		t.Errorf("rules = %q, want empty", created.Rules)
+	if created.Rules != "" || created.Reminder != "" {
+		t.Errorf("rules and reminder = %q and %q, want both empty", created.Rules, created.Reminder)
 	}
 
 	// The API defaults have to be the column defaults, or a board opened over
@@ -213,6 +216,7 @@ func TestCreateBoardValidation(t *testing.T) {
 		{"negative archive days", map[string]any{"slug": "negative", "archive_days": -1}},
 		{"absurd archive days", map[string]any{"slug": "absurd", "archive_days": maxBoardArchiveDays + 1}},
 		{"rules too long", map[string]any{"slug": "verbose", "rules": strings.Repeat("r", maxBoardRulesLen+1)}},
+		{"reminder too long", map[string]any{"slug": "wordy", "reminder": strings.Repeat("r", maxBoardReminderLen+1)}},
 		{"image limit as a string", map[string]any{"slug": "stringly", "image_limit": "150"}},
 		{"unknown field", map[string]any{"slug": "extra", "colour": "blue"}},
 	}
@@ -315,6 +319,7 @@ func TestUpdateBoardSettings(t *testing.T) {
 		"name":         "General Discussion",
 		"description":  "Anything about campus life",
 		"rules":        "Be kind.",
+		"reminder":     "Say what you tried.",
 		"bump_limit":   42,
 		"thread_limit": 7,
 		"image_limit":  12,
@@ -327,7 +332,7 @@ func TestUpdateBoardSettings(t *testing.T) {
 	want := Board{
 		Slug: "general", Name: "General Discussion",
 		Description: "Anything about campus life", BumpLimit: 42, ThreadLimit: 7,
-		ImageLimit: 12, ArchiveDays: 3, Rules: "Be kind.",
+		ImageLimit: 12, ArchiveDays: 3, Rules: "Be kind.", Reminder: "Say what you tried.",
 	}
 	if updated != want {
 		t.Errorf("update returned %+v, want %+v", updated, want)
@@ -414,6 +419,7 @@ func TestUpdateBoardValidation(t *testing.T) {
 		{"negative archive days", "/api/boards/general", map[string]any{"archive_days": -1}, http.StatusBadRequest},
 		{"absurd archive days", "/api/boards/general", map[string]any{"archive_days": maxBoardArchiveDays + 1}, http.StatusBadRequest},
 		{"rules too long", "/api/boards/general", map[string]any{"rules": strings.Repeat("r", maxBoardRulesLen+1)}, http.StatusBadRequest},
+		{"reminder too long", "/api/boards/general", map[string]any{"reminder": strings.Repeat("r", maxBoardReminderLen+1)}, http.StatusBadRequest},
 		{"slug is not updatable", "/api/boards/general", map[string]any{"slug": "renamed"}, http.StatusBadRequest},
 	}
 
@@ -434,7 +440,7 @@ func TestUpdateBoardValidation(t *testing.T) {
 		t.Errorf("board damaged by refused updates: %+v", general)
 	}
 	if general.ImageLimit != defaultBoardImageLimit || general.ArchiveDays != defaultBoardArchiveDays ||
-		general.Rules != "" {
+		general.Rules != "" || general.Reminder != "" {
 		t.Errorf("board settings changed by refused updates: %+v", general)
 	}
 }
@@ -504,6 +510,28 @@ func TestBoardRulesAreNormalised(t *testing.T) {
 	}
 	if updated.Rules != "" {
 		t.Errorf("rules = %q, want them cleared", updated.Rules)
+	}
+}
+
+// A reminder is one line, whatever is sent, and an empty one takes it away.
+func TestBoardReminderIsOneLine(t *testing.T) {
+	c := modServer(t)
+
+	created := c.createBoard(map[string]any{"slug": "nudge", "reminder": "  Any level,\nhomework\x00 included. "})
+	if want := "Any level, homework included."; created.Reminder != want {
+		t.Errorf("reminder = %q, want %q", created.Reminder, want)
+	}
+
+	long := strings.Repeat("\u0928", maxBoardReminderLen)
+	for _, reminder := range []string{long, ""} {
+		var updated Board
+		if status := c.modBody(http.MethodPatch, "/api/boards/nudge", testModKey,
+			map[string]any{"reminder": reminder}, &updated); status != http.StatusOK {
+			t.Fatalf("a reminder of %d characters: status %d", utf8.RuneCountInString(reminder), status)
+		}
+		if updated.Reminder != reminder {
+			t.Errorf("reminder = %q, want %q", updated.Reminder, reminder)
+		}
 	}
 }
 
