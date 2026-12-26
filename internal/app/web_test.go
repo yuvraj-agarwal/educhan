@@ -516,9 +516,10 @@ func TestWebShellReferencesItsAssets(t *testing.T) {
 
 // The UI reads its route from the path, so a page load of any of its views has
 // to come back as the shell: a board's views, a post link (where a cross-board
-// >>>/meta/5 lands), the institution boards' /u/<name>/ routes, which the UI
-// maps to the board stored as u-<name>, and the pages whose names are reserved
-// as board slugs. None of them touch the database, so the app has none.
+// >>>/meta/5 lands) and the pages whose names are reserved as board slugs. None
+// of them touch the database, so the app has none. The university communities'
+// /u/<name>/ routes ask it one thing, and TestSearchEnginesAndCommunities loads
+// those.
 func TestPageLoadsServeTheShell(t *testing.T) {
 	shell, err := fs.ReadFile(webFS(), "index.html")
 	if err != nil {
@@ -528,7 +529,6 @@ func TestPageLoadsServeTheShell(t *testing.T) {
 
 	for _, path := range []string{
 		"/", "/meta/", "/meta/catalog", "/meta/archive", "/meta/thread/1", "/meta/post/5",
-		"/u/iitb/", "/u/iitb/catalog", "/u/iitb/thread/1", "/u/iitb/post/5",
 		"/post", "/post?to=math", "/verify", "/rules", "/faq", "/legal", "/terms", "/privacy", "/safety",
 	} {
 		t.Run(path, func(t *testing.T) {

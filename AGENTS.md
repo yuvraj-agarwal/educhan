@@ -7,8 +7,9 @@ attachments, a paginated index, a catalog view, a per-board archive, threads wit
 links and post markup (spoilers, highlighted code, maths, cross-board links), per-client
 flood control, a self-hosted proof-of-work captcha, content rules that send back or hold
 posts, a Report button on every post, a page where volunteer moderators decide about the
-held and the reported ones, key-authenticated moderation and board management, and
-optional institutional verification badges are implemented. Bans are not.
+held and the reported ones, key-authenticated moderation and board management, university
+communities (all off until they are opened), and optional institutional verification
+badges are implemented. Bans are not.
 
 ## Stack & layout
 
@@ -47,6 +48,9 @@ optional institutional verification badges are implemented. Bans are not.
     regexp machine run from those places alone; `filtersearch_test.go` holds every
     search to what Go's regexp finds with the same pattern, and fuzzes it.
   - `boards.go` — board creation and settings updates, behind the same key.
+  - `communities.go` — university communities: the checked list of universities, what
+    readers may see of one (`asReadersSeeIt`), and the switches that open, close and hide
+    them.
   - `sweep.go` — the archive sweeper behind `educhan -sweep`.
   - `verify.go` — institutional verification: handlers, credential format, cookies;
     `verify_domains.go` + `verify_domains.txt` — the academic domain allowlist.
@@ -64,8 +68,8 @@ optional institutional verification badges are implemented. Bans are not.
   - `ratelimit.go` — per-client flood control, and the sweep that forgets expired entries.
   - `migrate.go` + `migrations/*.sql` — versioned migrations.
   - `web/` — the embedded single-page UI (`index.html`, `app.css`, `app.js`,
-    `compose.js` with `compose.css` for the posting page's choice of topic, and
-    `reveal.js` with `reveal.css` for the mutual reveal), the moderators' page
+    `compose.js` with `compose.css` for the posting page's choice of topic,
+    `communities.js` for what a university's community says besides, and `reveal.js` with `reveal.css` for the mutual reveal), the moderators' page
     (`mod.html`, `mod.css`, `mod.js`), plus third-party browser builds under `web/lib/`
     (highlight.js, KaTeX, ALTCHA's PBKDF2 worker).
 - `internal/media` — image validation, thumbnailing, and the blob-storage interface with
@@ -77,10 +81,12 @@ optional institutional verification badges are implemented. Bans are not.
   development implementation that prints them to stdout.
 - `Dockerfile`, `cloudbuild.yaml`, `.gcloudignore`, `deploy/` — the container image, the
   Cloud Build config that builds and pushes it to Artifact Registry, what that build
-  uploads, the Cloud Run service definition (`deploy/cloudrun/service.yaml`), and two
+  uploads, the Cloud Run service definition (`deploy/cloudrun/service.yaml`), and three
   scripts for whoever runs the site: `deploy/first-deploy.sh` deploys it and every
-  update, and `deploy/moderators.sh` adds, lists and removes its volunteer moderators.
-  All documented in `deploy/README.md`.
+  update, `deploy/moderators.sh` adds, lists and removes its volunteer moderators, and
+  `deploy/communities.sh` opens, closes and hides its university communities. The last two
+  share `deploy/site.sh`, which finds the site and reads the key without showing it. All
+  documented in `deploy/README.md`.
 - `.cursor/` — Cloud Agent environment (`environment.json` + `scripts/`).
 
 ## Canonical commands
@@ -199,8 +205,8 @@ curl -s -X DELETE localhost:8080/api/boards/meta/threads/$TNO \
 
 Boards are created and reconfigured with the same key. Everything but the slug is
 optional; the slug is lowercase letters and digits in dash-separated groups, at most 24
-characters, and may not be one of `reservedBoardSlugs` (`boards.go`). An institution
-board is stored as `u-<name>` and shown by the UI at `/u/<name>/`:
+characters, and may not be one of `reservedBoardSlugs` (`boards.go`), nor start with
+`u-`, which is a university's community, opened from the checked list instead:
 
 ```bash
 curl -s -X POST localhost:8080/api/boards \
@@ -210,9 +216,13 @@ curl -s -X PATCH localhost:8080/api/boards/comp-sci \
   -H 'X-Mod-Key: dev-mod-key' -H 'Content-Type: application/json' \
   -d '{"description":"Systems and theory","thread_limit":50,"image_limit":100}' # omitted fields are unchanged
 curl -s localhost:8080/api/boards/comp-sci/catalog            # a new board works everywhere
-curl -s -X POST localhost:8080/api/boards \
+curl -s -X PATCH localhost:8080/api/communities/iitb \
   -H 'X-Mod-Key: dev-mod-key' -H 'Content-Type: application/json' \
-  -d '{"slug":"u-iitb","name":"IIT Bombay"}'                  # page at /u/iitb/, API at /api/boards/u-iitb
+  -d '{"state":"open"}'                                       # its own switch: open, closed or off
+curl -s -X PATCH localhost:8080/api/communities \
+  -H 'X-Mod-Key: dev-mod-key' -H 'Content-Type: application/json' \
+  -d '{"state":"open"}'                                       # and the one over all of them
+curl -s localhost:8080/api/boards/u-iitb                      # page at /u/iitb/; 404 while either is off
 ```
 
 Archiving and the sweeper are easiest to see on a board with room for one thread and no
@@ -399,8 +409,8 @@ properties and needs a browser check before the test changes.
   repeats the probes (`\href`, `\url`, `\htmlData`, `\def`, a fraction and a root under
   the real CSP).
 - Every link to a board, thread, or post is built on `boardPath(slug)` (and
-  `threadPath`), and every on-screen board name on `boardLabel(slug)`: an institution
-  board's slug is `u-{name}` but its address is `/u/{name}/`, and those two helpers are
+  `threadPath`), and every on-screen board name on `boardLabel(slug)`: a university
+  community's slug is `u-{name}` but its address is `/u/{name}/`, and those two helpers are
   the only places that know it. `parseRoute` maps `/u/{name}/…` back to the slug, and
   `RESERVED_PATHS` lists the top-level words that are never a board; keep it in step with
   `reservedBoardSlugs` on the server (`TestUIReservesTheSameTopLevelWordsAsTheServer`
@@ -449,9 +459,10 @@ properties and needs a browser check before the test changes.
   is the topic chosen in the form, never one guessed, defaulted or remembered, and a press
   with none chosen is refused unsent (`TestAPostGoesOnlyWhereItsReaderChose`). `?to=` only
   chooses a topic that is in the list. Nothing typed is stored, or sent to look a topic
-  up: the topics come from `state.boards` (`TestComposeKeepsAndSendsNothing`). `/` and
-  `#` count only at the start of a word and never inside a block of markup, so `and/or`,
-  a web address, `>>>/math/` and `C#` stay text
+  up: the topics come from `state.boards`, and after them the communities that take posts
+  (`openCommunities`) (`TestComposeKeepsAndSendsNothing`). `/` and `#` find a topic, and
+  `@` a community. Each counts only at the start of a word and never inside a block of
+  markup, so `and/or`, a web address, an email address, `>>>/math/` and `C#` stay text
   (`TestTopicsAreReadOnlyWhereAWordStarts`); no lookbehind there, which older Safari
   cannot read at all. Enter picks a topic only while one is marked, and is a new line
   otherwise. The cursor goes to the message only for a press of Post
@@ -460,6 +471,16 @@ properties and needs a browser check before the test changes.
   written on `/post`, but never stands in for a support panel's **Post anyway**, and
   elsewhere warns once before leaving something half written. A field folded away
   (`data-more-fields`) is opened by whatever points at it (`showMoreFields`).
+- **University communities** (`communities.js`; `state.communities`, which `loadSite` keeps
+  apart from `state.boards`). A community is drawn by the same functions as any board.
+  `boardHeadHTML` puts the notice at the top of every page of one, before the rules and
+  never folded away, and `formHTML` puts the line above the button, or a closed note where
+  the form would be (`TestACommunitysNoticeIsAlwaysInSight`). Those words and the four
+  shared rules were approved by whoever runs the site, and
+  `TestTheApprovedWordsOfACommunity` holds them as they stand: ask before changing one.
+  The rules are `SHARED_RULES` and are written nowhere else. Whatever the site says about
+  communities is inside `communitiesOn()`, so that nothing speaks of them while there are
+  none (`TestNothingSpeaksOfCommunitiesWhileThereAreNone`).
 - **The captcha** (`/* Captcha */` in `app.js`, server side in `captcha.go`). `loadSite`
   reads `captcha` from `GET /api/site` into `state.site.captcha`, and a form's note on
   the check is drawn by its button only while that is on. The puzzle starts only on
@@ -1306,9 +1327,9 @@ written on, not just the code. Section numbers are design-recommendations.md's.
     a public site switches it on it needs a real mail sender, a way to report a name
     somebody was shown, which a report of a post is not, and a fresh look at the law on
     minors where the site is read.
-- **The credential gates four things and nothing else**: the badge on a post, skipping
-  the captcha, the mutual reveal, and posting on `/u/` boards, the last not built yet.
-  Anything more behind it starts to make the badge an account, and accounts are what
+- **The credential gates three things and nothing else**: the badge on a post, skipping
+  the captcha, and the mutual reveal. A university's community takes anyone's posts, badge
+  or none. Anything more behind it starts to make the badge an account, and accounts are what
   Australia's under-16 law and the US state laws on minors' accounts attach to (§4.5,
   §4.6). `TestCredentialIsReadOnlyOnTheBadgePath` and
   `TestCredentialHasNoEffectOffTheBadgePath` hold the code to those paths: the captcha
@@ -1333,15 +1354,38 @@ written on, not just the code. Section numbers are design-recommendations.md's.
   rest for every user, and that ban is what keeps the UK's highly effective age checks
   out of the plan. 4chan was fined £450,000 for adult boards without them (§3.4 item 2,
   §4.1). The badge is 18+ by attestation (build plan 2.14,
-  `TestVerificationRequiresTheAdultAttestation`). That limits who can carry a badge, and
-  later who can post on `/u/` boards (not built yet), never what may be posted: the same
-  rules hold on every board, for everyone.
+  `TestVerificationRequiresTheAdultAttestation`). That limits who can carry a badge, never
+  what may be posted: the same rules hold on every board, for everyone, and a university's
+  community adds four of its own.
 - **Never market educhan as safe for teenagers.** No "safe space", no claim that a
   filter catches bullying or anything else, and no feature described to users before it
   is built. NGL, an anonymous app that did the first two, was banned by the FTC from
   offering itself to under-18s (§3.4 item 10). The content filter (`filter.go`) is
   described to readers as what it is — word and number patterns that miss plenty and
   sometimes stop a fine post — and never as something that keeps anyone safe.
+
+- **University communities** (`communities.go`, `0022_communities.sql`). The people one is
+  about can be found in person, so all of this has to stay true:
+  - Only universities on the checked list, each with its country and the number of its own
+    campus security, one that can be rung from abroad, with a comment saying which page it
+    came from and when (`TestTheCheckedListOfUniversities`). Never a school, a sixth form, a
+    hall, a department or a club.
+  - All of them are off on a new site and none opens by itself. A community is the stricter
+    of its own switch and the one over all of them. Both are read from the database at
+    every request and never cached, so that closing one holds at once and everywhere.
+    Whatever answers the public about a board goes through `publicBoard` or
+    `asReadersSeeIt`. The moderators' routes do not, since what waits there still has to be
+    decided.
+  - The notice, the line above the button and the rules are as approved (**Front end
+    conventions**), and nothing on a community could pass for the university's own: no
+    crest, colour, motto, "official" or "verified".
+  - The number to ring is for moderators alone, on `/api/held`, `/api/mod/…` and
+    `/api/communities`, and never on a route the public can read
+    (`TestModeratorsAreToldWhoToRingAboutACommunity`).
+  - Each has five hidden places of its own for posts reported as being about the reader
+    (`hideReported`, `TestEachCommunityHasItsOwnFiveHiddenPlaces`).
+  - `X-Robots-Tag: noindex` on every address of one, unless the switch says otherwise, and
+    where the switch cannot be read (`TestSearchEnginesAndCommunities`).
 
 ### Content rules and held posts
 
@@ -2112,8 +2156,8 @@ curl -s -X POST localhost:8080/api/moderators -H 'X-Mod-Key: dev-mod-key' \
   pages, and `u` — and has to agree
   with `RESERVED_PATHS` in `app.js`, which `parseRoute` reads; a new top-level page means
   adding its name to both. `TestReservedBoardSlugs` covers the list, and
-  `TestUIReservesTheSameTopLevelWordsAsTheServer` that the two agree. An institution board is stored as
-  `u-<name>` and shown at `/u/<name>/`: the UI does the mapping, and the server needs no
+  `TestUIReservesTheSameTopLevelWordsAsTheServer` that the two agree. A university's community is
+  stored as `u-<name>` and shown at `/u/<name>/`: the UI does the mapping, and the server needs no
   alias because `webHandler` serves the shell for every path that is not an asset, an
   API route, media or `/mod` (`TestPageLoadsServeTheShell`). The API only ever takes the
   stored slug. A post link — `/<board>/post/<no>`, which is where `>>>/slug/123` in post

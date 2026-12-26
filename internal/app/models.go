@@ -72,6 +72,11 @@ type Board struct {
 	// Reveals is whether threads here offer the mutual reveal, on a site that
 	// has it switched on (Site.Reveals).
 	Reveals bool `json:"reveals"`
+	// Community is set on a university's community, for whoever reads it
+	// (asReadersSeeIt), and on no other board.
+	Community *Community `json:"community,omitempty"`
+	// state is whether the board is open: always, but for a community.
+	state communityState
 }
 
 // Post is a single message. Posts are numbered per board ("No. 42"), which is
@@ -131,6 +136,8 @@ type QueuedPost struct {
 	// Reports is what readers reported the post for, the most serious first,
 	// and empty for a post nobody reported.
 	Reports []ReportCount `json:"reports"`
+	// Campus is set for a post in a university's community.
+	Campus *CampusSecurity `json:"campus,omitempty"`
 }
 
 // ReportCount is one category a post was reported for and how many reports of

@@ -39,10 +39,10 @@ func TestAPostGoesOnlyWhereItsReaderChose(t *testing.T) {
 		t.Errorf("the submit handler names topic %d times; want it read once from the form, asked for and sent to", n)
 	}
 
-	// The address chooses only a board this site has.
+	// The address chooses only a board this site has, and no closed community.
 	compose := squash(withoutComments(jsFunction(t, script, "renderCompose")))
 	inOrder(t, "renderCompose", compose,
-		"const known = state.boards.some((b) => b.slug === route.to);",
+		"const known = postable().some((b) => b.slug === route.to);",
 		`formHTML({ kind: "thread", slug: known ? route.to : "", compose: true })`)
 
 	module := withoutComments(composeScript(t))
@@ -73,7 +73,7 @@ func TestComposeKeepsAndSendsNothing(t *testing.T) {
 	}
 	// And what it is handed by app.js cannot do either.
 	helpers := squash(withoutComments(jsBraced(t, appScript(t), "connectCompose({")))
-	if want := "connectCompose({ main: el.main, esc, label: boardLabel, boards: () => state.boards, chosen: rewordRefusal, }"; helpers != want {
+	if want := "connectCompose({ main: el.main, esc, label: boardLabel, boards: () => state.boards, communities: openCommunities, chosen: rewordRefusal, }"; helpers != want {
 		t.Errorf("compose.js is handed %s; want %s", helpers, want)
 	}
 }
@@ -84,7 +84,7 @@ func TestComposeEscapesWhatItDraws(t *testing.T) {
 	script := withoutComments(composeScript(t))
 	drawn := map[string]bool{
 		// The words this file sets out itself, or what it has drawn already.
-		"HINT": true, "topics": true, `board.slug === chosen ? " checked" : ""`: true,
+		"usualHint()": true, "legend": true, "topics": true, `board.slug === chosen ? " checked" : ""`: true,
 	}
 	for _, line := range strings.Split(script, "\n") {
 		// Patterns and heights, and what is set as text (below).
@@ -100,6 +100,10 @@ func TestComposeEscapesWhatItDraws(t *testing.T) {
 	}
 	if n := strings.Count(script, "innerHTML"); n != 1 || !strings.Contains(script, ".innerHTML = topicRulesHTML(chosenTopic(form));") {
 		t.Errorf("compose.js writes innerHTML in %d places; want the board's rules, which topicRulesHTML escapes", n)
+	}
+	if !strings.Contains(script, `const legend = app.communities().length > 0 ? "Topic or university" : "Topic";`) ||
+		!strings.Contains(squash(jsFunction(t, script, "usualHint")), "return app.communities().length > 0 ? HINT_WITH_COMMUNITIES : HINT;") {
+		t.Error("compose.js puts something besides its own words over the choice of topic")
 	}
 	// What it says as the reader types is set as text.
 	if say := squash(jsFunction(t, script, "say")); !strings.Contains(say, "hint.textContent = words;") {
@@ -154,7 +158,7 @@ func TestPostTakesTheReaderToWrite(t *testing.T) {
 	}
 }
 
-// What counts as a topic in a message: / or # at the start of a word. The
+// What counts as a topic in a message: /, # or @ at the start of a word. The
 // patterns are read from compose.js and tried here, in Go's syntax, which
 // writes them the same but for the lookahead that ends the last.
 func TestTopicsAreReadOnlyWhereAWordStarts(t *testing.T) {
@@ -182,6 +186,11 @@ func TestTopicsAreReadOnlyWhereAWordStarts(t *testing.T) {
 		{text: "/math/ ", done: "/math"},
 		{text: "I like #math. ", done: "#math"},
 		{text: "what's #maths?\n", done: "#maths"},
+		{text: "Is the food any good? @", typing: "@"},
+		{text: "@mi", typing: "@mi"},
+		{text: "@mit, how is it ", done: ""},
+		{text: "I start at @mit. ", done: "@mit"},
+		{text: "somebody@mit"}, {text: "somebody@mit.example "}, {text: "@ "},
 		// Not at the start of a word.
 		{text: "and/or"}, {text: "and/or "},
 		{text: "https://example.org/math"}, {text: "https://example.org/math "},

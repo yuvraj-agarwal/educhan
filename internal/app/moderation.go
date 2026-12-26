@@ -62,10 +62,12 @@ func (a *App) modTarget(w http.ResponseWriter, r *http.Request) (Board, int64, b
 }
 
 // threadTarget resolves the board and thread number a request names, whoever is
-// asking: its caller has settled that.
+// asking: its caller has settled that. A community that readers cannot find is
+// a board here like any other.
 func (a *App) threadTarget(w http.ResponseWriter, r *http.Request) (Board, int64, bool) {
-	board, ok := a.board(w, r)
-	if !ok {
+	board, err := a.store.Board(r.Context(), r.PathValue("slug"))
+	if err != nil {
+		a.fail(w, r, err, "could not look up board")
 		return Board{}, 0, false
 	}
 	no, ok := threadNo(w, r.PathValue("no"))

@@ -291,6 +291,32 @@ main[aria-busy="true"] { opacity: 0.55; transition: opacity 0.15s ease 0.15s; }
   overflow-wrap: anywhere;
 }
 
+/* A university community's notice, under its heading on every page of it, and
+   the line that says it again above the button. */
+.community-notice {
+  flex: 1 0 100%;
+  margin: 4px 0 0;
+  padding: 10px 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.community-notice strong { color: var(--text); }
+.community-form-note { margin: 0; }
+
+/* The shared rules are the site's own markup; only the rules a community has of
+   its own keep their line breaks. */
+.community-rules { white-space: normal; }
+.community-rules ol { margin: 0; padding-left: 22px; }
+.community-rules li + li { margin-top: 10px; }
+.community-rules em { color: var(--muted); font-style: normal; }
+.community-rules p { margin: 12px 0 0; }
+.community-rules .own-rules { white-space: pre-wrap; }
+
 .site-footer {
   border-top: 1px solid var(--border);
 }
@@ -1575,6 +1601,9 @@ a.thumb-link.loading::before {
   border-radius: var(--radius);
   color: var(--text);
 }
+
+.board-list + section { margin-top: 28px; }
+.board-list + section h2 { margin: 0; font-size: clamp(16px, 4vw, 18px); }
 
 .board-card:hover { border-color: var(--accent); text-decoration: none; }
 .board-card strong { display: block; margin-bottom: 2px; }

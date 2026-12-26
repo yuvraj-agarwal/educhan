@@ -257,6 +257,14 @@ func (a *App) serveMedia(w http.ResponseWriter, r *http.Request, prefix string) 
 	// a file whose rows are gone (MediaPublic).
 	cacheControl := mediaCacheControl
 	public, err := a.store.MediaPublic(r.Context(), prefix == media.ThumbPrefix, r.PathValue("path"))
+	// A path starts with the board it was posted on, and one in a community goes
+	// out of sight with it.
+	if slug, _, _ := strings.Cut(r.PathValue("path"), "/"); err == nil && public && isCommunity(slug) {
+		noIndex(w)
+		if _, err = a.publicBoard(r.Context(), slug); errors.Is(err, errNotFound) {
+			public, err = false, nil
+		}
+	}
 	if err != nil {
 		a.fail(w, r, err, "could not read attachment")
 		return

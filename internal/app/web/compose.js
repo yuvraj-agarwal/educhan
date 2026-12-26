@@ -3,11 +3,15 @@
 // page and sends the post, as it does from a board; what is here is the choice
 // of topic. The topics are a row of buttons under the message, and typing / or #
 // in the message narrows them to the ones that match, so nobody has to leave the
-// sentence they are in to say where it goes.
+// sentence they are in to say where it goes. While there are university
+// communities (communities.js) they are in the row too, after the topics, and
+// typing @ narrows it to those. "Topic" below is either.
 //
 // Nothing here is sent or kept. A topic is chosen by the reader and never
 // guessed from what they write, so a post cannot go to a board they did not
-// name.
+// name. Typing @ and a name tells nobody that they were named.
+
+import { communityFormNote, communityRules, placeName, typedName } from "./communities.js";
 
 // What this module needs of app.js, given once at start-up (connectCompose).
 let app = null;
@@ -22,10 +26,12 @@ let dismissed = null;
 const MESSAGE = "form[data-compose] textarea";
 const TOPIC = 'form[data-compose] input[name="board"]';
 const HINT = "Pick one, or type / or # in your message to find it.";
-// A topic as it is typed: / or # at the start of a word, so that neither
-// "and/or" nor a web address nor >>>/math/ is one.
-const TYPED = "[/#][\\p{L}\\p{N}][\\p{L}\\p{N}-]*";
-const BEING_TYPED = /(?:^|\s)([/#][\p{L}\p{N}-]*)$/u;
+const HINT_WITH_COMMUNITIES = "Pick one, or type / or # for a topic, or @ for a university, in your message to find it.";
+const NO_COMMUNITY = "There's no community for that university yet. Pick a topic, or type @ to see the ones there are.";
+// A topic as it is typed: /, # or @ at the start of a word, so that neither
+// "and/or" nor a web address nor an email address nor >>>/math/ is one.
+const TYPED = "[/#@][\\p{L}\\p{N}][\\p{L}\\p{N}-]*";
+const BEING_TYPED = /(?:^|\s)([/#@][\p{L}\p{N}-]*)$/u;
 const JUST_TYPED = new RegExp(`(?:^|\\s)(${TYPED})/?[.,:;!?)]*\\s$`, "u");
 const EVERY_TYPED = new RegExp(`(^|\\s)(${TYPED})/?[.,:;!?)]*(?=\\s|$)`, "gu");
 // From this many letters on, Enter picks a topic by its name ("#comp") as well
@@ -78,38 +84,52 @@ export function connectCompose(helpers) {
   app.main.addEventListener("reset", (event) => {
     const form = event.target;
     if (!form.matches("form[data-compose]")) return;
-    say(form, HINT);
+    say(form, usualHint());
     // The form is put back once its listeners have been told.
     queueMicrotask(() => showRules(form));
   });
 }
 
 // topicsHTML is the choice of topic: the site's boards as a group of radio
-// buttons, with the one the reader came from chosen, if any.
-export function topicsHTML(boards, chosen) {
+// buttons, and after them the communities, with the one the reader came from
+// chosen, if any.
+export function topicsHTML(chosen) {
   const { esc, label } = app;
-  const topics = boards
+  const topics = places()
     .map(
       (board) => `
           <label class="topic" title="${esc(label(board.slug))} ${esc(board.description)}">
             <input class="sr-only" type="radio" name="board" value="${esc(board.slug)}"${board.slug === chosen ? " checked" : ""} />
-            <span>${esc(board.name)}</span>
+            <span>${esc(placeName(board))}</span>
           </label>`
     )
     .join("");
+  const legend = app.communities().length > 0 ? "Topic or university" : "Topic";
   return `
         <fieldset class="field topics">
-          <legend class="label">Topic</legend>
-          <p class="hint" id="f-topic-hint" role="status" data-topic-hint>${HINT}</p>
+          <legend class="label">${legend}</legend>
+          <p class="hint" id="f-topic-hint" role="status" data-topic-hint>${usualHint()}</p>
           <div class="topic-list" data-topic-list>${topics}
           </div>
         </fieldset>`;
 }
 
+// places is everything a post can go to: the boards, and the communities that take
+// posts.
+function places() {
+  return app.boards().concat(app.communities());
+}
+
+function usualHint() {
+  return app.communities().length > 0 ? HINT_WITH_COMMUNITIES : HINT;
+}
+
 // topicRulesHTML is the chosen board's own rules, as the top of the board shows
-// them, or nothing for a board without any.
+// them, or nothing for a board without any. For a community it is also what its
+// own form says above the button.
 export function topicRulesHTML(slug) {
-  const board = app.boards().find((b) => b.slug === slug);
+  const board = places().find((b) => b.slug === slug);
+  if (board && board.community) return communityFormNote() + communityRules(board);
   return board && board.rules
     ? `<details class="board-rules"><summary>Rules for ${app.esc(board.name)}</summary><div class="rules-text">${app.esc(board.rules)}</div></details>`
     : "";
@@ -157,20 +177,43 @@ function topics(form) {
   return [...form.querySelectorAll('input[name="board"]')];
 }
 
+// meant is the boards a sign asks for: / and # a topic, and @ a community.
+function meant(sign) {
+  return sign === "@" ? app.communities() : app.boards();
+}
+
+// shortNames is what a board answers to in one word, and longNames what it is
+// called: a community by the end of its address and the names people use for its
+// university, "@ucb" and "@berkeley" alike.
+function shortNames(board) {
+  return board.community ? [typedName(board), ...(board.community.aliases || [])] : [board.slug];
+}
+
+function longNames(board) {
+  return (board.community ? [board.name, board.community.full_name] : [board.name]).map((name) => name.toLowerCase());
+}
+
 // named is the board a whole typed topic names, by its slug or by its name run
 // together: #gradschool and #grad-school are both Grad School.
 function named(typed) {
   const word = typed.slice(1).toLowerCase();
   const plain = word.replaceAll("-", "");
-  return app.boards().find((b) => b.slug === word || b.name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "") === plain);
+  return meant(typed[0]).find(
+    (b) => shortNames(b).includes(word) || longNames(b).some((name) => name.replace(/[^\p{L}\p{N}]/gu, "") === plain)
+  );
 }
 
 // matching is the boards a topic half typed could be: those whose slug, or a
 // word of whose name, starts with it.
-function matching(word) {
-  return app.boards().filter(
-    (b) => b.slug.startsWith(word) || b.name.toLowerCase().split(/[^\p{L}\p{N}]+/u).some((part) => part.startsWith(word))
+function matching(sign, word) {
+  return meant(sign).filter(
+    (b) =>
+      startsShort(b, word) || longNames(b).some((name) => name.split(/[^\p{L}\p{N}]+/u).some((part) => part.startsWith(word)))
   );
+}
+
+function startsShort(board, word) {
+  return shortNames(board).some((name) => name.startsWith(word));
 }
 
 // insideMarkup says whether text stops inside a block of code or maths, where a
@@ -193,7 +236,12 @@ function topicUnderCursor(message) {
   const before = value.slice(0, selectionEnd);
   const found = BEING_TYPED.exec(before);
   if (!found || insideMarkup(before)) return null;
-  return { start: selectionEnd - found[1].length, end: selectionEnd, word: found[1].slice(1).toLowerCase() };
+  return {
+    start: selectionEnd - found[1].length,
+    end: selectionEnd,
+    sign: found[1][0],
+    word: found[1].slice(1).toLowerCase(),
+  };
 }
 
 // follow narrows the topics to the one being typed, or shows them all again.
@@ -201,14 +249,19 @@ function follow(message) {
   const form = message.form;
   const topic = topicUnderCursor(message);
   if (!topic || topic.start !== dismissed) dismissed = null;
-  const found = topic && dismissed === null ? matching(topic.word) : [];
+  const found = topic && dismissed === null ? matching(topic.sign, topic.word) : [];
   if (found.length === 0) {
     if (typing) showEvery(form);
+    // A university without a community is said to have none, so that nobody goes
+    // on typing its name in other ways.
+    const missing = topic && dismissed === null && topic.sign === "@" && app.communities().length > 0;
+    if (missing) say(form, NO_COMMUNITY);
+    else if (hintOf(form).textContent === NO_COMMUNITY) say(form, usualHint());
     return;
   }
   const before = typing && typing.message === message && typing.start === topic.start ? typing : null;
   const kept = before && before.moved && found.includes(before.active);
-  const obvious = topic.word && found.find((b) => b.slug.startsWith(topic.word));
+  const obvious = topic.word && found.find((b) => startsShort(b, topic.word));
   const byName = topic.word.length >= NAME_LETTERS ? found[0] : null;
   typing = { message, ...topic, found, active: kept ? before.active : obvious || byName || null, moved: Boolean(kept) };
   narrow();
@@ -225,7 +278,7 @@ function narrow() {
     label.hidden = !found.some((b) => b.slug === radio.value);
     label.classList.toggle("active", Boolean(active) && radio.value === active.slug);
   }
-  say(message.form, active ? `Press Enter or tap to post in ${active.name}.` : HINT);
+  say(message.form, active ? `Press Enter or tap to post in ${placeName(active)}.` : usualHint());
 }
 
 function showEvery(form) {
@@ -237,12 +290,16 @@ function showEvery(form) {
     label.hidden = false;
     label.classList.remove("active");
   }
-  if (narrowed) say(form, HINT);
+  if (narrowed) say(form, usualHint());
+}
+
+function hintOf(form) {
+  return form.querySelector("[data-topic-hint]");
 }
 
 // say changes the line above the topics, which is read out as it changes.
 function say(form, words) {
-  const hint = form.querySelector("[data-topic-hint]");
+  const hint = hintOf(form);
   if (hint.textContent !== words) hint.textContent = words;
 }
 
@@ -286,7 +343,7 @@ function topicPressed(radio) {
   const open = typing && typing.message.form === form ? typing : null;
   if (open) takeOut(open.message, open.start, open.end);
   showEvery(form);
-  say(form, HINT);
+  say(form, usualHint());
   showRules(form);
   app.chosen(form);
   if (open && !radio.matches(":focus-visible")) open.message.focus();
@@ -322,6 +379,6 @@ function takeOut(message, start, end) {
 function choose(form, board) {
   chooseTopic(form, board.slug);
   showEvery(form);
-  say(form, `Posting in ${board.name}.`);
+  say(form, `Posting in ${placeName(board)}.`);
   app.chosen(form);
 }

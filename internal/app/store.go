@@ -96,13 +96,22 @@ func NewStore(pool *pgxpool.Pool) *Store {
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
 const boardColumns = `b.id, b.slug, b.name, b.description, b.bump_limit, b.thread_limit,
-	b.image_limit, b.archive_days, b.rules, b.reveals`
+	b.image_limit, b.archive_days, b.rules, b.reveals, b.state, (SELECT state FROM community_switch)`
 
 func scanBoard(row pgx.Row) (Board, error) {
-	var b Board
-	err := row.Scan(&b.ID, &b.Slug, &b.Name, &b.Description, &b.BumpLimit, &b.ThreadLimit,
-		&b.ImageLimit, &b.ArchiveDays, &b.Rules, &b.Reveals)
-	return b, err
+	var (
+		b        Board
+		own, all communityState
+	)
+	if err := row.Scan(&b.ID, &b.Slug, &b.Name, &b.Description, &b.BumpLimit, &b.ThreadLimit,
+		&b.ImageLimit, &b.ArchiveDays, &b.Rules, &b.Reveals, &own, &all); err != nil {
+		return Board{}, err
+	}
+	b.state = own
+	if isCommunity(b.Slug) {
+		b.state = stricter(own, all)
+	}
+	return b, nil
 }
 
 // Boards lists every board in display order: the seeded set in the order
@@ -184,6 +193,59 @@ func (s *Store) UpdateBoard(ctx context.Context, slug string, in BoardSettings) 
 		return Board{}, errNotFound
 	}
 	return b, err
+}
+
+// CommunitySwitch reads the switch for every university's community at once.
+func (s *Store) CommunitySwitch(ctx context.Context) (CommunitySwitch, error) {
+	var all CommunitySwitch
+	err := s.pool.QueryRow(ctx, `SELECT state, indexed FROM community_switch`).Scan(&all.State, &all.Indexed)
+	return all, err
+}
+
+// SwitchCommunities sets that switch. A nil setting keeps its stored value.
+func (s *Store) SwitchCommunities(ctx context.Context, state *communityState, indexed *bool) (CommunitySwitch, error) {
+	var all CommunitySwitch
+	err := s.pool.QueryRow(ctx, `
+		UPDATE community_switch SET state = COALESCE($1::text, state), indexed = COALESCE($2::boolean, indexed)
+		RETURNING state, indexed`, state, indexed).Scan(&all.State, &all.Indexed)
+	return all, err
+}
+
+// CommunityStates is what each community's own switch says, by its slug, for
+// those that have ever been opened.
+func (s *Store) CommunityStates(ctx context.Context) (map[string]communityState, error) {
+	rows, err := s.pool.Query(ctx, `SELECT slug, state FROM boards WHERE slug LIKE 'u-%'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	states := map[string]communityState{}
+	for rows.Next() {
+		var (
+			slug  string
+			state communityState
+		)
+		if err := rows.Scan(&slug, &state); err != nil {
+			return nil, err
+		}
+		states[slug] = state
+	}
+	return states, rows.Err()
+}
+
+// SwitchCommunity sets one community's own switch. Its board is made when the
+// community is first wanted (0022_communities.sql), with the settings any new
+// board has: one that was never there is off as it is.
+func (s *Store) SwitchCommunity(ctx context.Context, slug, name string, state communityState) error {
+	if state == communityOff {
+		_, err := s.pool.Exec(ctx, `UPDATE boards SET state = $2 WHERE slug = $1`, slug, state)
+		return err
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO boards (slug, name, state) VALUES ($1, $2, $3)
+		ON CONFLICT (slug) DO UPDATE SET state = EXCLUDED.state`, slug, name, state)
+	return err
 }
 
 // isUniqueViolation reports whether err is a PostgreSQL unique constraint
@@ -1166,6 +1228,7 @@ func (s *Store) queuedPosts(ctx context.Context, which string, limit int, args .
 		}
 		h.Attachment = att.toAttachment()
 		h.Hidden = h.Reason == heldReported
+		h.Campus = campusSecurity(h.Board)
 		for i, category := range categories {
 			h.Reports = append(h.Reports, ReportCount{Category: category, Count: counts[i]})
 		}
@@ -1499,7 +1562,7 @@ func (s *Store) ReportPost(ctx context.Context, board Board, postNo int64, categ
 			return err
 		}
 		if category == aboutMe && !before {
-			hidden, err = hideReported(ctx, tx, post)
+			hidden, err = hideReported(ctx, tx, board, post)
 		}
 		return err
 	})
@@ -1515,9 +1578,13 @@ const hideReportedLockID = 8125437190022
 // hiddenByReports posts are out of sight that way already, or when the post
 // opened a pinned thread, which whoever holds the key has read.
 //
+// The boards about a subject share their places, and each university's community
+// has as many of its own: a post there is likelier to be about somebody who can
+// be found, and one busy community should not take the places of all the others.
+//
 // A post under a legal hold is not for a moderator to decide, so it takes up no
 // place.
-func hideReported(ctx context.Context, tx pgx.Tx, post lockedPost) (bool, error) {
+func hideReported(ctx context.Context, tx pgx.Tx, board Board, post lockedPost) (bool, error) {
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, hideReportedLockID); err != nil {
 		return false, fmt.Errorf("lock reports that hide: %w", err)
 	}
@@ -1525,9 +1592,10 @@ func hideReported(ctx context.Context, tx pgx.Tx, post lockedPost) (bool, error)
 		UPDATE posts due SET held_at = now(), held_reason = $2
 		WHERE due.id = $1
 		  AND NOT (due.is_op AND (SELECT sticky FROM threads WHERE id = due.thread_id))
-		  AND (SELECT count(*) FROM posts p
-		       WHERE p.held_at IS NOT NULL AND p.held_reason = $2 AND NOT `+onLegalHold+`) < $3`,
-		post.id, heldReported, hiddenByReports)
+		  AND (SELECT count(*) FROM posts p JOIN boards b ON b.id = p.board_id
+		       WHERE p.held_at IS NOT NULL AND p.held_reason = $2 AND NOT `+onLegalHold+`
+		         AND CASE WHEN $4 THEN b.id = due.board_id ELSE b.slug NOT LIKE 'u-%' END) < $3`,
+		post.id, heldReported, hiddenByReports, isCommunity(board.Slug))
 	if err != nil {
 		return false, fmt.Errorf("hide post: %w", err)
 	}

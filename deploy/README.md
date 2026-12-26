@@ -469,6 +469,11 @@ archive. On any board where the old pruning reaches a held thread, every new
 thread would fail too: that code counts held threads against `thread_limit` and
 archives whatever falls past it, and the schema forbids archiving a held thread.
 A held thread nobody replies to sinks with every new thread until it gets there.
+**Nor across `0022`, once a university community has ever been opened** (section
+2.14), to an image from before there were any: that code knows nothing of
+`boards.state`, so it shows each of them as a board like any other, open to
+posts, with no notice on it and nothing that switches it off. While none was
+ever opened there is nothing to show, and `0022` is no reason against a rollback.
 
 A binary that finds migrations it does not know logs an error saying so and
 still serves, so read the log after any rollback. `-sweep` refuses to run at all
@@ -1587,6 +1592,61 @@ console, open the site a few times, and wait ten minutes. A run with
 `ALERT_EMAILS` then puts the number back, as it does with anything else that was
 changed there by hand. The numbers are in `first-deploy.sh` (`when_flooded`), for a
 site that has grown out of them.
+
+### 2.14 University communities
+
+A board for one university, such as @MIT at `/u/mit/`, that anyone can post in
+([University communities](../README.md#university-communities)). A new site has
+ten that could be opened and shows none of them. `deploy/communities.sh` opens
+them, closes them and takes them away. In Cloud Shell, in an up-to-date checkout:
+
+```bash
+bash deploy/communities.sh YOUR_PROJECT_ID list         # which there can be, how each is set, and who to ring there
+bash deploy/communities.sh YOUR_PROJECT_ID open mit     # anyone can read it and post in it
+bash deploy/communities.sh YOUR_PROJECT_ID close mit    # it can be read, and takes no posts
+bash deploy/communities.sh YOUR_PROJECT_ID off mit      # nobody can find it
+```
+
+`all` in place of a name is one more switch, over every community at once. It
+starts as off, so opening the first one takes two commands: one for the
+community, and `open all`. Both switches have to say open, so `open all` opens
+only those that you have opened yourself.
+
+**When something goes wrong**, this takes every community away at once. Nothing is
+deleted, and moderators can still decide about the posts there:
+
+```bash
+bash deploy/communities.sh YOUR_PROJECT_ID off all
+```
+
+**Before you open the first one:**
+
+- **Have the part about communities in the site's child safety assessment
+  finished, and approve it.** People at a university can be found in person, by
+  readers who may be 13, so an assessment of the topic boards does not cover
+  this.
+- **Wait for the content rules made for communities**: posts about a person,
+  threats against a campus, and meeting somebody who may be under 18. They are not
+  built yet. Until they are, a community has only the checks every board has.
+- **Have two moderators who look every morning and evening**, and the email about
+  held posts switched on (section 2.11).
+- **Ring the number of its campus security**, from the country you are in. `list`
+  prints it. You need to reach a person, at any hour. Look it up on the
+  university's own site as well: the numbers were taken from there in December
+  2026, except IIT Bombay's, which came from a page of its students and needs
+  checking the most. They are in `internal/app/communities.go`, and a wrong one
+  is put right there, in a new release.
+- **Tell your moderators** what the number is for. Every held or reported post
+  from a community shows it. Where somebody could be in danger, they ring it
+  before they do anything else, and then tell you.
+- **Start with a few**, and add more once you know how much there is to read.
+
+**Search engines** are asked to leave the communities out. `search on` lets them
+in, and `search off` keeps them out again. Pages that they have listed by then
+can stay listed for weeks.
+
+A site that has no domain, and is in another region than `asia-south1`, needs
+`REGION=` in front of each of these commands, as `first-deploy.sh` does.
 
 ---
 

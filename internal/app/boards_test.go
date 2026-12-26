@@ -233,8 +233,8 @@ func TestCreateBoardValidation(t *testing.T) {
 
 // Every first path segment that means something other than a board is closed
 // to boards, whatever its case: the server's own routes, the UI's pages, and
-// "u", the prefix of institution boards' /u/<name>/ routes. The u-<name> slugs
-// those boards are stored under are ordinary slugs.
+// "u", the prefix of the university communities' /u/<name>/ routes. Nor can one
+// be made there under the slug of a community.
 func TestReservedBoardSlugs(t *testing.T) {
 	c := modServer(t)
 
@@ -254,13 +254,14 @@ func TestReservedBoardSlugs(t *testing.T) {
 		}
 	}
 
-	institution := c.createBoard(map[string]any{"slug": "u-iitb", "name": "IIT Bombay"})
-	if institution.Slug != "u-iitb" {
-		t.Fatalf("slug = %q, want u-iitb", institution.Slug)
-	}
-	thread := c.createThread("u-iitb", "first", "", "an institution board is a board")
-	if detail := fetchThread(t, c, "u-iitb", thread.ThreadNo); detail.Board.Slug != "u-iitb" {
-		t.Errorf("thread is on /%s/, want /u-iitb/", detail.Board.Slug)
+	// A university's community comes from the checked list, whether or not the
+	// list has the one that is asked for.
+	for _, slug := range []string{"u-iitb", "u-springfield-high", " U-MIT "} {
+		var out map[string]any
+		status := c.modBody(http.MethodPost, "/api/boards", testModKey, map[string]any{"slug": slug}, &out)
+		if status != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["error"]), "checked list") {
+			t.Errorf("creating %q: status %d (%v), want 400 pointing to the checked list", slug, status, out["error"])
+		}
 	}
 }
 
