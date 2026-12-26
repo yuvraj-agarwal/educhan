@@ -2,6 +2,7 @@
 //
 // Routes mirror the API so links are shareable:
 //   /                     board list
+//   /post?to={slug}       the posting page, for any board; to is the one chosen
 //   /verify               institutional verification
 //   /rules, /faq          the site's rules and questions; readable before the age screen
 //   /{slug}/?page=N       board index
@@ -13,6 +14,7 @@
 // Institution boards are stored as "u-{name}" and live under /u/{name}/ instead
 // of /{slug}/, with the same routes beneath.
 
+import { chooseTopic, chosenTopic, connectCompose, settleTopic, topicRulesHTML, topicsHTML } from "./compose.js";
 import { connectReveals, drawReveals, forgetReveals } from "./reveal.js";
 
 const NAME_STORAGE_KEY = "educhan:name";
@@ -20,7 +22,7 @@ const NAME_STORAGE_KEY = "educhan:name";
 // refuses these as board slugs too, so a board cannot take a path out from
 // under a page that is added later. "u" is the institution namespace.
 const RESERVED_PATHS = new Set([
-  "api", "media", "healthz", "lib", "verify", "mod", "u", "rules", "faq",
+  "api", "media", "healthz", "lib", "verify", "mod", "u", "rules", "faq", "post",
   "legal", "terms", "privacy", "dmca", "report", "archive", "safety",
 ]);
 // The reserved words that have a page of their own so far.
@@ -99,9 +101,11 @@ const state = {
 const el = {
   main: document.getElementById("main"),
   nav: document.getElementById("board-nav"),
-  // The links to the site's own pages — Verify in the header, Rules and FAQ in
-  // the footer — each named by the view it opens.
+  // The links to the site's own pages — Post and Verify in the header, Rules and
+  // FAQ in the footer — each named by the view it opens.
   pageLinks: document.querySelectorAll("a[data-page]"),
+  // The header's Post button, which leads to the posting page.
+  post: document.querySelector("[data-post]"),
   notice: document.getElementById("notice"),
   status: document.getElementById("route-status"),
   // The footer's invitation to verify, hidden until the server says the
@@ -1474,7 +1478,11 @@ function reminderHTML(slug) {
 
 // formHTML is the posting form for a board (kind "thread") or for one thread
 // (kind "reply", with that thread passed in so the form can follow its state).
-function formHTML({ kind, slug, thread = null, open = false }) {
+// With compose it is the posting page's, which starts a thread on whichever
+// board its reader chooses, slug being the one chosen to begin with, if any: the
+// message comes first, then the choice, and what a post can do without is folded
+// away under them.
+function formHTML({ kind, slug, thread = null, open = false, compose = false }) {
   // Archived is for good, so the form gives way to where the conversation can
   // go instead rather than to a box that could only fail.
   if (thread && thread.archived_at) {
@@ -1488,7 +1496,8 @@ function formHTML({ kind, slug, thread = null, open = false }) {
   const threadNo = thread ? thread.no : null;
 
   const isThread = kind === "thread";
-  const reminder = isThread ? reminderHTML(slug) : "";
+  // The posting page's comes with the board chosen (topicRulesHTML).
+  const reminder = isThread && !compose ? reminderHTML(slug) : "";
   const name = storageGet(NAME_STORAGE_KEY) || "";
   const subject = isThread
     ? `<div class="field">
@@ -1523,13 +1532,7 @@ function formHTML({ kind, slug, thread = null, open = false }) {
     check = ` <span data-check-hint>${held ? CHECK_HINT_WITH_BADGE : CHECK_HINT}</span>`;
   }
 
-  // Under the message, on every form: no contact details, because they are
-  // how a conversation leaves the site for a private one, which educhan
-  // deliberately does not have.
-  return `
-    <details class="post-form" ${open ? "open" : ""}>
-      <summary>${isThread ? "Start a new thread" : "Reply to this thread"}</summary>
-      <form class="fields" data-kind="${kind}" ${threadNo ? `data-thread="${threadNo}"` : ""}>
+  const names = `
         <div class="row">
           ${subject}
           <div class="field">
@@ -1537,28 +1540,61 @@ function formHTML({ kind, slug, thread = null, open = false }) {
             <input type="text" id="${FIELD_IDS.name}" name="name" value="${esc(name)}"
                    placeholder="Anonymous (add #secret for a tripcode)" maxlength="80" autocomplete="nickname" />
           </div>
-        </div>
-        <div class="field">
-          <label class="label" for="${FIELD_IDS.body}">${isThread ? "Message" : "Reply"}</label>
-          <textarea id="${FIELD_IDS.body}" name="body" maxlength="8000" aria-describedby="f-body-hint f-contact-hint${reminder ? " f-reminder" : ""}"
-                    placeholder="${isThread ? "What's on your mind?" : "Write a reply. Use >>123 to quote a post."}"></textarea>
+        </div>`;
+  const markup = `
           <p class="hint body-hint" id="f-body-hint"><code>[spoiler]…[/spoiler]</code> hides text,
             <code>[code]…[/code]</code> shows code, <code>[math]…[/math]</code> typesets maths,
-            and <code>&gt;&gt;&gt;/board/</code> links a board.</p>
+            and <code>&gt;&gt;&gt;/board/</code> links a board.</p>`;
+  // Under the message, on every form: no contact details, because they are
+  // how a conversation leaves the site for a private one, which educhan
+  // deliberately does not have.
+  const message = `
+        <div class="field">
+          <label class="label" for="${FIELD_IDS.body}">${isThread ? "Message" : "Reply"}</label>
+          <textarea id="${FIELD_IDS.body}" name="body" maxlength="8000"
+                    aria-describedby="${compose ? "f-topic-hint" : "f-body-hint"} f-contact-hint${reminder || compose ? " f-reminder" : ""}"
+                    placeholder="${isThread ? "What's on your mind?" : "Write a reply. Use >>123 to quote a post."}"></textarea>
+          ${compose ? "" : markup}
           <p class="hint body-hint" id="f-contact-hint">Don't post contact details like phone
             numbers or Snapchat or Discord names. educhan has no private messages, on
             purpose.</p>
-        </div>
+        </div>`;
+  // The folded part opens by itself for a name remembered from an earlier post,
+  // which would otherwise go out with this one unseen.
+  const fields = compose
+    ? `
+        ${message}
+        ${topicsHTML(state.boards, slug)}
+        <details class="more-fields" data-more-fields${name ? " open" : ""}>
+          <summary>${state.site.uploads ? "Subject, name or image" : "Subject or name"}</summary>
+          ${names}
+          ${image}
+          ${markup}
+        </details>
+        <div class="topic-rules" data-topic-rules>${topicRulesHTML(slug)}</div>`
+    : `
+        ${names}
+        ${message}
         ${image}
-        ${reminder}
+        ${reminder}`;
+  const form = `
+      <form class="fields" data-kind="${kind}"${threadNo ? ` data-thread="${threadNo}"` : ""}${compose ? " data-compose" : ""}>
+        ${fields}
         <div class="form-notice" id="${FORM_NOTICE_ID}" data-form-notice role="alert" hidden></div>
         <div class="actions">
-          <button class="btn primary" type="submit">${isThread ? "Create thread" : "Post reply"}</button>
+          <button class="btn primary" type="submit">${compose ? "Post" : isThread ? "Create thread" : "Post reply"}</button>
           ${sage}
           ${badge}
           <span class="hint">Posting is anonymous.${check}</span>
         </div>
-      </form>
+      </form>`;
+  if (compose) {
+    return `<div class="post-form">${form}</div>`;
+  }
+  return `
+    <details class="post-form" ${open ? "open" : ""}>
+      <summary>${isThread ? "Start a new thread" : "Reply to this thread"}</summary>
+      ${form}
     </details>`;
 }
 
@@ -1943,6 +1979,7 @@ function updateFileField(field) {
   }
 
   field.classList.add("has-file");
+  showMoreFields(field);
   preview.hidden = false;
   meta.textContent = `${file.name} · ${fileSize(file.size)}`;
   thumb.alt = `Preview of ${file.name}`;
@@ -1978,6 +2015,10 @@ function renderNav(route) {
       el.nav.scrollLeft += pill.right - row.right + 12;
     }
   }
+
+  // Post opens the posting page with the board the reader is on chosen.
+  const board = route.view === "compose" ? route.to : route.slug;
+  el.post.setAttribute("href", board ? `/post?to=${encodeURIComponent(board)}` : "/post");
 
   for (const link of el.pageLinks) {
     if (link.dataset.page === route.view) {
@@ -2028,6 +2069,21 @@ function renderHome() {
     <div class="board-head"><h1>Boards</h1></div>
     <div class="board-list">${cards || '<p class="empty">No boards yet.</p>'}</div>`;
   announce("educhan");
+}
+
+// renderCompose draws the posting page. A board named in the address is chosen
+// to begin with, if this site has it; any other is left out, so the reader is
+// asked, as on an address that names none.
+function renderCompose(route) {
+  const known = state.boards.some((b) => b.slug === route.to);
+  el.main.innerHTML = `
+    <div class="board-head"><h1>New post</h1></div>
+    ${
+      state.boards.length > 0
+        ? formHTML({ kind: "thread", slug: known ? route.to : "", compose: true })
+        : '<p class="empty">No boards yet.</p>'
+    }`;
+  announce("New post");
 }
 
 function pagerHTML(slug, page, pages) {
@@ -3902,6 +3958,17 @@ const FAQ_SECTIONS = [
         new key, and with it new IDs.</p>`,
   },
   {
+    id: "faq-post",
+    question: "How do I post?",
+    answer: `
+      <p>Press <strong>Post</strong> at the top of any page, write, choose a topic, and
+        press <strong>Post</strong> again. You don't need an account.</p>
+      <p>You can choose the topic from the list, or by typing <code>/</code> or
+        <code>#</code> in your message: <code>/math</code> and <code>#math</code> both find
+        Mathematics. On a topic's own page, the button has that topic chosen already.</p>
+      <p>To answer somebody, open their thread and use the reply form there.</p>`,
+  },
+  {
     id: "faq-markup",
     question: "How do I format a post?",
     answer: `
@@ -4234,6 +4301,9 @@ function parseRoute(location = window.location) {
   if (parts.length === 1 && PAGE_VIEWS.has(parts[0])) {
     return { view: parts[0] };
   }
+  if (parts.length === 1 && parts[0] === "post") {
+    return { view: "compose", to: query.get("to") || "" };
+  }
   if (parts[0] === "u") {
     // /u/ alone is the namespace, not a board.
     if (parts.length < 2) {
@@ -4366,6 +4436,9 @@ function leavePage() {
 // The draft defaults to whatever is on screen now; a render that hands over to
 // another passes its own along, because by then the screen may be a skeleton.
 async function render({ draft = captureDraft() } = {}) {
+  // Whether the header's Post button asked for this render, and no other.
+  const pressed = postPressed;
+  postPressed = false;
   // /u-{name}/ is the stored slug typed as a path. The board answers to it,
   // but the address it is shared under is /u/{name}/.
   const { pathname, search, hash } = window.location;
@@ -4452,6 +4525,9 @@ async function render({ draft = captureDraft() } = {}) {
     switch (route.view) {
       case "home":
         renderHome();
+        break;
+      case "compose":
+        renderCompose(route);
         break;
       case "index":
         await renderIndex(route);
@@ -4641,6 +4717,12 @@ async function render({ draft = captureDraft() } = {}) {
   enhancePosts(el.main);
   restoreDraft(carriedDraft(draft));
   focusHash();
+  // The reader pressed Post to write, so the cursor is in the message. An
+  // address opened, a reload or Back leaves the page as any other: the cursor
+  // there would start the puzzle for a page nobody has touched.
+  if (pressed && route.view === "compose") {
+    focusMessage();
+  }
 }
 
 // focusHash highlights the post referenced by the URL fragment, which is where
@@ -4672,6 +4754,83 @@ async function navigate(href, { replace = false } = {}) {
     window.history.pushState(null, "", url);
   }
   await render();
+}
+
+/* The Post button ---------------------------------------------------------- */
+
+// Whether the header's Post button was just pressed, for the render it begins to
+// put the cursor in the message (render).
+let postPressed = false;
+
+const NOT_POSTED_YET =
+  "What you've written here isn't posted yet. Post it below, or press Post again to leave it and start a new one.";
+
+// showMoreFields opens the folded part of the posting page's form when something
+// in it is to be seen: a field a content rule points at, or an image dropped on
+// the form.
+function showMoreFields(node) {
+  const more = node.closest("[data-more-fields]");
+  if (more) more.open = true;
+}
+
+// focusMessage puts the cursor in the message of the posting form on screen,
+// clear of the header.
+function focusMessage() {
+  const message = el.main.querySelector('form[data-kind] textarea[name="body"]:not(:disabled)');
+  if (!message) {
+    return;
+  }
+  const details = message.closest("details");
+  if (details) {
+    details.open = true;
+  }
+  message.focus({ preventScroll: true });
+  revealClearOfHeader(message);
+}
+
+// postHere answers a press of the header's Post button on a page with a posting
+// form that is still wanted, and says whether it did.
+//
+// On the posting page the button sends what is written, as the form's own does:
+// it is the one in sight on a phone, whose reader has just finished typing at the
+// top of the form. The form's own is brought into view, since that is where the
+// page says how the post is getting on. With nothing written the reader goes to
+// the message. On any other page something half written would go with the page,
+// and a reader looking for the button that sends their reply can take this one
+// for it: so the first press takes them to what they wrote and says it has not
+// gone, and the next leaves it.
+function postHere() {
+  const form = el.main.querySelector("form[data-kind]");
+  if (!form) {
+    return false;
+  }
+  const { text, image } = formHolds(form);
+  const written = text || image;
+  if (form.hasAttribute("data-compose")) {
+    if (state.route.view !== "compose") {
+      return false;
+    }
+    // With the support panel open the choice is the panel's, never this button's.
+    const support = form.querySelector("[data-support]");
+    if (support) {
+      support.scrollIntoView({ block: "start" });
+      support.querySelector(".support-title").focus({ preventScroll: true });
+      return true;
+    }
+    if (written && !heldForms.has(form)) {
+      const send = form.querySelector('.actions button[type="submit"]');
+      revealClearOfHeader(send);
+      send.click();
+      return true;
+    }
+  } else {
+    if (!written || heldForms.has(form) || noticeSaid() === NOT_POSTED_YET) {
+      return false;
+    }
+    showNotice(NOT_POSTED_YET);
+  }
+  focusMessage();
+  return true;
 }
 
 /* Drafts ------------------------------------------------------------------- */
@@ -4755,10 +4914,13 @@ function formDraft(form) {
   const sage = field(form, "sage");
   const badge = field(form, "badge");
   const spoiler = field(form, "spoiler");
+  const more = form.querySelector("[data-more-fields]");
   const ticked = badgeWithdrawn.get(form) || (badge && badge.checked ? { number: badgeOffered(form) } : null);
   return {
     forgets: browserForgets,
     open: details ? details.open : true,
+    topic: chosenTopic(form),
+    more: Boolean(more && more.open),
     subject: value("subject"),
     name: value("name"),
     body: value("body"),
@@ -4875,6 +5037,12 @@ function restoreDraft(draft) {
       node.value = draft[name];
     }
   }
+  // On the posting page, the board chosen, and the fields the reader unfolded.
+  if (draft.topic && form.hasAttribute("data-compose")) {
+    chooseTopic(form, draft.topic);
+  }
+  const more = form.querySelector("[data-more-fields]");
+  if (more && draft.more) more.open = true;
   const sage = field(form, "sage");
   if (sage) sage.checked = draft.sage;
   // A badge ticked in the draft is ticked again only if the new form offers the
@@ -5670,6 +5838,13 @@ document.addEventListener("click", (event) => {
   if (!href || href.startsWith("#")) {
     return;
   }
+  if (anchor === el.post) {
+    if (postHere()) {
+      event.preventDefault();
+      return;
+    }
+    postPressed = true;
+  }
   hideQuotePreview();
   if (anchor.pathname === window.location.pathname && anchor.hash) {
     // Same page: let the browser jump to the anchor, then highlight it.
@@ -5979,6 +6154,7 @@ function pointAtMatch(form, { field: where, match, occurrence }) {
     return;
   }
   markInvalid(input);
+  showMoreFields(input);
   // The field and the notice under it are brought into view together where
   // they fit, which on a phone they do not always do by themselves; where
   // they do not, the field wins.
@@ -6180,11 +6356,11 @@ const SUPPORT_ELSEWHERE =
 // The puzzle is solved in the background, and starts only on something done in
 // or to a form that needs it, never when a page is drawn: focus moving into a
 // box to write in, however it gets there (a click or tap, Tab, or the page
-// putting it there to quote a post, for "Verify another address" or "Use a
-// different address", or after a press with nothing written); an image picked
-// or dropped on it and attached (not one a re-render puts back); unticking the
-// badge on a form whose tick stopped a puzzle, or that already has something
-// written or attached, and the page taking a ticked badge out of a form on
+// putting it there for a press of Post, to quote a post, for "Verify another
+// address" or "Use a different address", or after a press with nothing written);
+// an image picked or dropped on it and attached (not one a re-render puts back);
+// unticking the badge on a form whose tick stopped a puzzle, or that already has
+// something written or attached, and the page taking a ticked badge out of a form on
 // screen with something written or attached, the badge having gone from the
 // browser or given way to another, in another tab or in this one, by anything
 // but Forget this browser heard as that (followCredentialStorage) or /verify
@@ -6878,10 +7054,10 @@ function holdForm(form) {
 
 // The puzzle starts when focus moves into a box to write in, in a form that
 // needs it, however it gets there: a click or tap, Tab, or the page putting it
-// there (quoting a post, "Verify another address" and "Use a different
-// address" on /verify, and a press with nothing written). Not on the badge box,
-// and not in a form whose badge is ticked (see captchaBadgeToggled for a reader
-// who ticks it later).
+// there (a press of Post, quoting a post, "Verify another address" and "Use a
+// different address" on /verify, and a press with nothing written). Not on the
+// badge box, and not in a form whose badge is ticked (see captchaBadgeToggled
+// for a reader who ticks it later).
 el.main.addEventListener("focusin", (event) => {
   const box = event.target;
   if (box.matches("textarea, input[type=text], input[type=email]") && captchaFormNeedsIt(box.form)) {
@@ -6926,6 +7102,16 @@ function refuseUnsent(form, words, text, image) {
 function emptyPostNotice(form) {
   const image = field(form, "image");
   return image && !image.disabled ? "Write something or attach an image." : "Write something to post.";
+}
+
+const NO_TOPIC = "Choose a topic for your post.";
+
+// askForTopic takes the reader to the topics, clear of the header: the first
+// one, which starts no puzzle, not being a box to write in.
+function askForTopic(form) {
+  const topics = form.querySelector(".topics");
+  revealClearOfHeader(topics);
+  topics.querySelector("input")?.focus({ preventScroll: true });
 }
 
 // badgeNoteWords is how to word the badge's note for a press it refuses
@@ -6990,6 +7176,10 @@ el.main.addEventListener("submit", async (event) => {
   // the draft or in storage, so it goes with this one request only, and a later
   // post with the same words is asked again.
   const supportSeen = Boolean(event.submitter && event.submitter.matches('[data-action="post-anyway"]'));
+  const composing = form.hasAttribute("data-compose");
+  if (composing) {
+    settleTopic(form);
+  }
   const button = event.submitter || form.querySelector('button[type="submit"]');
   const data = new FormData(form);
   const name = String(data.get("name") || "");
@@ -7003,6 +7193,17 @@ el.main.addEventListener("submit", async (event) => {
   if (!body.trim() && !file) {
     refuseUnsent(form, (on, text, image) => (text || image ? "" : emptyPostNotice(on)), false, false);
     (field(form, "body") || form).focus();
+    return;
+  }
+
+  // The posting page's reader has yet to say where the post goes. No board is
+  // assumed for them: they are asked, on the first of the choices, and the
+  // refusal goes once one is chosen (connectCompose).
+  const topic = String(data.get("board") || "");
+  data.delete("board");
+  if (composing && !topic) {
+    refuseUnsent(form, (on) => (chosenTopic(on) ? "" : NO_TOPIC), Boolean(body.trim()), Boolean(file));
+    askForTopic(form);
     return;
   }
 
@@ -7054,15 +7255,16 @@ el.main.addEventListener("submit", async (event) => {
 
   // The page the form is on, which the render that drew it noted (drawnFor),
   // never one begun since that has not drawn yet, after a link pressed just
-  // before say: its board is where the post goes, and it is the page the post
-  // is answered on (formOnScreen).
+  // before say: its board is where the post goes, unless the form is the posting
+  // page's, whose reader chose one, and it is the page the post is answered on
+  // (formOnScreen).
   const route = drawnFor.route;
   const isThread = form.dataset.kind === "thread";
   const payload = { name, body, badge: wantsBadge };
   let path;
   if (isThread) {
     payload.subject = String(data.get("subject") || "");
-    path = `/api/boards/${encodeURIComponent(route.slug)}/threads`;
+    path = `/api/boards/${encodeURIComponent(composing ? topic : route.slug)}/threads`;
   } else {
     payload.sage = data.get("sage") === "on";
     path = `/api/boards/${encodeURIComponent(route.slug)}/threads/${form.dataset.thread}/posts`;
@@ -7637,6 +7839,19 @@ async function submitVerification(form) {
     release();
   }
 }
+
+/* Posting page ------------------------------------------------------------- */
+
+// What the choice of topic needs from this page (compose.js). A refusal for want
+// of one goes as soon as one is chosen.
+connectCompose({
+  main: el.main,
+  esc,
+  label: boardLabel,
+  boards: () => state.boards,
+  reminder: reminderHTML,
+  chosen: rewordRefusal,
+});
 
 /* Mutual reveal ------------------------------------------------------------ */
 

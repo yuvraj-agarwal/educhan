@@ -58,6 +58,7 @@ var reservedBoardSlugs = map[string]bool{
 	// The UI's third-party libraries, served from web/lib/.
 	"lib": true,
 	// Pages of the UI.
+	"post":    true,
 	"verify":  true,
 	"mod":     true,
 	"rules":   true,

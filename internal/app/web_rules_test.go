@@ -125,9 +125,10 @@ func TestModeratorsHelpFollowsTheRules(t *testing.T) {
 	}
 }
 
-// A board's reminder stands above the button of the form that starts a thread
-// there, as text, and is read out with the message box. It is a tip, so it is
-// kept apart from the board's rules.
+// A board's reminder stands above the button of a form that starts a thread there,
+// the board's own or the posting page's once the board is chosen, as text, and is
+// read out with the message box. It is a tip, so it is kept apart from the board's
+// rules.
 func TestABoardsReminderIsAboveThePostButton(t *testing.T) {
 	script := appScript(t)
 	form := squash(withoutComments(jsFunction(t, script, "formHTML")))
@@ -135,15 +136,19 @@ func TestABoardsReminderIsAboveThePostButton(t *testing.T) {
 	if notice := strings.Index(form, " data-form-notice "); at < 0 || notice < at {
 		t.Error("formHTML does not draw the reminder above the form's notice and its buttons")
 	}
-	if !strings.Contains(form, `const reminder = isThread ? reminderHTML(slug) : "";`) {
-		t.Error("formHTML does not take the reminder from reminderHTML, for a new thread alone")
+	if !strings.Contains(form, `const reminder = isThread && !compose ? reminderHTML(slug) : "";`) {
+		t.Error("formHTML does not take the reminder from reminderHTML, for a board's new thread alone")
 	}
-	if !strings.Contains(form, `aria-describedby="f-body-hint f-contact-hint${reminder ? " f-reminder" : ""}"`) {
+	if !strings.Contains(form, `f-contact-hint${reminder || compose ? " f-reminder" : ""}"`) {
 		t.Error("the message box is not described by the reminder")
 	}
 	drawn := squash(withoutComments(jsFunction(t, script, "reminderHTML")))
 	if !strings.Contains(drawn, `id="f-reminder"`) || !strings.Contains(drawn, "${esc(board.reminder)}") {
 		t.Errorf("reminderHTML does not draw the reminder escaped, under its id: %s", drawn)
+	}
+	topic := squash(withoutComments(jsBlock(t, modPageFile(t, "compose.js"), "export function topicRulesHTML(", "}")))
+	if !strings.Contains(script, "\n  reminder: reminderHTML,\n") || !strings.HasSuffix(topic, "return rules + app.reminder(slug); }") {
+		t.Errorf("the posting page does not show the chosen board's reminder with its rules: %s", topic)
 	}
 	if head := jsFunction(t, script, "boardHeadHTML"); strings.Contains(head, "reminder") {
 		t.Error("the board's head shows the reminder among its rules")

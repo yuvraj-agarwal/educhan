@@ -27,8 +27,9 @@
 # later run that finds an allowance for it.
 #
 # With ALERT_EMAILS it also has Google Cloud send an email when the content rules
-# hold a post for a moderator (deploy/README.md section 2.11). Later runs leave
-# that alert as it is without ALERT_EMAILS.
+# hold a post for a moderator (deploy/README.md section 2.11), and when far more
+# traffic than usual reaches the site (section 2.13). Later runs leave those
+# alerts as they are without ALERT_EMAILS.
 #
 # It switches the posting captcha on: its secret (EDUCHAN_CAPTCHA_SECRET) is made
 # once, in Secret Manager, like the poster-ID salt and the moderation key.
@@ -66,10 +67,10 @@ EDGE_RATE="${EDGE_RATE:-}"
 # have none. It takes nothing away: where there can be a policy, the run makes it
 # as it would without this.
 ALLOW_NO_ARMOR="${ALLOW_NO_ARMOR:-}"
-# Who gets an email when a post is held: one address, or several with a comma
-# and no space between them. Unset, no alert is made, and one that is there is
-# left exactly as it stands. Set, the whole alert is made or put back, for these
-# addresses and no others.
+# Who gets an email when a post is held or the site is flooded: one address, or
+# several with a comma and no space between them. Unset, no alert is made, and one
+# that is there is left exactly as it stands. Set, both alerts are made or put
+# back as a whole, for these addresses and no others.
 ALERT_EMAILS="${ALERT_EMAILS:-}"
 if [[ -z "$PROJECT_ID" ]]; then
   echo "usage: [DOMAIN=example.org] bash deploy/first-deploy.sh PROJECT_ID [REGION]" >&2
@@ -987,26 +988,112 @@ else
   gcloud scheduler jobs create http "$SWEEP_SCHEDULE" "${SCHEDULE_ARGS[@]}" >/dev/null
 fi
 
-# An email to each of ALERT_EMAILS when a post is held (deploy/README.md section
-# 2.11): an alert policy of Cloud Monitoring's, which goes by the service's log,
-# and one notification channel for each address. All of them carry the label
-# educhan=held-posts, and later runs find them by it. One without the label was
-# made by somebody else, and is never used, changed or deleted here.
+# The emails to ALERT_EMAILS: an alert policy of Cloud Monitoring's for each
+# thing that is worth one, and one notification channel for each address, which
+# all the policies write to. A policy carries the label educhan=NAME, with a name
+# of its own. The channels carry educhan=held-posts, the name of the first policy,
+# which they had before there was a second. Later runs find both by these labels.
+# Whatever has none was made by somebody else, and is never used, changed or
+# deleted here.
+
+# alert_policy NAME TITLE WHEN: makes the policy with this name, or puts it back
+# as it should be. WHEN is its conditions and its strategy, in YAML, and the text
+# of its email comes on standard input. It is a part of email_alerts, whose
+# policies and channels (ids) it reads.
+alert_policy() {
+  local policy text change=(create)
+  policy="$(awk -F'|' -v name="$1" '$2 == name && !n++ { print $1 }' <<<"$policies")"
+  if [[ -n "$policy" ]]; then
+    change=(update "$policy")
+  fi
+  text="$(sed 's/^./    &/')"
+  gcloud monitoring policies "${change[@]}" --policy-from-file=- >/dev/null <<EOF
+displayName: "educhan: $2"
+userLabels:
+  educhan: $1
+combiner: OR
+enabled: true
+$3
+notificationChannels:
+$(printf -- '- %s\n' "${ids[@]}")
+documentation:
+  mimeType: text/markdown
+  subject: "educhan: $2"
+  content: |
+${text}
+EOF
+}
+
+# when_logged TITLE FILTER: for a policy that goes by the service's log. Google
+# sends one of its emails in five minutes at most, its shortest wait, and sends
+# none later for a line that came in between. So the email has to say that.
+when_logged() {
+  cat <<EOF
+conditions:
+- displayName: $1
+  conditionMatchedLog:
+    filter: >-
+      resource.type="cloud_run_revision"
+      AND resource.labels.service_name="${SERVICE}"
+      AND $2
+alertStrategy:
+  notificationRateLimit:
+    period: 300s
+  autoClose: 1800s
+EOF
+}
+
+# when_flooded: for the policy that goes by what Cloud Run counts every minute,
+# the requests that reach the service and the bytes that it sends out. Either is
+# enough. 7,500 requests in five minutes are 25 a second: more than Cloud Armor's
+# limit lets one address make, and less than the smallest database can answer. 1
+# GiB in ten minutes costs a little under a dollar an hour.
 #
-# The app logs nothing about a held post but the line that every request leaves.
-# A held post's is a POST answered 202, and the only other such request asks for
-# a badge's code, so the filter leaves that path out. held_alert_test.go holds
-# this filter to what the app logs.
-#
-# Google sends one of these emails in five minutes at most, its shortest wait,
-# and sends none later for a post held in between. Hence the email's last line.
-#
-# The email opens the moderators' page (section 2.12) on the site's domain. A
-# site without one gets no address there: run.app's stops answering once the
-# site moves to a domain, and the email would go on giving it.
-held_post_alert() {
-  local channels policies policy address id label ids=() change=(create)
+# The email comes at once, and then every hour for as long as the flood goes on.
+# A condition has to hold for a minute (duration), because only with such a wait
+# does Google let it say what nothing to count means: the flood is over, as it is
+# for a site that has been closed.
+when_flooded() {
+  printf 'conditions:\n'
+  more_than "More than 7,500 requests in five minutes" request_count 300 7500
+  more_than "More than 1 GiB sent out in ten minutes" container/network/sent_bytes_count 600 1073741824
+  cat <<EOF
+alertStrategy:
+  notificationPrompts:
+  - OPENED
+  notificationChannelStrategy:
+  - renotifyInterval: 3600s
+    notificationChannelNames:
+$(printf -- '    - %s\n' "${ids[@]}")
+  autoClose: 1800s
+EOF
+}
+# more_than TITLE METRIC SECONDS MOST: one condition of that policy.
+more_than() {
+  cat <<EOF
+- displayName: $1
+  conditionThreshold:
+    filter: >-
+      metric.type="run.googleapis.com/$2"
+      AND resource.type="cloud_run_revision"
+      AND resource.labels.service_name="${SERVICE}"
+    aggregations:
+    - alignmentPeriod: ${3}s
+      perSeriesAligner: ALIGN_DELTA
+      crossSeriesReducer: REDUCE_SUM
+    comparison: COMPARISON_GT
+    thresholdValue: $4
+    duration: 60s
+    evaluationMissingData: EVALUATION_MISSING_DATA_INACTIVE
+EOF
+}
+
+email_alerts() {
+  local channels policies address id label ids=() failed=""
   local page="the site's address, with /mod after it"
+  # The email about a held post opens the moderators' page (section 2.12) on the
+  # site's domain. A site without one gets no address there: run.app's stops
+  # answering once the site moves to a domain, and the email would go on giving it.
   if [[ -n "$DOMAIN" ]]; then
     page="https://${DOMAIN}/mod"
   fi
@@ -1018,74 +1105,76 @@ held_post_alert() {
       '$2 == "held-posts" && $3 != "False" && $4 == address && !n++ { print $1 }' <<<"$channels")"
     if [[ -z "$id" ]]; then
       id="$(gcloud beta monitoring channels create --type=email \
-        --display-name="educhan: held posts" --channel-labels="email_address=${address}" \
+        --display-name="educhan: alerts" --channel-labels="email_address=${address}" \
         --user-labels=educhan=held-posts --format='value(name)' </dev/null)" || return 1
     fi
     ids+=("$id")
   done
   policies="$(try_read gcloud monitoring policies list \
     --format='value[separator="|"](name,userLabels.educhan)')" || return 1
-  policy="$(awk -F'|' '$2 == "held-posts" && !n++ { print $1 }' <<<"$policies")"
-  if [[ -n "$policy" ]]; then
-    change=(update "$policy")
-  fi
-  gcloud monitoring policies "${change[@]}" --policy-from-file=- >/dev/null <<EOF || return 1
-displayName: "educhan: a post is waiting for a moderator"
-userLabels:
-  educhan: held-posts
-combiner: OR
-enabled: true
-conditions:
-- displayName: A post was held
-  conditionMatchedLog:
-    filter: >-
-      resource.type="cloud_run_revision"
-      AND resource.labels.service_name="${SERVICE}"
-      AND jsonPayload.msg="request"
-      AND jsonPayload.method="POST"
-      AND jsonPayload.status=202
-      AND jsonPayload.path!="/api/verify/request"
-alertStrategy:
-  notificationRateLimit:
-    period: 300s
-  autoClose: 1800s
-notificationChannels:
-$(printf -- '- %s\n' "${ids[@]}")
-documentation:
-  mimeType: text/markdown
-  subject: "educhan: a post is waiting for a moderator"
-  content: |
-    A post on educhan is being held until a moderator has read it. It may be a
-    threat, and one meant for today.
 
-    Please read the held posts now, on the moderators' page:
-    ${page}
+  # One policy that Google refuses is no reason to go without the others.
+  #
+  # The app logs nothing about a held post but the line that every request leaves.
+  # A held post's is a POST answered 202, and the only other such request asks for
+  # a badge's code, so the filter leaves that path out. held_alert_test.go holds
+  # this filter to what the app logs.
+  alert_policy held-posts "a post is waiting for a moderator" "$(when_logged "A post was held" \
+    'jsonPayload.msg="request" AND jsonPayload.method="POST" AND jsonPayload.status=202 AND jsonPayload.path!="/api/verify/request"')" \
+    <<EOF || failed=1
+A post on educhan is being held until a moderator has read it. It may be a
+threat, and one meant for today.
 
-    What to do about one that could be real, and how to read them with the
-    moderation key instead:
-    https://github.com/yuvraj-agarwal/educhan/blob/main/deploy/README.md#211-held-posts
+Please read the held posts now, on the moderators' page:
+${page}
 
-    Then look once more five minutes after this email came. If another post was
-    held in those minutes, no email says so.
+What to do about one that could be real, and how to read them with the
+moderation key instead:
+https://github.com/yuvraj-agarwal/educhan/blob/main/deploy/README.md#211-held-posts
+
+Then look once more five minutes after this email came. If another post was
+held in those minutes, no email says so.
 EOF
-  # The addresses that are no longer on the list, now that the policy has let go
-  # of their channels.
+  alert_policy flood "a flood of traffic is reaching the site" "$(when_flooded)" <<EOF || failed=1
+Far more traffic than usual is reaching educhan: more than 7,500 requests in
+five minutes, or more than 1 GiB sent out in ten.
+
+It can be a crowd, because somebody shared a link. Or it can be one person with
+a script. That makes every page slow, and it costs money for as long as it goes
+on: about \$5 an hour from a fast home line, and ten times that from a rented
+server.
+
+How to tell which of the two it is, and what to do:
+https://github.com/yuvraj-agarwal/educhan/blob/main/deploy/README.md#213-when-the-site-is-flooded
+
+To stop a script at once, close the site. Open https://shell.cloud.google.com
+and paste this line. It takes about a minute, and no post is lost:
+
+    gcloud run services update ${SERVICE} --project ${PROJECT_ID} --region ${REGION} --ingress internal
+
+If you can't do that, tell the person who runs the site, now.
+
+This email comes again every hour for as long as the flood goes on.
+EOF
+  # The addresses that are no longer on the list, now that the policies have let
+  # go of their channels.
   while IFS='|' read -r id label _; do
     if [[ "$label" == held-posts && " ${ids[*]} " != *" $id "* ]]; then
-      gcloud beta monitoring channels delete "$id" --quiet </dev/null || return 1
+      gcloud beta monitoring channels delete "$id" --quiet </dev/null || failed=1
     fi
   done <<<"$channels"
+  [[ -z "$failed" ]]
 }
 ALERT_FAILED=""
 if [[ -n "$ALERT_EMAILS" ]]; then
-  step "An email to ${ALERT_EMAILS//,/, } when a post is held"
+  step "Emails to ${ALERT_EMAILS//,/, } when a post is held or the site is flooded"
   # Never a reason to stop: the site is up, and may still have to move to its
   # domain. The end of the run says what is missing.
-  if held_post_alert; then
+  if email_alerts; then
     echo "ok"
   else
     ALERT_FAILED=1
-    echo "The alert is not finished (the error is above). The run goes on without it." >&2
+    echo "The alerts are not finished (the error is above). The run goes on without them." >&2
   fi
 fi
 
@@ -1845,9 +1934,12 @@ WARNING: nothing in front of this site limits how many requests one address can
 make. ${why_no_armor}
 
 So one person can slow the site for everyone and run up what it costs. Closing
-the site stops that (deploy/README.md section 2.10 has the way back):
+the site stops that:
 
   gcloud run services update ${SERVICE} --project ${PROJECT_ID} --region ${REGION} --ingress internal
+
+deploy/README.md section 2.13 says how to open it again, and how to have an
+email tell you when a flood begins.
 
 To have the limit, ask Google for 1 policy and 2 rules. The next run of this
 script after that adds it by itself:
@@ -1931,10 +2023,11 @@ fi
 if [[ -n "$ALERT_FAILED" ]]; then
   cat >&2 <<EOF
 
-WARNING: this run could not finish setting up the email alert for held posts.
-The error is further up, under "An email to". Until a run with the same
-ALERT_EMAILS has gone through, do not count on an email: read the held posts
-yourself, every day (deploy/README.md section 2.11).
+WARNING: this run could not finish setting up the email alerts.
+The error is further up, under "Emails to". Until a run with the same
+ALERT_EMAILS has gone through, do not count on an email when a post is held or
+the site is flooded. Read the held posts yourself, every day (deploy/README.md
+section 2.11).
 EOF
 fi
 if [[ -n "$LEFTOVER" ]]; then
@@ -2041,6 +2134,10 @@ minutes, then log a line like the one that a held post leaves:
 The email comes from alerting-noreply@google.com within a few minutes; look in
 the spam folder too. deploy/README.md section 2.11 says how to read the held
 posts, and how to change the addresses or stop the emails.
+
+An email goes to them when the site is flooded as well, and again every hour for
+as long as that goes on. Read section 2.13 before you need it: it says how to
+tell a crowd from an attack, and how to close the site.
 EOF
 fi
 if [[ -n "$COUNT_UP" ]]; then
