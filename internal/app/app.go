@@ -317,6 +317,9 @@ func (a *App) Routes() http.Handler {
 	// Moderation, guarded by the shared moderation key.
 	mux.HandleFunc("POST /api/boards", a.handleCreateBoard)
 	mux.HandleFunc("PATCH /api/boards/{slug}", a.handleUpdateBoard)
+	mux.HandleFunc("GET /api/communities", a.handleListCommunities)
+	mux.HandleFunc("PATCH /api/communities", a.handleSwitchCommunities)
+	mux.HandleFunc("PATCH /api/communities/{name}", a.handleSwitchCommunity)
 	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/sticky", a.handleSticky)
 	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/unsticky", a.handleUnsticky)
 	mux.HandleFunc("POST /api/boards/{slug}/threads/{no}/lock", a.handleLock)

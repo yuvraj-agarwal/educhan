@@ -9,6 +9,7 @@ educhan is a fast, high-signal imageboard designed for students, researchers, an
 - **Verified Anonymity** — Students aged 18 and over can optionally verify institutional email domains (`.ac.in`, `.edu`, etc.) to receive a badge naming the institution, never the person. No mail is sent yet: the only mail sender in the repository is a development one, which prints the code and the address to the server's stdout and needs `EDUCHAN_MAIL_DEV=1`, and the deploy script leaves verification switched off
 - **Mutual reveal** — Two badge holders in a thread can agree to show each other, and nobody else, the name they go by, beside the institution on their badges. No contact details are shown. It is off unless a server switches it on, and it needs verification, so it waits for a real mail sender too (see [The mutual reveal](#the-mutual-reveal))
 - **Imageboard-native experience** — Fast, ephemeral threads on topic boards, with no accounts
+- **University communities** — A board for one university, such as @MIT, that anyone can post in and the university has nothing to do with, as every page of it says. The universities there can be are a checked list of ten, and all of them are off until whoever runs the server opens them (see [University communities](#university-communities))
 - **Report button** — Every post can be reported to the moderators, for one of ten reasons and with nothing to type. Nothing about who reported it is stored or logged (see [Reports](#reports))
 - **One image per post** — JPEG, PNG, WebP or GIF; uploads are off unless a server switches them on
 - **Archive** — Threads that fall off a board stay readable in its archive for a while, then are deleted
@@ -24,7 +25,8 @@ The prototype in this repository implements the imageboard end to end: boards,
 anonymous posting with tripcodes and per-thread poster IDs, one image per post
 (switched off by default), a paginated board index, a catalog view, threads with
 quote links, optional institutional verification, a mutual reveal between badge
-holders (switched off by default), a self-hosted proof-of-work captcha, content
+holders (switched off by default), communities for ten universities (switched off
+until they are opened), a self-hosted proof-of-work captcha, content
 rules that send back posts with contact details or ID numbers and hold possible
 threats, self-harm encouragement and grooming cues for a moderator, a Report
 button on every post, a page where volunteer moderators decide about both, and
@@ -1209,9 +1211,10 @@ there are: whoever could hide a post by reporting it could empty a board. The
 one exception is a post that a reader says is about them, or pretends to be
 them, because what it shows or says of them spreads while it waits. The first
 such report hides the post at once, with its thread if it opened one, until a
-moderator has decided. Five posts at most are hidden that way at any moment
-(`hiddenByReports` in `reports.go`), the opening post of a pinned thread never
-is, and no later report for that reason hides a post, so one that a moderator
+moderator has decided. Five posts at most are hidden that way at any moment on
+all the topic boards together, and five more in each [university
+community](#university-communities) (`hiddenByReports` in `reports.go`), the
+opening post of a pinned thread never is, and no later report for that reason hides a post, so one that a moderator
 puts back stays up.
 
 [The moderators' page](#the-moderators-page) lists the reported posts, those
@@ -1269,6 +1272,73 @@ down. Nobody without the key is told that there is a hold.
 
 A hold is a row in `legal_holds` that points at the post. The post stays where
 it is and nothing copies it, so whoever has to see it is shown it on the server.
+
+## University communities
+
+A community is a board for one university: @MIT is at `/u/mit/`. Anyone can post
+there, as on any other board, with no badge and no proof that they study there.
+The university has nothing to do with it. **All of them are off until whoever
+runs the server opens them**, and one that is off answers as a board that does
+not exist.
+
+The people a community is about can be found in person, so it has more around it
+than a board about a subject:
+
+- **A checked list.** The universities there can be are the ten in
+  `communities.go`, each with its country and the number of its own campus
+  security, which can be rung from abroad. `POST /api/boards` makes no board
+  whose slug starts with `u-`. Only universities are listed, never a school.
+- **A notice on every page of it**, under the heading and always in sight: the
+  university doesn't run the page and isn't connected with it, and a post doesn't
+  show that its writer studies there. A line above the button that posts says so
+  again, and asks the writer to name nobody.
+- **Four rules of its own**, on top of the rules for all of educhan: leave people
+  out of it, no threats and no scares even as a joke, don't speak for the
+  university, and no private meet-ups or deals. They are the same for every
+  community and written down once, in `web/communities.js`. A community's own
+  `rules` are shown under them.
+- **Nothing that could pass for approval.** No crest, colour or motto, and its
+  name is the checked list's, which `PATCH /api/boards/{slug}` cannot change.
+- **The number to ring, for moderators.** The moderators' page shows the
+  university, its country and its campus security's number on every post from a
+  community. Readers are never shown it.
+- **Five posts of its own** that a [report](#reports) of "It's about me" can hide,
+  so that one busy community does not take up the places of all the others.
+
+### Opening and closing one
+
+Each community has a switch, and there is one more over all of them. A community
+is whichever of the two is stricter:
+
+| State | Readers can |
+| --- | --- |
+| `open` | read it and post in it |
+| `closed` | read it and report posts, and nobody can post |
+| `off` | not find it: every address of it answers `404`, its images too |
+
+The switches are in the database and are read at every request, so a change of
+one holds from the next request on, on every instance, with no release and no
+restart. A page that is open already keeps what it shows until it is loaded
+again, and what is sent from it is refused. Moderators can still decide about
+the posts of a community that is off. On a new server the switch over all of
+them is `off`.
+
+```bash
+curl -s localhost:8080/api/communities -H "X-Mod-Key: $MOD_KEY"     # the whole list, with both switches
+curl -s -X PATCH localhost:8080/api/communities/mit \
+  -H "X-Mod-Key: $MOD_KEY" -H 'Content-Type: application/json' -d '{"state":"open"}'
+curl -s -X PATCH localhost:8080/api/communities \
+  -H "X-Mod-Key: $MOD_KEY" -H 'Content-Type: application/json' -d '{"state":"open"}'
+```
+
+**Search engines are asked to leave them out.** Every address under `/u/`
+answers with `X-Robots-Tag: noindex`, unless `PATCH /api/communities` was sent
+`{"indexed":true}`. That is a request that the large search engines honour, and
+no lock: anyone can still open a page or copy a post.
+
+On Google Cloud `deploy/communities.sh` does all of this and reads the key by
+itself. What has to be done before the first one is opened is in the deploy
+guide ([section 2.14](deploy/README.md#214-university-communities)).
 
 ## Image attachments
 
@@ -1339,6 +1409,7 @@ The JSON API (`-d '{"body":"…"}'`) still works for text-only posts.
 | Captcha | A self-hosted proof-of-work puzzle in ALTCHA's protocol on every unbadged post, report and code request, solved by the browser while the post is written; off unless `EDUCHAN_CAPTCHA_SECRET` is set, and `GET /api/site` says which |
 | Content rules | Posts with contact details or ID numbers are sent back with what to take out; possible threats, self-harm encouragement and grooming cues are held for a moderator; crisis language is answered once with a support message. Keyword patterns, with the gaps that implies |
 | Reports | A **Report** button on every post, with ten reasons, nothing to type, and nothing kept about who used it. The post waits on the moderators' page and stays up meanwhile, except that a reader's first report of it as being about them hides it |
+| University communities | A board for one university, open to anyone's posts, with a notice on every page that the university doesn't run it. Ten on a checked list, each and all of them open, closed to new posts, or off, with no release needed; off until opened, and left out of search engines unless told otherwise |
 | Moderation | Sticky, lock, remove, put back and delete a post or a whole thread, approve held posts, place legal holds, and create and reconfigure boards, behind a shared moderation key; volunteers sign in at `/mod` with a one-time link instead, and can approve or reject held posts, leave up or take down reported ones, put back what was removed in the last 14 days, and nothing else |
 | Archive | Threads pushed past a board's thread limit are archived rather than deleted: they leave the index and the catalog, refuse replies, and still load by number |
 | Housekeeping | `educhan -sweep` deletes archived threads, media included, once their board's `archive_days` have passed (except one with a post in it that waits for a moderator, which leaves public view then and is deleted by a later sweep once that is decided) and what moderators removed 180 days ago, then rewrites the verification credentials so that every credential issued before the sweep carries the sweep's transaction id rather than its own ([Transaction ids, and the nightly rewrite](#transaction-ids-and-the-nightly-rewrite)), and last deletes spent captcha answers past their day, moderators' sign-ins that have ended and their decisions older than 180 days; per-client cooldowns limit new threads, replies, uploads, and reports, a refusal budget limits how many posts a client may have sent back, and they and the captcha's challenge count forget each address within a minute of its cooldown or its count's minute ending while the process has CPU between requests (see Flood control for an idle Cloud Run instance) |
@@ -1347,8 +1418,8 @@ The JSON API (`-d '{"body":"…"}'`) still works for text-only posts.
 
 The UI is a few files served from the Go binary — `index.html`, `app.css` and `app.js` in
 `internal/app/web/`, with `compose.js` and `compose.css` for the page the Post button
-opens and `reveal.js` and `reveal.css` for the mutual reveal — with no build step and no
-framework, plus a vendored highlight.js and KaTeX, each fetched only when a post that
+opens, `communities.js` for what a university's community says besides, and `reveal.js`
+and `reveal.css` for the mutual reveal — with no build step and no framework, plus a vendored highlight.js and KaTeX, each fetched only when a post that
 needs it is on screen, and ALTCHA's PBKDF2 worker, started only by something done in or
 to a form that needs it (see [Captcha](#captcha)), never when a page is drawn. `app.js`
 renders the JSON API into
@@ -1356,7 +1427,7 @@ routes that mirror it (`/`, `/{slug}/`, `/{slug}/catalog`, `/{slug}/archive`,
 `/{slug}/thread/{no}`), so every view is a shareable link and the back button works.
 `/{slug}/post/{no}` names a post by number alone: it asks the server which thread the
 post is in and replaces itself with that thread, scrolled to the post, so Back does not
-land on it twice. Institution boards are stored as `u-{name}` and live at `/u/{name}/`,
+land on it twice. University communities are stored as `u-{name}` and live at `/u/{name}/`,
 with the same routes beneath. The top-level words kept for pages — `post`, `verify`,
 `mod`, `u`, `rules`, `faq`, `legal`, `terms`, `privacy`, `dmca`, `report`, `archive`,
 `safety`, and the server's own `api`, `media`, `healthz`, and `lib` — are never read as
@@ -1412,7 +1483,7 @@ page](#the-moderators-page)).
 - **Post markup**, rendered at display time from the text as typed:
   - `>text` is greentext; `>>123` links to a post on the same board and adds a backlink.
   - `>>>/math/` links to a board, `>>>/math/123` to a post on it, and `>>>/u/iitb/123` to
-    one on an institution board.
+    one in a university's community.
   - `[spoiler]…[/spoiler]` is a bar until hovered, focused, or tapped; a screen reader
     hears "hidden spoiler" until the reader activates it, and catalog and archive
     excerpts show the word, not the text.
@@ -1442,7 +1513,10 @@ page](#the-moderators-page)).
   topics that match (`/ma`, `#comp`), and Enter, Tab, the arrow keys or a tap picks one
   without leaving the sentence. A topic at the very start of the message is taken as its
   address and comes out of the text; one inside a sentence stays in it, and chooses only
-  when nothing is chosen yet. A post is never sent to a topic its writer did not choose:
+  when nothing is chosen yet. While there are [university
+  communities](#university-communities) that take posts, they are in the row after the
+  topics, and typing `@` narrows it to those (`@mi`, `@mit`). Nobody is told that they or
+  their university were named. A post is never sent to a topic its writer did not choose:
   with none, the form asks. A board's own rules show above the button once it is chosen.
   Subject, name and image are folded under one line, open when the browser remembers a
   name. On `/post` the header's button sends what is written; on any other page with
@@ -2041,7 +2115,7 @@ that overwrites the header with just the peer address each count as one entry.
 | `GET` | `/healthz` | Liveness plus a database ping |
 | `GET` | `/api/site` | Site settings — `{"uploads","max_upload_bytes","captcha","reveals"}`: whether posts may carry an image, the largest one taken, whether posts and reports need a captcha answer, and whether the mutual reveal is on. The same answer for every caller; it reads nothing from the request |
 | `GET` | `/api/captcha` | A captcha challenge — `{"parameters","signature"}`, ALTCHA's format; `404` when the captcha is off, `429` past 300 a minute from one address. See [Captcha](#captcha) |
-| `GET` | `/api/boards` | All boards |
+| `GET` | `/api/boards` | All boards — `{"boards","communities"}`: those about a subject, and apart from them the [university communities](#university-communities) that are not off, each with `"community": {"full_name","aliases","closed"}` |
 | `GET` | `/api/boards/{slug}` | One board and its limits |
 | `GET` | `/api/boards/{slug}/threads?page=N` | Index page: opening post and last replies per thread |
 | `POST` | `/api/boards/{slug}/threads` | Create a thread — `{"subject","name","body","badge","spoiler","support_seen","captcha"}` |
@@ -2207,6 +2281,9 @@ own](#the-moderators-page). Bans are still to come.
 | --- | --- | --- |
 | `POST` | `/api/boards` | Create a board — `{"slug","name","description","rules","bump_limit","thread_limit","image_limit","archive_days"}` |
 | `PATCH` | `/api/boards/{slug}` | Update a board's settings; every field is optional |
+| `GET` | `/api/communities` | Every university on the checked list, with its number to ring, its own switch and what readers find — `{"state","indexed","communities"}` |
+| `PATCH` | `/api/communities` | The switch over [all of them](#opening-and-closing-one) — `{"state","indexed"}`, either or both |
+| `PATCH` | `/api/communities/{name}` | One community's own switch — `{"state"}`: `open`, `closed` or `off` |
 | `POST` | `/api/boards/{slug}/threads/{no}/sticky` | Pin a thread to the top of its board |
 | `POST` | `/api/boards/{slug}/threads/{no}/unsticky` | Unpin it |
 | `POST` | `/api/boards/{slug}/threads/{no}/lock` | Refuse further replies |
@@ -2353,7 +2430,8 @@ that is not signed in.
 
 The page shows held and reported posts in one list, those that can least wait
 first, each as plain text with why it is there and what the rules say to do
-about that. It asks once more before anything is decided. Where a threat could
+about that. A post from a [university's community](#university-communities) also
+has the number of that university's campus security (`"campus"` in the lists). It asks once more before anything is decided. Where a threat could
 be real, or somebody may really be after a child, a held post is left where it
 is, since no reader can see it there, and one that readers can see is taken down
 first; either way the moderator tells whoever sent the link straight away, with
@@ -2386,8 +2464,11 @@ and not a first path segment that already means something else: the server's
 own routes (`api`, `media`, `healthz`, and `lib` for the UI's libraries), the
 UI's pages (`verify`, `mod`, `rules`, `faq`, `legal`, `terms`, `privacy`,
 `dmca`, `report`, `archive`, `safety`), or `u`. It is normalised before use, so `/CompSci/` and `/compsci/`
-cannot both exist. An institution board is stored as `u-<name>` — `u-iitb` — and the UI
-shows it at `/u/iitb/`; the API always addresses it by the stored slug. Everything but the slug is optional: the name falls back to the
+cannot both exist. A slug that starts with `u-` is refused too: that is a
+[university's community](#university-communities), stored as `u-iitb` and shown
+at `/u/iitb/`, and only the checked list has those. `PATCH` changes a
+community's settings like any board's, but not its name. Everything but the slug
+is optional: the name falls back to the
 slug, the limits to the schema defaults (a bump limit of 300, a thread limit of
 100, an image limit of 150, and 7 days in the archive), and the rules to none. A
 duplicate slug answers `409`.

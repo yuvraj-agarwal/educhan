@@ -11,15 +11,10 @@
 # lists the held posts, where they approve or reject each one and can do nothing
 # else (deploy/README.md section 2.12).
 #
-# The script reads the key from Secret Manager and asks the site, at the address
-# visitors use: a link and a sign-in are good for the host they were made on and
-# no other. That is the domain first-deploy.sh put the site on or, without one,
-# the service's run.app address, which it looks for in REGION (asia-south1
-# unless that is set).
-#
-# The key and a link let in whoever has them. So they go from program to program
-# through pipes, never as an argument, which any process on the machine can read,
-# nor as <<<, which some versions of bash put in a file.
+# deploy/site.sh finds the site and reads the key. A link and a sign-in are good for
+# the host they were made on and no other, so the site is asked at the address
+# visitors use. A link lets in whoever has it, as the key does, so both go from
+# program to program through pipes, never as an argument.
 set -euo pipefail
 
 usage() {
@@ -42,11 +37,6 @@ case "$ACTION" in
   list | log) [[ -z "$NAME" ]] || usage ;;
   *) usage ;;
 esac
-
-die() {
-  printf '%s\n' "$@" >&2
-  exit 1
-}
 
 # What turns a name into a request, and an answer into lines to read. The answer
 # comes in on stdin.
@@ -146,57 +136,9 @@ else:
 PY
 program() { python3 -I -c "$PROGRAM" "$1" "$SITE" "$NAME"; }
 
-NO_ADDRESS="Could not find out the site's address (the error is above)."
-SITE=""
-APIS="$(gcloud services list --enabled --project="$PROJECT_ID" --format='value(config.name)' </dev/null)" ||
-  die "$NO_ADDRESS"
-if [[ $'\n'"$APIS"$'\n' == *$'\n'compute.googleapis.com$'\n'* ]]; then
-  # Each certificate with the name it is for. While the site's own is being
-  # replaced (section 2.10), the www. one still says which domain that is.
-  # Without the setting, gcloud takes a list that Google refuses for an empty one.
-  CERTIFICATES="$(CLOUDSDK_COMPUTE_ALLOW_PARTIAL_ERROR=false \
-    gcloud compute ssl-certificates list --global --project="$PROJECT_ID" \
-    --format='value(name,managed.domains.list())' </dev/null)" || die "$NO_ADDRESS"
-  SITE="$(awk '
-    $1 == "educhan-cert" { split($2, names, ","); own = names[1] }
-    $1 == "educhan-cert-www" { split($2, names, ","); www = names[1]; sub(/^www[.]/, "", www) }
-    END { if (own != "") print "https://" own; else if (www != "") print "https://" www }' <<<"$CERTIFICATES")"
-fi
-if [[ -z "$SITE" ]]; then
-  SITE="$(gcloud run services describe educhan --region="$REGION" --project="$PROJECT_ID" \
-    --format='value(status.url)' </dev/null)" || die "$NO_ADDRESS"
-fi
-
-KEY="$(gcloud secrets versions access latest --secret=educhan-mod-key --project="$PROJECT_ID" </dev/null)" ||
-  die "Could not read the moderation key, the secret educhan-mod-key in project ${PROJECT_ID}" \
-    "(the error is above)."
-
-# ask PATH [CURL OPTION...] sends the site one request with the key, and leaves
-# the answer in ANSWER and its status in STATUS.
-ask() {
-  local path="$1"
-  shift
-  ANSWER="$(printf 'X-Mod-Key: %s\n' "$KEY" |
-    curl -sS --max-time 60 -H @- -w '\n%{http_code}' "$@" "${SITE}${path}")" ||
-    die "${SITE} did not answer (the error is above)."
-  STATUS="${ANSWER##*$'\n'}"
-  ANSWER="${ANSWER%$'\n'*}"
-}
-
-# answered stops the script unless the last request was granted.
-answered() {
-  local reason
-  case "$STATUS" in
-    200 | 201) return ;;
-    403) die "The site did not take the moderation key. If it was changed in Secret Manager, run" \
-      "deploy/first-deploy.sh again, which gives the site the new one." ;;
-    404) die "${SITE} has no page for moderators: it runs an older release than this script." \
-      "Ship the newest, and then try again:" "" \
-      "  git pull && bash deploy/first-deploy.sh ${PROJECT_ID}" ;;
-  esac
-  reason="$(printf '%s' "$ANSWER" | program error 2>/dev/null)" || reason="no reason given"
-  die "${SITE} answered ${STATUS}: ${reason}"
-}
+WITHOUT_IT="has no page for moderators"
+# shellcheck source=deploy/site.sh
+source "${BASH_SOURCE[0]%/*}/site.sh"
 
 case "$ACTION" in
   add)

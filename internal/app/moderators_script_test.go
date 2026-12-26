@@ -27,10 +27,11 @@ import (
 // of their own, and a stand-in for gcloud, which answers with what is in the
 // folder's "gcloud".
 type operator struct {
-	t    *testing.T
-	dir  string
-	bash string
-	env  []string
+	t      *testing.T
+	dir    string
+	bash   string
+	env    []string
+	script string
 }
 
 // gcloudStandIn knows the commands the script may give gcloud, and no others,
@@ -59,7 +60,7 @@ while IFS= read -r line || [ -n "$line" ]; do printf '%s\n' "$line"; done <"$OPE
 // it has no domain.
 func newOperator(t *testing.T, url string) *operator {
 	t.Helper()
-	o := &operator{t: t, dir: t.TempDir()}
+	o := &operator{t: t, dir: t.TempDir(), script: "moderators.sh"}
 	o.env = []string{
 		"PATH=" + filepath.Join(o.dir, "bin"),
 		"HOME=" + filepath.Join(o.dir, "home"),
@@ -79,7 +80,7 @@ func newOperator(t *testing.T, url string) *operator {
 	for _, program := range []string{"bash", "awk", "curl", "python3"} {
 		real, err := exec.LookPath(program)
 		if err != nil {
-			t.Skipf("deploy/moderators.sh needs %s: %v", program, err)
+			t.Skipf("the scripts need %s: %v", program, err)
 		}
 		if program == "bash" {
 			o.bash = real
@@ -88,7 +89,9 @@ func newOperator(t *testing.T, url string) *operator {
 		o.write("bin/"+program, fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"%s $*\" >>\"$OPERATOR/programs\"\nexec '%s' \"$@\"\n", program, real))
 	}
 	o.write("bin/gcloud", gcloudStandIn)
-	o.write("moderators.sh", repositoryFile(t, "deploy/moderators.sh"))
+	for _, script := range []string{"moderators.sh", "communities.sh", "site.sh"} {
+		o.write(script, repositoryFile(t, "deploy/"+script))
+	}
 	o.write("gcloud/services", "logging.googleapis.com\nrun.googleapis.com\n")
 	o.write("gcloud/url", url+"\n")
 	o.write("gcloud/key", testModKey+"\n")
@@ -120,11 +123,11 @@ func (o *operator) programs() string {
 	return string(ran)
 }
 
-// run is "bash deploy/moderators.sh" with these arguments, all it wrote, and
-// how it ended.
+// run is "bash deploy/moderators.sh", or another script the operator has turned
+// to, with these arguments, all it wrote, and how it ended.
 func (o *operator) run(args ...string) (stdout, stderr string, code int) {
 	o.t.Helper()
-	cmd := exec.Command(o.bash, append([]string{filepath.Join(o.dir, "moderators.sh")}, args...)...)
+	cmd := exec.Command(o.bash, append([]string{filepath.Join(o.dir, o.script)}, args...)...)
 	cmd.Dir, cmd.Env = filepath.Join(o.dir, "home"), o.env
 	var out, errs strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errs
@@ -141,7 +144,7 @@ func (o *operator) does(args ...string) string {
 	o.t.Helper()
 	stdout, stderr, code := o.run(append([]string{"the-project"}, args...)...)
 	if code != 0 || stderr != "" {
-		o.t.Fatalf("moderators.sh the-project %q ended with %d and complained:\n%s\nIt said:\n%s", args, code, stderr, stdout)
+		o.t.Fatalf("%s the-project %q ended with %d and complained:\n%s\nIt said:\n%s", o.script, args, code, stderr, stdout)
 	}
 	return stdout
 }
@@ -182,8 +185,8 @@ func lineWith(t *testing.T, said, name string) string {
 }
 
 func TestTheModeratorsScriptTakesAVolunteerInAndOut(t *testing.T) {
-	h := modServer(t)
-	h.addBoard("general", "u-iitb")
+	h := communityServer(t, "iitb")
+	h.addBoard("general")
 	o := newOperator(t, h.base)
 
 	if said := o.does("list"); !strings.Contains(said, "no moderators") {

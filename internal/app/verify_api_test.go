@@ -1007,7 +1007,10 @@ func TestEveryTableHasItsColumnsPinned(t *testing.T) {
 		"captcha_spent": {"expires_at", "signature_hash"},
 		// Board settings, nothing about posters.
 		"boards": {"archive_days", "bump_limit", "created_at", "description", "id",
-			"image_limit", "name", "next_post_no", "reveals", "rules", "slug", "sort_order", "thread_limit"},
+			"image_limit", "name", "next_post_no", "reveals", "rules", "slug", "sort_order", "state", "thread_limit"},
+		// The one switch over every university's community: open, closed or
+		// off, and whether search engines may list them.
+		"community_switch": {"id", "indexed", "state"},
 		// Somebody open to a mutual reveal in a thread, or asking for one. A
 		// person is the ID their badged posts already show there; nothing
 		// points at a credential, an address or a post.
