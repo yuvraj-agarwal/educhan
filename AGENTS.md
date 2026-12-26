@@ -69,7 +69,8 @@ badges are implemented. Bans are not.
   - `migrate.go` + `migrations/*.sql` — versioned migrations.
   - `web/` — the embedded single-page UI (`index.html`, `app.css`, `app.js`,
     `compose.js` with `compose.css` for the posting page's choice of topic,
-    `communities.js` for what a university's community says besides, and `reveal.js` with `reveal.css` for the mutual reveal), the moderators' page
+    `communities.js` for what a university's community says besides, and `reveal.js`
+    with `reveal.css` for the mutual reveal), the moderators' page
     (`mod.html`, `mod.css`, `mod.js`), plus third-party browser builds under `web/lib/`
     (highlight.js, KaTeX, ALTCHA's PBKDF2 worker).
 - `internal/media` — image validation, thumbnailing, and the blob-storage interface with
