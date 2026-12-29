@@ -199,12 +199,14 @@
               <th scope="row">Posts a moderator removed or didn't let through</th>
               <td>Hidden from everyone else from that moment. For 14 days any moderator can put them
                 back. After that only the person who runs educhan can. They are deleted for good
-                after 180 days.</td>
+                after 180 days. If the post that opened a thread is removed, every reply in the
+                thread is hidden and kept with it.</td>
             </tr>
             <tr data-tables="legal_holds">
               <th scope="row">Posts that the police or a court may need, and a mark that keeps
                 them</th>
-              <td>Until they no longer need the post. Then the times above count again.</td>
+              <td>Until they no longer need the post. The rest of its thread is kept with it. Then the
+                times above count again.</td>
             </tr>
             <tr data-tables="reports">
               <th scope="row">Reports: which post, the reason picked, how many times, and since when it
@@ -260,9 +262,9 @@
                 about a week. Both are deleted in the next nightly clean-up. The rest is deleted with
                 the thread.</td>
             </tr>
-            <tr data-tables="boards vacuum_probe">
-              <th scope="row">The list of boards, and an empty table used to test the nightly
-                clean-up</th>
+            <tr data-tables="boards community_switch vacuum_probe">
+              <th scope="row">The list of boards and their settings, and an empty table used to test
+                the nightly clean-up</th>
               <td>As long as the site runs. They say nothing about you.</td>
             </tr>
             <tr>
@@ -278,8 +280,8 @@
           </tbody>
         </table>
         <p>We keep something for longer only when a law, a court or the police require it, for
-          example as evidence of a crime. We keep only what they need, and we delete it when they no
-          longer need it.</p>
+          example as evidence of a crime. That is the post they need and the thread around it, and
+          we delete both when they no longer need them.</p>
         <p>The <a href="/faq#faq-anonymity">FAQ</a> says more about how anonymous you are, and what
           a badge can give away.</p>
       </section>

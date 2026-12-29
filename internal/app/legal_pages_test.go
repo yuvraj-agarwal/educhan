@@ -114,8 +114,15 @@ func TestEveryPageLinksToTheLegalPages(t *testing.T) {
 	if !strings.Contains(script, "if (!isInternalLink(anchor) || STATIC_PATHS.has(anchor.pathname)) {") {
 		t.Error("the click handler no longer leaves links to STATIC_PATHS to the browser")
 	}
+	// The age screen makes the footer under it impossible to reach, and somebody
+	// with a complaint should not have to answer it first.
+	for _, href := range []string{"/privacy", "/contact"} {
+		if !strings.Contains(jsFunction(t, script, "ageQuestionHTML"), `<a href="`+href+`">`) {
+			t.Errorf("the age screen's question does not link to %s", href)
+		}
+	}
 	if !strings.Contains(jsFunction(t, script, "ageAgreeHTML"), `<a href="/privacy">`) {
-		t.Error("the age screen's first page does not link to the privacy policy")
+		t.Error("the age screen's last step does not link to the privacy policy")
 	}
 }
 

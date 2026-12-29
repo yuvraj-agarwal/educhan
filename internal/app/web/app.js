@@ -4176,7 +4176,8 @@ function ageFrom(month, year, now = new Date()) {
 // The selects have no name and the form submits to the dialog, so even with
 // the handler gone there is nothing for the browser to send anywhere.
 // Autocomplete is off so the browser does not offer to remember a birth date
-// the site itself refuses to keep.
+// the site itself refuses to keep. The footer cannot be reached while the screen
+// is up, so the two documents that everybody may read are linked here as well.
 function ageQuestionHTML() {
   const thisYear = new Date().getFullYear();
   const months = MONTHS.map((name, i) => `<option value="${i + 1}">${name}</option>`).join("");
@@ -4206,6 +4207,8 @@ function ageQuestionHTML() {
       <div class="actions">
         <button class="btn primary" type="submit">Next</button>
       </div>
+      <p class="age-note">Here about a post? You can <a href="/contact">write to us</a> without
+        answering. The <a href="/privacy">privacy policy</a> says what we keep.</p>
     </form>`;
 }
 
