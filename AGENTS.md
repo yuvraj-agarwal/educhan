@@ -88,9 +88,9 @@ badges are implemented. Bans are not.
   uploads, the Cloud Run service definition (`deploy/cloudrun/service.yaml`), and three
   scripts for whoever runs the site: `deploy/first-deploy.sh` deploys it and every
   update, `deploy/moderators.sh` adds, lists and removes its volunteer moderators, and
-  `deploy/communities.sh` opens, closes and hides its university communities. The last two
-  share `deploy/site.sh`, which finds the site and reads the key without showing it. All
-  documented in `deploy/README.md`.
+  hides, marks or deletes a post by its address, and `deploy/communities.sh` opens, closes
+  and hides its university communities. The last two share `deploy/site.sh`, which finds
+  the site and reads the key without showing it. All documented in `deploy/README.md`.
 - `.cursor/` — Cloud Agent environment (`environment.json` + `scripts/`).
 
 ## Canonical commands
@@ -2198,6 +2198,17 @@ curl -s -X POST localhost:8080/api/moderators -H 'X-Mod-Key: dev-mod-key' \
   (`403 thread is archived`), because nothing brings a thread back from the archive and
   a sticky that answered success would not keep it out of the sweep
   (`TestArchivedThreadsCannotBeStickiedOrLocked`).
+- **The privacy policy and the contact page** are `/privacy` and `/contact`
+  (`web/privacy.html`, `web/contact.html`): documents of their own, with no script, so
+  that anyone can read them with JavaScript off and before the age screen is answered.
+  `staticPages` in `web.go` serves them and `STATIC_PATHS` in `app.js` leaves links to
+  them to the browser. **The policy says what the code does, so the two change in the
+  same commit.** A new database table, `educhan:` storage key or cookie needs a row or a
+  mention there, and `legal_pages_test.go` fails without it. No test sees the rest: a new
+  line in the log, a column that says more about a poster, something kept for longer, or
+  another company that handles data. Those need the policy changed just the same. The
+  times on the contact page are the ones India's IT Rules set (rule 3), so don't lengthen
+  one.
 - **Routes.** The UI reads any first path segment it does not recognise as a board's
   slug, so `reservedBoardSlugs` in `boards.go` holds every first segment that means
   something else — the server's own routes, `lib` (the vendored libraries), the UI's

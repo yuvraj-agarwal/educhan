@@ -3,7 +3,7 @@
 #
 #   bash deploy/first-deploy.sh PROJECT_ID [REGION]
 #   DOMAIN=example.org bash deploy/first-deploy.sh PROJECT_ID [REGION]
-#   ALERT_EMAILS=you@example.com bash deploy/first-deploy.sh PROJECT_ID [REGION]
+#   ALERT_EMAILS=YOUR_ADDRESS bash deploy/first-deploy.sh PROJECT_ID [REGION]
 #
 # REGION defaults to asia-south1. The script follows deploy/README.md section 2
 # step by step and is safe to re-run: everything it creates is checked for
@@ -22,9 +22,9 @@
 #
 # Google can limit a project to no Cloud Armor policy at all. A run with DOMAIN
 # then stops before it makes anything, unless it has ALLOW_NO_ARMOR=1 as well:
-# that one builds the rest of the load balancer, warns that nothing limits how
-# many requests one address can make, and leaves the flood limit to the first
-# later run that finds an allowance for it.
+# that one builds the rest of the load balancer, warns that only the app itself
+# limits how many requests one address can make, and leaves Cloud Armor's limit
+# to the first later run that finds an allowance for it.
 #
 # With ALERT_EMAILS it also has Google Cloud send an email when the content rules
 # hold a post for a moderator, when a reader's report is urgent (deploy/README.md
@@ -59,7 +59,7 @@ REGION="${2:-${REGION:-asia-south1}}"
 MIN_INSTANCES="${MIN_INSTANCES:-1}"
 DOMAIN="${DOMAIN:-}"
 # Requests a minute from one address before Cloud Armor answers 429. Unset,
-# the rule is made with 1200 where the policy has none, and a rule that is
+# the rule is made with 3000 where the policy has none, and a rule that is
 # there is left exactly as it stands. Set, every part of the rule is set again,
 # with this limit.
 EDGE_RATE="${EDGE_RATE:-}"
@@ -89,7 +89,7 @@ if [[ -n "$DOMAIN" ]] && ! matches "$DOMAIN" '^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)
 fi
 # From 1 to 1000000, the largest count that a Cloud Armor throttle rule takes.
 if [[ -n "$EDGE_RATE" ]] && ! { matches "$EDGE_RATE" '^[1-9][0-9]{0,6}$' && ((EDGE_RATE <= 1000000)); }; then
-  echo "EDGE_RATE must be a whole number of requests a minute, from 1 to 1000000, such as 1200 (not ${EDGE_RATE})." >&2
+  echo "EDGE_RATE must be a whole number of requests a minute, from 1 to 1000000, such as 3000 (not ${EDGE_RATE})." >&2
   exit 2
 fi
 if [[ -n "$ALLOW_NO_ARMOR" && "$ALLOW_NO_ARMOR" != 1 ]]; then
@@ -99,8 +99,17 @@ fi
 # At most 16, as many as one alert can write to.
 email='[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]*'
 if [[ -n "$ALERT_EMAILS" ]] && ! matches "$ALERT_EMAILS" "^${email}(,${email}){0,15}\$"; then
-  echo "ALERT_EMAILS must be one email address, or up to 16 with a comma and no space between them," >&2
-  echo "such as you@example.com,friend@example.com (not ${ALERT_EMAILS})." >&2
+  echo "ALERT_EMAILS must be one email address, or up to 16 with a comma and no space" >&2
+  echo "between them (not ${ALERT_EMAILS})." >&2
+  exit 2
+fi
+# The names that are kept for examples (RFC 2606), which a command copied from
+# somewhere may still have in it. Nobody reads mail there, so the alerts would be
+# made and reach no one, and nothing would say so.
+placeholder="$(tr ',' '\n' <<<"$ALERT_EMAILS" | grep -iE '[@.]example([.](com|net|org))?$' | head -n 1 || true)"
+if [[ -n "$placeholder" ]]; then
+  echo "ALERT_EMAILS has ${placeholder}, an example, where nobody reads mail. Put the" >&2
+  echo "address there that the alerts are to reach." >&2
   exit 2
 fi
 
@@ -533,8 +542,8 @@ some days, and where the page refuses, its sales team is the one to ask
 
 Then run this script again. With ALLOW_NO_ARMOR=1 it builds the load balancer
 without Cloud Armor meanwhile, and a later run adds that once it can. Until
-then nothing limits how many requests one address can make: read what that
-means in deploy/README.md section 2.10 first.
+then only the app itself limits how many requests one address can make: read
+what that means in deploy/README.md section 2.10 first.
 EOF
     stop_at_limits
   elif [[ -n "$NO_ARMOR" && -n "$EDGE_RATE" ]]; then
@@ -1045,9 +1054,11 @@ EOF
 
 # when_flooded: for the policy that goes by what Cloud Run counts every minute,
 # the requests that reach the service and the bytes that it sends out. Either is
-# enough. 7,500 requests in five minutes are 25 a second: more than Cloud Armor's
-# limit lets one address make, and less than the smallest database can answer. 1
-# GiB in ten minutes costs a little under a dollar an hour.
+# enough. 7,500 requests in five minutes are 25 a second: more pages than one
+# instance of the app gives one address (EDUCHAN_REQUEST_LIMIT), and fewer than the
+# smallest database can answer. Those that the app refuses count as well, because
+# Cloud Run bills them all the same. 1 GiB in ten minutes costs a little under a
+# dollar an hour.
 #
 # The email comes at once, and then every hour for as long as the flood goes on.
 # A condition has to hold for a minute (duration), because only with such a wait
@@ -1160,16 +1171,20 @@ EOF
 Far more traffic than usual is reaching educhan: more than 7,500 requests in
 five minutes, or more than 1 GiB sent out in ten.
 
-It can be a crowd, because somebody shared a link. Or it can be one person with
-a script. That makes every page slow, and it costs money for as long as it goes
-on: about \$5 an hour from a fast home line, and ten times that from a rented
-server.
+It can be a crowd, because somebody shared a link. Pages may be slow until they
+have gone, and nothing is lost.
+
+Or it can be somebody with a script. The app refuses most of what one address
+asks for, so readers may notice nothing. But it costs money for as long as it
+goes on: about \$0.50 for every million requests, refused ones too, and about
+\$0.13 for every GiB sent out.
 
 How to tell which of the two it is, and what to do:
 https://github.com/yuvraj-agarwal/educhan/blob/main/deploy/README.md#213-when-the-site-is-flooded
 
-To stop a script at once, close the site. Open https://shell.cloud.google.com
-and paste this line. It takes about a minute, and no post is lost:
+If pages no longer load, or it costs more than you want to pay, close the site.
+Open https://shell.cloud.google.com and paste this line. It takes about a
+minute, and no post is lost:
 
     gcloud run services update ${SERVICE} --project ${PROJECT_ID} --region ${REGION} --ingress internal
 
@@ -1279,9 +1294,12 @@ EOF
   # Cloud Armor's one rule: a flood limit per address, on every request. It
   # uses the visitor's address for the count and writes no log entry of its
   # own: what it decides goes in the load balancer's request log, which is off
-  # (below). The limit is generous on purpose: a campus, or a mobile network's
-  # shared IPv4 address, puts many readers behind one address, and the app's
-  # own cooldowns limit posting.
+  # (below). The app has a limit for each address too (EDUCHAN_REQUEST_LIMIT),
+  # and that one goes by what a request costs to answer. This one counts every
+  # request alike, and refuses it before it reaches the app. So it has to be the
+  # higher of the two: a campus puts many readers behind one address, and a class
+  # of 200 opening the site together makes 2,400 requests, mostly for small files
+  # (edge_rate_test.go).
   armor_quota_hint() {
     cat >&2 <<EOF
 
@@ -1336,7 +1354,7 @@ EOF
     if grep -qx 1000 <<<"${rule_priorities//;/$'\n'}"; then
       rule_there=1
     fi
-    rate="${EDGE_RATE:-1200}"
+    rate="${EDGE_RATE:-3000}"
     rule_flags=(
       --security-policy "$EDGE_POLICY"
       --description "At most ${rate} requests a minute from one address"
@@ -1954,13 +1972,15 @@ further up."
 WARNING: nothing in front of this site limits how many requests one address can
 make. ${why_no_armor}
 
-So one person can slow the site for everyone and run up what it costs. Closing
-the site stops that:
+The app itself refuses what one address asks past a limit of its own, so one
+person with a script can hardly slow the site for everyone. But each request
+still reaches the app and costs a little, and a flood from many addresses gets
+past that limit. Closing the site stops both:
 
   gcloud run services update ${SERVICE} --project ${PROJECT_ID} --region ${REGION} --ingress internal
 
-deploy/README.md section 2.13 says how to open it again, and how to have an
-email tell you when a flood begins.
+deploy/README.md section 2.13 says when to do that, how to open the site again,
+and how to have an email tell you when a flood begins.
 
 To have the limit, ask Google for 1 policy and 2 rules. The next run of this
 script after that adds it by itself:
@@ -1992,7 +2012,7 @@ the script leaves a rule that is already there alone. As it stands:
 ${ARMOR_NOTE}
 
 To put the script's own rule back, run it once with EDGE_RATE, such as
-EDGE_RATE=1200 for 1200 requests a minute from one address.
+EDGE_RATE=3000 for 3000 requests a minute from one address.
 EOF
 fi
 if [[ -n "$SPARE_CERTS" ]]; then

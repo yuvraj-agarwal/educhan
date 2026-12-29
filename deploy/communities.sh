@@ -43,11 +43,11 @@ case "$ACTION" in
 esac
 
 # What turns an action into a request, and an answer into lines to read. The answer
-# comes in on stdin.
+# comes in on stdin, and "again" is how to run this script once more.
 IFS= read -r -d '' PROGRAM <<'PY' || true
 import json, os, sys
 
-task, site, name, project = (os.fsencode(arg).decode() for arg in sys.argv[1:5])
+task, site, name, again = (os.fsencode(arg).decode() for arg in sys.argv[1:5])
 sys.stdout.reconfigure(encoding="utf-8")
 sys.stderr.reconfigure(encoding="utf-8")
 
@@ -75,7 +75,7 @@ def list_(answer):
     waiting = [c for c in communities if c["state"] == "open"]
     if everything == "off" and waiting:
         print("\nNobody can find any of them while the switch for all of them is off. To turn it on:")
-        print(f"  bash deploy/communities.sh {project} open all")
+        print(f"  {again} open all")
 
 
 def find(answer):
@@ -94,11 +94,13 @@ try:
 except (KeyError, TypeError, ValueError):
     sys.exit(f"{site} gave an answer that is not educhan's.")
 PY
-program() { python3 -I -c "$PROGRAM" "$1" "$SITE" "$NAME" "$PROJECT_ID"; }
+program() { python3 -I -c "$PROGRAM" "$1" "$SITE" "$NAME" "${RUN} deploy/communities.sh ${PROJECT_ID}"; }
 
 WITHOUT_IT="has no university communities"
+HERE="${BASH_SOURCE[0]%/*}"
+[[ "$HERE" != "${BASH_SOURCE[0]}" ]] || HERE=.
 # shellcheck source=deploy/site.sh
-source "${BASH_SOURCE[0]%/*}/site.sh"
+source "${HERE}/site.sh"
 
 # change PATH SETTING VALUE sets one switch. The answer lists them all.
 change() { ask "$1" -X PATCH -H 'Content-Type: application/json' -d "{\"$2\":$3}"; }

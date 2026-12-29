@@ -89,11 +89,35 @@ func TestTheCommunitiesScriptRefusesWhatItCannotDo(t *testing.T) {
 		t.Errorf("readers find %v", h.shown())
 	}
 
-	older := httptest.NewServer(http.NotFoundHandler())
+	older := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "unknown endpoint")
+	}))
 	defer older.Close()
 	o = newOperator(t, older.URL)
 	o.script = "communities.sh"
-	if _, stderr, code := o.run("the-project", "list"); code != 1 || !strings.Contains(stderr, "has no university communities: it runs an older release") {
+	o.env = append(o.env, "SITE_REGION=europe-west1", "REGION=europe-west1")
+	if _, stderr, code := o.run("the-project", "list"); code != 1 ||
+		!strings.Contains(stderr, "has no university communities: it runs an older release") ||
+		!strings.Contains(stderr, "\n  git pull && REGION=europe-west1 bash deploy/first-deploy.sh the-project\n") {
 		t.Errorf("a site from before communities: ended with %d:\n%s", code, stderr)
+	}
+
+	// Google answers for a site that is closed, and knows nothing of releases.
+	closed := httptest.NewServer(http.NotFoundHandler())
+	defer closed.Close()
+	o.write("gcloud/url", closed.URL+"\n")
+	if _, stderr, code := o.run("the-project", "list"); code != 1 || !strings.Contains(stderr, "the site is closed") || strings.Contains(stderr, "older") {
+		t.Errorf("a site that is closed: ended with %d:\n%s", code, stderr)
+	}
+}
+
+// The command that turns all of them on is good for a site in any region.
+func TestTheCommunitiesScriptNamesTheRegion(t *testing.T) {
+	h := modServer(t)
+	o := newOperator(t, h.base)
+	o.script = "communities.sh"
+	o.env = append(o.env, "SITE_REGION=europe-west1", "REGION=europe-west1")
+	if said := o.does("open", "mit"); !strings.Contains(said, "\n  REGION=europe-west1 bash deploy/communities.sh the-project open all\n") {
+		t.Errorf("opening one community of a site in europe-west1 said:\n%s", said)
 	}
 }

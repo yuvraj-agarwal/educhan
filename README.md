@@ -1,36 +1,91 @@
 # educhan
 
-**Anonymous imageboard for students**
+**Anonymous imageboard for students.** Ask about courses, exams, admissions and careers without an account.
 
-educhan is a fast, high-signal imageboard designed for students, researchers, and academic communities. It combines classic anonymous discussion with optional institutional verification, creating a space for authentic conversations about courses, exams, admissions, careers, and student life.
+[![CI](https://github.com/yuvraj-agarwal/educhan/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yuvraj-agarwal/educhan/actions/workflows/ci.yml)
 
-## Core Features
+> [!NOTE]
+> educhan is a working prototype and has not launched yet. You can [run it on your own machine](#quick-start) today. See [what works and what is switched off](#current-status).
 
-- **Verified Anonymity** — Students aged 18 and over can optionally verify institutional email domains (`.ac.in`, `.edu`, etc.) to receive a badge naming the institution, never the person. No mail is sent yet: the only mail sender in the repository is a development one, which prints the code and the address to the server's stdout and needs `EDUCHAN_MAIL_DEV=1`, and the deploy script leaves verification switched off
-- **Mutual reveal** — Two badge holders in a thread can agree to show each other, and nobody else, the name they go by, beside the institution on their badges. No contact details are shown. It is off unless a server switches it on, and it needs verification, so it waits for a real mail sender too (see [The mutual reveal](#the-mutual-reveal))
-- **Imageboard-native experience** — Fast, ephemeral threads on topic boards, with no accounts
-- **University communities** — A board for one university, such as @MIT, that anyone can post in and the university has nothing to do with, as every page of it says. The universities there can be are a checked list of ten, and all of them are off until whoever runs the server opens them (see [University communities](#university-communities))
-- **Report button** — Every post can be reported to the moderators, for one of ten reasons and with nothing to type. Nothing about who reported it is stored or logged (see [Reports](#reports))
-- **One image per post** — JPEG, PNG, WebP or GIF; uploads are off unless a server switches them on
-- **Archive** — Threads that fall off a board stay readable in its archive for a while, then are deleted
-- **Google Cloud native** — Built for scalability and low operational overhead
+![A thread on the /math/ board. A student asks why the derivative of e^x is e^x, and the replies answer with a typeset equation, a short Python program and a quote.](docs/images/thread.png)
+
+## What it is
+
+Twenty boards, from `/math/` and `/law/` to `/exam/`, `/career/` and `/adv/`, open to anyone aged 13 and over. Press **Post**, write, and pick a topic.
+
+- **No accounts, profiles or private messages.** Your posts in a thread share an ID, and it is different in every other thread, so people can follow a conversation without following you around the site.
+- **Made for coursework.** Typeset maths, highlighted code, quote links, greentext and spoilers.
+- **Threads end.** A thread that stops getting replies sinks, moves to its board's archive, stays readable there for about a week and is then deleted.
+- **Opinions stay up.** The rules open with what a post is never taken down for, such as an unpopular opinion, being honestly wrong, or swearing. Then they list what isn't allowed, such as sexual content, threats, bullying and spam.
+- **People decide what comes down.** A post with contact details or an ID number goes back to its writer. One that looks like a threat, grooming or a push towards self-harm waits for a moderator. Every post has a **Report** button. The checks are word and number patterns, and [they miss plenty](#content-rules).
+
+## Privacy
+
+- **The server never writes an IP address to its database or its logs.** It holds addresses in memory, to limit how often anyone can ask for something. On Google Cloud, the deploy script also stops the request logs, which carry addresses, from being stored.
+- **Pages load nothing from other companies:** no analytics, no ads, no third-party scripts or fonts. The captcha is a puzzle that the browser solves by itself, and educhan sets and checks it.
+- **Reading and posting set no cookies.**
+- **Nothing about who sent a report is stored.**
+
+This has limits. What you write can give you away, the network you are on can see that you visit, and whoever runs a server can change what it records. The optional student badge has limits of its own: [The privacy property, exactly](#the-privacy-property-exactly) says what the stored data can and can't show.
 
 ## Current Status
 
-- Stage: working prototype; not launched yet
-- Domain: educhan.org (the site is not live there yet)
-- A deployment made with `deploy/first-deploy.sh` is text-only for now: the script leaves image uploads off because images are not yet scanned (see [Image attachments](#image-attachments)), and institutional verification off because there is no real mail sender yet (see [Email delivery](#email-delivery))
+Working prototype, not launched yet. The public site will be at educhan.org.
 
-The prototype in this repository implements the imageboard end to end: boards,
-anonymous posting with tripcodes and per-thread poster IDs, one image per post
-(switched off by default), a paginated board index, a catalog view, threads with
-quote links, optional institutional verification, a mutual reveal between badge
-holders (switched off by default), communities for ten universities (switched off
-until they are opened), a self-hosted proof-of-work captcha, content
-rules that send back posts with contact details or ID numbers and hold possible
-threats, self-harm encouragement and grooming cues for a moderator, a Report
-button on every post, a page where volunteer moderators decide about both, and
-key-authenticated moderation for the rest. Bans are not built yet.
+| Part | Today |
+| --- | --- |
+| Boards, threads, maths and code, catalog, archive | Works |
+| [Content rules](#content-rules), [reports](#reports) and [the moderators' page](#the-moderators-page) | Works |
+| [Captcha](#captcha) | Works once `EDUCHAN_CAPTCHA_SECRET` is set, which the deploy script does |
+| [Images](#image-attachments), one per post | Built, switched off: they aren't scanned or stripped of hidden details, such as location, yet |
+| [Student badge](#verified-anonymity), such as `[Verified: IIT Bombay]`, for students aged 18 and over | Built, switched off: there is no [real mail sender](#email-delivery) yet |
+| [Mutual reveal](#the-mutual-reveal), where two badge holders agree to show each other a name | Built, switched off: it needs the badge |
+| [University communities](#university-communities), such as @MIT, which the university has no part in | Built for ten universities, all off until whoever runs the server opens them |
+| Bans | Not built yet |
+
+## Quick start
+
+You need Go 1.22 or newer and PostgreSQL 16.
+
+```bash
+git clone https://github.com/yuvraj-agarwal/educhan.git
+cd educhan
+make db-up   # start a PostgreSQL of your own on localhost:5432, with an educhan database
+make run     # open http://localhost:8080
+```
+
+The first start creates the tables and the boards, and nothing else needs configuring.
+
+If a PostgreSQL already runs on port 5432, as it does once Debian or Ubuntu has installed one, `make db-up` can't start another. Create the database in the one you have instead, then `make run`:
+
+```bash
+sudo -u postgres psql \
+  -c "CREATE ROLE educhan LOGIN PASSWORD 'educhan'" \
+  -c "CREATE DATABASE educhan OWNER educhan"
+```
+
+`make check` runs the formatting check, `go vet` and the tests. To put a site on Google Cloud, start with the [deploy guide](deploy/README.md).
+
+## Finding your way
+
+educhan is one Go binary, with the web pages and the database migrations inside it, and a PostgreSQL.
+
+| Path | What is in it |
+| --- | --- |
+| [`cmd/server`](cmd/server) | The program: the server, and the sweep that deletes archived threads and removed posts when their time is up |
+| [`internal/app`](internal/app) | The API, the content rules and the SQL, with the pages in [`web`](internal/app/web) and the schema in [`migrations`](internal/app/migrations) |
+| [`internal/media`](internal/media) | Image checks, thumbnails and storage |
+| [`deploy`](deploy) | The Google Cloud scripts and their guide |
+| [`AGENTS.md`](AGENTS.md) | The conventions and invariants to know before changing the code |
+
+The rest of this page is the reference: how each part works, and what it doesn't promise.
+
+- **Run it:** [Running locally](#running-locally) · [Configuration](#configuration) · [Development](#development) · [Tech Stack](#tech-stack)
+- **Privacy and identity:** [Verified Anonymity](#verified-anonymity) · [The privacy property, exactly](#the-privacy-property-exactly) · [The mutual reveal](#the-mutual-reveal) · [Poster IDs](#poster-ids) · [Tripcodes](#tripcodes)
+- **Moderation:** [Content rules](#content-rules) · [Held posts](#held-posts) · [Reports](#reports) · [Removed posts](#removed-posts) · [Legal holds](#legal-holds) · [The moderators' page](#the-moderators-page)
+- **The site:** [University communities](#university-communities) · [Image attachments](#image-attachments) · [Front end](#front-end)
+- **APIs:** [HTTP API](#http-api) · [Moderation API](#moderation-api) · [Board management](#board-management)
+- **Operating it:** [Deployment](#deployment) · [Flood control](#flood-control) · [Captcha](#captcha) · [Running behind a proxy](#running-behind-a-proxy) · [Storage backends](#storage-backends) · [The archive sweeper](#the-archive-sweeper)
 
 ## Verified Anonymity
 
@@ -1430,11 +1485,12 @@ post is in and replaces itself with that thread, scrolled to the post, so Back d
 land on it twice. University communities are stored as `u-{name}` and live at `/u/{name}/`,
 with the same routes beneath. The top-level words kept for pages — `post`, `verify`,
 `mod`, `u`, `rules`, `faq`, `legal`, `terms`, `privacy`, `dmca`, `report`, `archive`,
-`safety`, and the server's own `api`, `media`, `healthz`, and `lib` — are never read as
-boards. `/post`, `/verify`, `/rules`, and `/faq` are pages; a word without a page yet
-shows the not-found view. `/mod` is a document of its own (`mod.html`, `mod.js` and `mod.css`), for the
-volunteer moderators, and nothing on the site links to it (see [The moderators'
-page](#the-moderators-page)).
+`safety`, `contact`, and the server's own `api`, `media`, `healthz`, and `lib` — are never
+read as boards. `/post`, `/verify`, `/rules`, and `/faq` are pages of the app; `/privacy`
+and `/contact` are documents of their own, with no script; a word without a page yet shows
+the not-found view. `/mod` is a document of its own as well (`mod.html`, `mod.js` and
+`mod.css`), for the volunteer moderators, and nothing on the site links to it (see
+[The moderators' page](#the-moderators-page)).
 
 - **Age screen**: educhan is open to anyone aged 13 and over (`MIN_AGE` in `app.js`; below
   13, COPPA's verifiable parental consent applies, which an anonymous site cannot give).
@@ -1573,7 +1629,7 @@ page](#the-moderators-page)).
   which case a note takes its place on the page and nothing else is drawn again, so a
   half-written reply stays. After a report of child abuse, of self-harm, of bullying or
   of a post about the reader it shows the helplines, and after any other what to do if
-  somebody is in danger. Once the footer links a contact page it also says that a report
+  somebody is in danger. As the footer links a contact page, it also says that a report
   gets no reply, and links that page for a reader who wants one. Nothing about a report
   is kept in the browser.
 - **Image cap**: the index and catalog show how many images a thread has, and on a server
@@ -1617,11 +1673,11 @@ Accept-Encoding`; the fonts are compressed already. JSON from the API is not com
 
 ## Tech Stack
 
-- **Backend**: Go 1.22 standard library HTTP server, `pgx` for PostgreSQL
+- **Backend**: Go 1.22 or newer, with the standard library's HTTP server, and `pgx` for PostgreSQL
 - **Database**: PostgreSQL 16, versioned SQL migrations applied on startup
 - **Front end**: HTML/CSS/JS with no framework and no build step, served from the Go binary; highlight.js and KaTeX are vendored for code and maths, and ALTCHA's PBKDF2 worker for the captcha
 - **Deployment**: multi-stage Docker build onto a distroless base, built by Cloud Build into Artifact Registry; Cloud Run with Cloud SQL and Cloud Storage, behind an Application Load Balancer with Cloud Armor once the site has a domain of its own (see [Deployment](#deployment))
-- **Planned**: Gemini API + Cloud Vision for moderation, Cloud CDN
+- **Planned**, none of it built yet: Cloud Vision to scan images; Gemma, self-hosted on Cloud Run, to order the queue of held posts, and the Gemini API to order the queue of reported ones (neither will hold, publish or remove a post); Cloud CDN
 
 ## Running locally
 
@@ -2433,7 +2489,9 @@ curl -s -X POST https://educhan.example/api/moderators \
 On Google Cloud, `bash deploy/moderators.sh PROJECT_ID add Asha` does the same and
 never shows the key. It lists and removes moderators too, and prints what they
 decided ([`deploy/README.md` section
-2.12](deploy/README.md#212-volunteer-moderators)).
+2.12](deploy/README.md#212-volunteer-moderators)). Given a post's address, it hides
+the post, puts it back, marks it for the police or deletes it ([section
+2.11](deploy/README.md#211-held-posts)).
 
 The link signs in one browser, once, within 24 hours. It is on the host the
 request was sent to, which has to be the one the moderator will use. Its secret
@@ -2877,4 +2935,4 @@ The prototype is built and still changing quickly. Contribution guidelines have 
 
 ## License
 
-MIT
+[MIT](LICENSE)

@@ -32,6 +32,8 @@ type operator struct {
 	bash   string
 	env    []string
 	script string
+	// typed is what they type once the script runs, whatever it asks.
+	typed string
 }
 
 // gcloudStandIn knows the commands the script may give gcloud, and no others,
@@ -130,7 +132,7 @@ func (o *operator) run(args ...string) (stdout, stderr string, code int) {
 	cmd := exec.Command(o.bash, append([]string{filepath.Join(o.dir, o.script)}, args...)...)
 	cmd.Dir, cmd.Env = filepath.Join(o.dir, "home"), o.env
 	var out, errs strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &errs
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(o.typed), &out, &errs
 	var ended *exec.ExitError
 	if err := cmd.Run(); err != nil && !errors.As(err, &ended) {
 		o.t.Fatalf("run the script: %v", err)
@@ -322,6 +324,10 @@ func TestTheModeratorsScriptUsesTheSitesOwnDomain(t *testing.T) {
 			if page, _, _ := o.adds("Asha"); page != "https://example.com/mod" {
 				t.Errorf("the link is to %s, want https://example.com/mod", page)
 			}
+			for _, host := range []string{"https://example.com", "https://www.example.com", "example.com"} {
+				o.refuses(1, []string{"no such post: https://example.com/exam/thread/1#p2"}, "hide", host+"/exam/thread/1#p2")
+			}
+			o.refuses(1, []string{"run-app.invalid", "https://example.com"}, "hide", "https://run-app.invalid/exam/thread/1#p2")
 		})
 	}
 
@@ -334,6 +340,15 @@ func TestTheModeratorsScriptUsesTheSitesOwnDomain(t *testing.T) {
 	if page, _, _ := o.adds("Asha"); page != h.base+"/mod" {
 		t.Errorf("with no certificate of the script's the link is to %s, want %s/mod", page, h.base)
 	}
+	// The commands that it prints name that region too, or they would miss the site.
+	at := h.address("exam", 1, 1)
+	o.refuses(1, []string{"\n  REGION=europe-west1 bash deploy/moderators.sh the-project hide " + at + "\n"}, "delete", at)
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "unknown endpoint")
+	}))
+	t.Cleanup(old.Close)
+	o.write("gcloud/url", old.URL+"\n")
+	o.refuses(1, []string{"\n  git pull && REGION=europe-west1 bash deploy/first-deploy.sh the-project\n"}, "list")
 
 	// "Could not read" is none.
 	for unread, certificates := range map[string]string{
@@ -374,9 +389,14 @@ func TestTheModeratorsScriptPrintsEveryKindOfDecision(t *testing.T) {
 
 // The link lets in whoever has it, and the key does everything, so neither goes
 // where another person or program can read it: the link is on the screen once,
-// and nothing else is anywhere.
+// and nothing else is anywhere. A post that was taken down is nobody's to copy, so
+// its words are on the screen and nowhere else.
 func TestTheModeratorsScriptKeepsItsSecrets(t *testing.T) {
 	h := modServer(t)
+	h.addBoard("notes")
+	const words = "what nobody may copy"
+	thread := h.createThread("notes", "", "", words)
+	at := h.address("notes", thread.ThreadNo, thread.ThreadNo)
 	o := newOperator(t, h.base)
 	_, secret, said := o.adds("Asha")
 	if n := strings.Count(said, secret); n != 1 {
@@ -389,8 +409,10 @@ func TestTheModeratorsScriptKeepsItsSecrets(t *testing.T) {
 				return err
 			}
 			body, err := os.ReadFile(name)
-			if err == nil && (strings.Contains(string(body), testModKey) || strings.Contains(string(body), secret)) {
-				t.Errorf("after %s the key or the link is in %s", after, name)
+			for _, kept := range []string{testModKey, secret, words} {
+				if strings.Contains(string(body), kept) {
+					t.Errorf("after %s %q is in %s", after, kept, name)
+				}
 			}
 			return err
 		})
@@ -399,18 +421,25 @@ func TestTheModeratorsScriptKeepsItsSecrets(t *testing.T) {
 		}
 	}
 	leavesNothing("add")
-	for _, args := range [][]string{{"list"}, {"log"}, {"remove", "Asha"}} {
+	o.typed = "yes\n"
+	for _, args := range [][]string{
+		{"list"}, {"log"}, {"remove", "Asha"},
+		{"hide", at}, {"hidden"}, {"mark", at}, {"marked"}, {"unmark", at}, {"put-back", at}, {"hide", at}, {"delete", at},
+	} {
 		said += o.does(args...)
 		leavesNothing(args[0])
 	}
 	if strings.Contains(said, testModKey) {
 		t.Errorf("the script showed the key:\n%s", said)
 	}
+	if n := strings.Count(said, words); n != 4 {
+		t.Errorf("the post's words are shown %d times, want 4: by hidden, mark, marked and delete:\n%s", n, said)
+	}
 	ran := o.programs()
 	if !strings.Contains(ran, "curl ") || !strings.Contains(ran, "python3 ") {
 		t.Fatalf("the script ran:\n%s\nwant its curl and python3 among them, or this test sees nothing", ran)
 	}
-	for what, value := range map[string]string{"the key": testModKey, "the link": secret} {
+	for what, value := range map[string]string{"the key": testModKey, "the link": secret, "what the post says": words} {
 		if strings.Contains(ran, value) {
 			t.Errorf("%s was an argument of a program the script ran:\n%s", what, ran)
 		}
@@ -507,6 +536,7 @@ func TestTheModeratorsScriptSaysWhatIsWrong(t *testing.T) {
 		"a site that is not educhan":  {url: answers(200, "<!DOCTYPE html>"), args: []string{"list"}, reason: []string{"not educhan"}},
 		"a site in trouble":           {url: answers(500, `{"error":"could not list moderators"}`), args: []string{"list"}, reason: []string{"500", "could not list moderators"}},
 		"a load balancer in trouble":  {url: answers(502, "<html>Bad Gateway</html>"), args: []string{"log"}, reason: []string{"502"}},
+		"something in the way":        {url: answers(409, `{"error":"a reason"}`), args: []string{"add", "Chitra"}, reason: []string{"409: a reason"}},
 		"too many requests at once":   {url: answers(429, "Too Many Requests"), args: []string{"log"}, reason: []string{"429"}},
 		"an address that moved on":    {url: moved.URL, args: []string{"list"}, reason: []string{"301"}},
 		"half an answer":              {url: answers(200, `{"moderators":[`), args: []string{"list"}, reason: []string{"not educhan"}},
@@ -574,14 +604,30 @@ func TestTheModeratorsScriptSaysWhatIsWrong(t *testing.T) {
 	}
 }
 
+// The guide's commands start in the folder above. The scripts work where they are
+// as well.
+func TestTheScriptsRunInTheirOwnFolder(t *testing.T) {
+	o := newOperator(t, modServer(t).base)
+	for _, script := range []string{"moderators.sh", "communities.sh"} {
+		cmd := exec.Command(o.bash, script, "the-project", "list")
+		cmd.Dir, cmd.Env = o.dir, o.env
+		if said, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("bash %s in its own folder: %v\n%s", script, err, said)
+		}
+	}
+}
+
 // Told something it does not know, the script says how it is used, and asks
 // nobody anything.
 func TestTheModeratorsScriptSaysHowItIsUsed(t *testing.T) {
 	o := newOperator(t, "https://run-app.invalid")
 	for _, args := range [][]string{
-		nil, {"the-project"}, {"add", "Asha"}, {"list"}, {"the-project", "delete", "Asha"},
+		nil, {"the-project"}, {"add", "Asha"}, {"list"}, {"the-project", "erase", "Asha"},
 		{"the-project", "add"}, {"the-project", "add", ""}, {"the-project", "remove"},
 		{"the-project", "list", "Asha"}, {"the-project", "log", "Asha"}, {"--help"}, {"", "list"},
+		{"the-project", "hide"}, {"the-project", "put-back"}, {"the-project", "hidden", "Asha"},
+		{"the-project", "mark"}, {"the-project", "unmark"}, {"the-project", "marked", "Asha"},
+		{"the-project", "delete"}, {"the-project", "delete", ""}, {"hide", "https://run-app.invalid/exam/thread/1#p1"},
 	} {
 		stdout, stderr, code := o.run(args...)
 		if code != 2 || stdout != "" || !strings.HasPrefix(stderr, "usage: bash deploy/moderators.sh PROJECT_ID ") {
@@ -592,7 +638,10 @@ func TestTheModeratorsScriptSaysHowItIsUsed(t *testing.T) {
 		}
 	}
 	_, usage, _ := o.run()
-	for _, action := range []string{"add NAME", "list", "remove NAME", "log"} {
+	for _, action := range []string{
+		"add NAME", "list", "remove NAME", "log",
+		"hide ADDRESS", "put-back ADDRESS", "hidden", "mark ADDRESS", "unmark ADDRESS", "marked", "delete ADDRESS",
+	} {
 		if !slices.ContainsFunc(strings.Split(usage, "\n"), func(line string) bool {
 			return strings.Contains(line, "PROJECT_ID "+action)
 		}) {

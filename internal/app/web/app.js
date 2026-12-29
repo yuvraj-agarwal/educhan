@@ -27,8 +27,13 @@ const NAME_STORAGE_KEY = "educhan:name";
 // under a page that is added later. "u" is the university communities' namespace.
 const RESERVED_PATHS = new Set([
   "api", "media", "healthz", "lib", "verify", "mod", "u", "rules", "faq", "post",
-  "legal", "terms", "privacy", "dmca", "report", "archive", "safety",
+  "legal", "terms", "privacy", "dmca", "report", "archive", "safety", "contact",
 ]);
+// The reserved words that are documents of their own, with no script, so that
+// they can be read before the age screen is answered and with JavaScript off. The
+// server answers these paths with them (staticPages in web.go), so a link to one
+// is left to the browser.
+const STATIC_PATHS = new Set(["/privacy", "/contact"]);
 // The reserved words that have a page of their own so far.
 const PAGE_VIEWS = new Set(["verify", "rules", "faq"]);
 const COMMUNITY_PREFIX = "u-";
@@ -4171,7 +4176,8 @@ function ageFrom(month, year, now = new Date()) {
 // The selects have no name and the form submits to the dialog, so even with
 // the handler gone there is nothing for the browser to send anywhere.
 // Autocomplete is off so the browser does not offer to remember a birth date
-// the site itself refuses to keep.
+// the site itself refuses to keep. The footer cannot be reached while the screen
+// is up, so the two documents that everybody may read are linked here as well.
 function ageQuestionHTML() {
   const thisYear = new Date().getFullYear();
   const months = MONTHS.map((name, i) => `<option value="${i + 1}">${name}</option>`).join("");
@@ -4201,6 +4207,12 @@ function ageQuestionHTML() {
       <div class="actions">
         <button class="btn primary" type="submit">Next</button>
       </div>
+      <p class="age-note">${
+        hasContactPage()
+          ? `Here about a post? You can <a href="/contact">write to us</a> without
+        answering. `
+          : ""
+      }The <a href="/privacy">privacy policy</a> says what we keep.</p>
     </form>`;
 }
 
@@ -4210,7 +4222,8 @@ function ageAgreeHTML() {
       <h2 class="age-title" id="age-title">Welcome to educhan</h2>
       <p id="age-agree">By continuing you agree to the <a href="/rules">rules</a>.</p>
       <p class="age-note">The <a href="/faq">FAQ</a> explains how anonymous you are here,
-        and where to get help.</p>
+        and where to get help. The <a href="/privacy">privacy policy</a> says what we
+        keep.</p>
       <div class="actions">
         <button class="btn primary" type="button" data-action="age-continue"
                 aria-describedby="age-agree">Continue</button>
@@ -5920,7 +5933,7 @@ document.addEventListener("click", (event) => {
   }
 
   const anchor = event.target.closest("a");
-  if (!isInternalLink(anchor)) {
+  if (!isInternalLink(anchor) || STATIC_PATHS.has(anchor.pathname)) {
     return;
   }
   const href = anchor.getAttribute("href");

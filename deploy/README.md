@@ -100,7 +100,7 @@ With `DOMAIN=your.domain` in front, the same command also puts the site on
 that domain, behind a load balancer with Cloud Armor, and closes `run.app` to
 the public once the domain answers (section 2.10).
 
-With `ALERT_EMAILS=you@example.com` in front, it also has Google Cloud send an
+With `ALERT_EMAILS=YOUR_ADDRESS` in front, it also has Google Cloud send an
 email when the content rules hold a post for a moderator, when a reader reports
 something urgent, and when far more traffic than usual reaches the site. Section
 2.11 says how to read the held and the reported posts, which somebody has to do
@@ -919,7 +919,7 @@ What the run builds, all named so a later run finds it again:
 | Global address | `educhan-ip` | The IPv4 address the DNS records point at |
 | Serverless network endpoint group | `educhan-neg` (in `REGION`) | How the load balancer reaches the Cloud Run service |
 | Backend service | `educhan-backend` | `EXTERNAL_MANAGED`, request logging off, the Armor policy attached (unless there is none yet: "Without Cloud Armor", below), and `Strict-Transport-Security: max-age=31536000` on every answer from the service |
-| Cloud Armor policy | `educhan-edge` | One rule at priority 1000: more than 1200 requests a minute from one address get `429`. The script makes the rule where the policy has none and leaves one that is there as it stands, so a rule changed by hand stays changed; a run with `EDGE_RATE=n`, from 1 to 1000000, sets every part of the script's rule again, with `n` requests a minute, and takes it out of preview |
+| Cloud Armor policy | `educhan-edge` | One rule at priority 1000: more than 3000 requests a minute from one address get `429`. The script makes the rule where the policy has none and leaves one that is there as it stands, so a rule changed by hand stays changed; a run with `EDGE_RATE=n`, from 1 to 1000000, sets every part of the script's rule again, with `n` requests a minute, and takes it out of preview |
 | Certificates | `educhan-cert`, `educhan-cert-www` | Google-managed, one per name, so each goes live with its own DNS record |
 | SSL policy | `educhan-tls` | `MODERN`, TLS 1.2 and up |
 | URL maps | `educhan`, `educhan-http` | Everything goes to the service, except that `www.` is redirected to the bare name and `http://` to `https://`, both with `301` |
@@ -929,6 +929,13 @@ What the run builds, all named so a later run finds it again:
 All of these belong to Compute Engine, so with a domain the script enables one
 API more, `compute.googleapis.com`, which a site on `run.app` alone does not
 need.
+
+**Two limits for each address.** The app has a limit of its own ([Flood
+control](../README.md#flood-control)). It goes by what a request costs to answer,
+so it counts a small file as a tenth of one. Cloud Armor refuses a request before
+it reaches the app, but counts every one alike. So its limit is the higher of the
+two: a class of 200 that opens the site together, behind one campus address, makes
+2,400 requests, and most of them are for small files.
 
 **Nothing here keeps a visitor's address.** A load balancer's request log has an
 entry for every request with the visitor's address and the time (section 2.8),
@@ -959,23 +966,24 @@ is still written for requests that come through the load balancer.
 **Moving visitors from `run.app` to the domain is two updates, in a fixed
 order.** The app finds the visitor's address in `X-Forwarded-For` by counting
 entries from the right (`EDUCHAN_TRUST_PROXY`, section 4). On `run.app` the
-count is one: Cloud Run's front end adds the caller's address. The load
-balancer adds two entries, the visitor's address and then its own, so behind
-it the count is two. Two is only safe with `run.app` closed: open, a client
-could send an `X-Forwarded-For` of its own straight to `run.app` and pick its
-own flood-control bucket. One with `run.app` closed is the lesser fault: every
+count is one: Cloud Run's front end adds the caller's address. The load balancer
+adds two entries, the visitor's address and then its own, so behind it the count
+is two. Two is only safe with `run.app` closed: open, a client could send an
+`X-Forwarded-For` of its own straight to `run.app` and pick its own
+flood-control bucket. One with `run.app` closed is the lesser fault: every
 visitor shares the load balancer's bucket, so one person's post holds up
 everyone else's for the cooldown, their captcha challenges are counted as one
-visitor's, and sixty posts sent back by the content rules within a minute
-(`EDUCHAN_REFUSAL_LIMIT`) hold up everyone's for the rest of it. So the script
-closes `run.app` first, with `--ingress internal-and-cloud-load-balancing`,
-which answers outside requests to `run.app` with `404` and lets the load
-balancer's through. It waits, about five minutes at most, until Cloud Run
-reports the setting in force and a request from Cloud Shell to `run.app` is
-refused, and only then raises the count to two. For the few minutes in between,
-visitors share one bucket; at no point can a client choose its own. A run that
-stops between the two leaves `run.app` closed with the count at one, and the
-next run finishes the move.
+visitor's, sixty posts sent back by the content rules within a minute
+(`EDUCHAN_REFUSAL_LIMIT`) hold up everyone's for the rest of it, and all of them
+together can ask for no more than one address may (`EDUCHAN_REQUEST_LIMIT`,
+1,200 requests a minute). So the script closes `run.app` first, with
+`--ingress internal-and-cloud-load-balancing`, which answers outside requests to
+`run.app` with `404` and lets the load balancer's through. It waits, about five
+minutes at most, until Cloud Run reports the setting in force and a request from
+Cloud Shell to `run.app` is refused, and only then raises the count to two. For
+the few minutes in between, visitors share one bucket; at no point can a client
+choose its own. A run that stops between the two leaves `run.app` closed with
+the count at one, and the next run finishes the move.
 
 A run that stops part of the way, on an error or on Ctrl-C, ends with a few
 lines about it wherever it may have left something that should not wait: every
@@ -1257,18 +1265,18 @@ limits again, and the first that finds them above 0 makes the policy with its
 rule and attaches it. Until then every run ships its release and ends with a
 warning.
 
-What is missing meanwhile is the limit on how many requests one address can make.
-The app's own waits are about posting, and nothing in it limits reading
-([Flood control](../README.md#flood-control)). So one person with a script can
-make every page slow for as long as it runs, because the smallest database serves
-a few hundred reads a second at best. It costs money too. `--max-instances 4`
-caps the processor time, at about $9 a day, but not the data that is sent out,
-and a fast home line can draw some 1,000 GiB in a day, about $130 at the prices of
-December 2026. What Google's load balancer does by itself, with or without a
-policy, is absorb attacks on the network underneath.
+What is missing meanwhile is a limit in front of the app on how many requests one
+address can make. The app has its own, above, and refuses what goes past it before
+it does any work. So one person with a script can hardly slow the site for
+everyone else. But what the app refuses has still reached it, and Google bills it
+like any other request: about $0.50 for every million, at the prices of December
+2026. A script that makes 1,000 a second costs about $2 an hour, and only closing
+the site stops that. Neither limit stops a flood from many addresses at once. What
+Google's load balancer does by itself, with or without a policy, is absorb attacks
+on the network underneath.
 
-To stop such a flood, close the site. Section 2.13 says how, how to open it again,
-and how an email can tell you in time.
+Section 2.13 says how to close the site, how to open it again, and how an email can
+tell you of a flood in time.
 
 **Moving to another domain** is not a re-run, because the badge, the poster key
 and anything else a browser keeps belong to the address it was kept under, and
@@ -1352,7 +1360,8 @@ threat may be meant for today.
 **Reading them.** Both are on the moderators' page, `/mod` on the site, which
 works on a phone too. The ones that can least wait come first, each with what the
 rules say to do about it. Everybody who reads there needs a sign-in link first,
-you as well, and section 2.12 says how to make one.
+you as well, and section 2.12 says how to make one. The held ones can also be read
+with the moderation key ([the calls](../README.md#moderation-api)).
 
 Nothing is deleted there. A post that is rejected or taken down is hidden, with
 its whole thread if it opened one. Any moderator can put it back for 14 days, and
@@ -1360,54 +1369,53 @@ the moderation key can for as long as the post is kept. The nightly sweep
 (section 2.9) deletes it once it has been hidden for 180 days ([Removed
 posts](../README.md#removed-posts)).
 
-The held posts, but not the reported ones, can be read in Cloud Shell too, with
-the moderation key:
+**Any post, by its address.** The page has only the posts that wait, and the ones
+that were hidden in the last 14 days. You can act on every post, in Cloud Shell,
+with the script that adds the moderators, in an up-to-date checkout. It takes the
+post's own address, which is the link on "No. 412" beside the post on the site, and
+the link in the post's heading on the moderators' page:
 
 ```bash
-gcloud config set project YOUR_PROJECT_ID
-SITE=https://educhan.org   # the run.app address while the site is not on a domain
-MOD_KEY="$(gcloud secrets versions access latest --secret=educhan-mod-key)"
-curl -sS "${SITE}/api/held" -H "X-Mod-Key: ${MOD_KEY}" | python3 -m json.tool --no-ensure-ascii
+bash deploy/moderators.sh YOUR_PROJECT_ID hide https://educhan.org/exam/thread/398#p412
+bash deploy/moderators.sh YOUR_PROJECT_ID put-back https://educhan.org/exam/thread/398#p412
+bash deploy/moderators.sh YOUR_PROJECT_ID hidden
 ```
 
-`"total": 0` in the answer means that none is held. Otherwise threats come first,
-the oldest at the top, and then the rest. Each post shows its `board`, the number
-of its thread as `thread_no`, its own number as `no`, and why it was held as
-`held_reason`. Put the first three in place of `BOARD`, `THREAD` and `POST` in one
-of these commands. The upper one publishes a held post. The lower one hides a
-post, whether it was held or up, and with `put-back` in place of `remove` it puts
-the post back:
+`hide` takes a post out of sight, whether it was held or up, and with it the whole
+thread if it opened one. `put-back` puts it back, also after the 14 days. `hidden`
+shows what each hidden post says, the one that was hidden last at the top.
 
-```bash
-curl -sS -X POST "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST/approve" -H "X-Mod-Key: ${MOD_KEY}"
-curl -sS -X POST "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST/remove" -H "X-Mod-Key: ${MOD_KEY}"
-```
-
-For a post on the page, its link has all three: `/BOARD/thread/THREAD#pPOST`. On
-an institution's board that is `/u/NAME/thread/THREAD#pPOST`, and `BOARD` is
-`u-NAME`.
+**A complaint by email.** The contact page, `/contact`, gives an address to write
+to, and says how soon each kind of complaint is dealt with. The shortest time is
+two hours, so read that mailbox as often as the moderators' page. Act on the post
+with the commands above. If the writer names only a board and a number, such as
+/exam/ 412, open `https://educhan.org/exam/post/412`: that leads to the post, and
+its own address is then in the address bar. A post that was removed by mistake is
+among those that `hidden` shows, and `put-back` puts it back.
 
 **If somebody may be in danger now**, call the emergency number before you do
 anything else. It is [112](https://112.gov.in/about) in India. For a place in
-another country, call the police there. That goes for a writer who says that they
-will soon end their life as well. Leave such a post up, because saying how one
-feels is allowed, and answer it with the helplines from the site's rules.
+another country, call the police there. A post in a university community comes with
+the number of that campus's own security, on the page and from the script (section
+2.14). All of this goes for a writer who says that they will soon end their life as
+well. Leave such a post up, because saying how one feels is allowed, and answer it
+with the helplines from the site's rules.
 
 **For the police.** Three kinds of post have to be reported in any case, and
 straight away: a threat that may be real, a post by somebody who may really be
 after a child, and sexual talk with or about somebody under 18.
 
-1. **Hide it and keep it.** If readers can see it, take it down. If it is held,
-   leave it where it is. Then put it under a legal hold. From then on nothing
-   deletes it, neither the sweep nor the key, and nobody can approve it or put it
-   back. The hold itself hides nothing, so a post that is still up stays up:
+1. **Mark it.** From then on nothing deletes the post, neither the sweep nor you,
+   and nobody can approve it or put it back ([Legal
+   holds](../README.md#legal-holds)). A mark hides nothing. So if readers can still
+   see the post, the script says that, and how to hide it:
 
    ```bash
-   curl -sS -X POST "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST/legal-hold" -H "X-Mod-Key: ${MOD_KEY}"
+   bash deploy/moderators.sh YOUR_PROJECT_ID mark https://educhan.org/exam/thread/398#p412
    ```
 
-2. **Tell the police** what the post says, its board and numbers, and its
-   `created_at`. In India you can do that at
+2. **Tell the police** what the post says, its address, and when it was posted.
+   `mark` shows all three. In India you can do that at
    [cybercrime.gov.in](https://cybercrime.gov.in), the Home Ministry's site,
    which passes each report to the police of the state concerned. If it is about
    a child, tell the local police yourself as well. In India anybody who knows of
@@ -1422,18 +1430,22 @@ after a child, and sexual talk with or about somebody under 18.
    Act](https://www.indiacode.nic.in/bitstream/123456789/13116/1/it_act_2000_updated.pdf),
    section 67B).
 
-The posts under a legal hold are no longer on the page. Read them as you read the
-held ones, with `/api/legal-holds` in place of `/api/held`. When the police no
-longer need a post, the command in step 1 with `-X DELETE` in place of `-X POST`
-lifts the hold.
-
-**Somebody's private details**, such as a phone number or an address, need not be
-kept for 180 days. Once such a post has been taken down, the key can delete it at
-once and for good, with its whole thread if it opened one. Never do that to a post
-that the police may need, because it destroys the only copy:
+A marked post is no longer on the page. `marked` shows them all, and `unmark` takes
+the mark off once the police no longer need a post:
 
 ```bash
-curl -sS -X DELETE "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST" -H "X-Mod-Key: ${MOD_KEY}"
+bash deploy/moderators.sh YOUR_PROJECT_ID marked
+bash deploy/moderators.sh YOUR_PROJECT_ID unmark https://educhan.org/exam/thread/398#p412
+```
+
+**Somebody's private details**, such as a phone number or an address, need not be
+kept for 180 days. Once such a post is hidden, you can delete it for good, with its
+whole thread if it opened one. The script shows it once more, and asks first. Only
+the database's daily backups have it after that, for about a week. Never do this to
+a post that the police may need, because it destroys the only copy:
+
+```bash
+bash deploy/moderators.sh YOUR_PROJECT_ID delete https://educhan.org/exam/thread/398#p412
 ```
 
 **Emails when something waits.** Without them, nothing tells anyone that a post
@@ -1441,7 +1453,7 @@ is held, or that a reader has reported one. To get them, run the script with the
 addresses to write to, up to 16, with a comma and no space between them:
 
 ```bash
-ALERT_EMAILS=you@example.com,friend@example.com bash deploy/first-deploy.sh YOUR_PROJECT_ID
+ALERT_EMAILS=YOUR_ADDRESS,THEIR_ADDRESS bash deploy/first-deploy.sh YOUR_PROJECT_ID
 ```
 
 Run it in Cloud Shell, which has the part of `gcloud` that this needs (`gcloud
@@ -1549,8 +1561,8 @@ The rest has to come from you:
 - **A serious post** is a threat that could be real, one by somebody who may
   really be after a child, or sexual talk with or about somebody under 18. If
   readers can see it, they take it down. If it is held, they leave it where it is.
-  Either way they tell you at once which board and number it is, and never copy
-  the post or take a picture of it.
+  Either way they send you the link in its heading at once, and never copy the
+  post itself or take a picture of it.
 - **How to reach you**, at any hour. If somebody may be in danger now, they do
   not wait for you: they call the emergency number themselves, which is 112 in
   India.
@@ -1577,22 +1589,28 @@ stops. Remove one who loses a device that they were signed in on as well, and
 then add them again.
 
 A site that has no domain, and is in another region than `asia-south1`, needs
-`REGION=` in front of each of these commands, as `first-deploy.sh` does.
+`REGION=` in front of every command with this script, as `first-deploy.sh` does.
 
 ### 2.13 When the site is flooded
 
 Somebody shares a link and a crowd comes, or somebody with a script asks for
-pages as fast as they can. Both make every page slow, and both cost money for as
-long as they last. Cloud Run's processor time is capped (`--max-instances 4`, at
-about $9 a day), but what the site sends out is not, at about $0.13 a GiB. At the
-prices of December 2026 a script on a fast home line can cost about $5 an hour,
-and one on a rented server ten times that.
+pages as fast as they can.
+
+- **One address can hardly slow the site for everyone else.** The app answers 1,200
+  requests a minute from each, and refuses the rest before it does any work for
+  them ([Flood control](../README.md#flood-control)).
+- **A crowd can, and so can a script that uses many addresses.** Every page is then
+  slow until they have gone.
+- **Both cost money** for as long as they last. Cloud Run's processor time is
+  capped (`--max-instances 4`, at about $9 a day). Requests are not, at about $0.50
+  for every million, refused ones too, and neither is what the site sends out, at
+  about $0.13 a GiB. These are the prices of December 2026.
 
 **An email when it happens.** The run that sets up the email about held posts
 (section 2.11) sets up this one too, for the same addresses:
 
 ```bash
-ALERT_EMAILS=you@example.com,friend@example.com bash deploy/first-deploy.sh YOUR_PROJECT_ID
+ALERT_EMAILS=YOUR_ADDRESS,THEIR_ADDRESS bash deploy/first-deploy.sh YOUR_PROJECT_ID
 ```
 
 It goes by what Cloud Run counts, not by the log. It comes when more than 7,500
@@ -1605,8 +1623,20 @@ Do not count on a billing budget for this. Its email can be hours late, and a
 budget stops nothing.
 
 **A crowd or a script?** No log holds a visitor's address (section 2.8), so go by
-what is asked for. In Cloud Shell, this counts the paths of the latest 2,000
-requests:
+two other things. The first is how many requests the app refused. Each instance
+logs that once a minute, so add up the lines of the same minute. In Cloud Shell:
+
+```bash
+gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="educhan" AND jsonPayload.msg="requests refused"' \
+  --project YOUR_PROJECT_ID --freshness=10m --limit=40 --format='value(timestamp,jsonPayload.count)'
+```
+
+- **Thousands every minute**: one address, or a few, ask for far more than the app
+  gives them. That is a script, or a whole campus behind one address.
+- **None, or hardly any**: a crowd, or a script that uses many addresses.
+
+The second thing, what is asked for, tells which of the two it is. This counts the
+paths of the latest 2,000 requests that the app did not refuse:
 
 ```bash
 gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="educhan" AND jsonPayload.msg="request"' \
@@ -1620,11 +1650,18 @@ gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.serv
 - **A script** asks for one path over and over, or for every thread in turn by its
   number, and hardly ever for `/app.js`.
 
-For a crowd, leave the site open. It is slow until they have gone, and nothing is
-lost. To have no more of these emails meanwhile, open the alert in the console,
-under Monitoring and then Alerting, and snooze it.
+**What to do** depends on which it is:
 
-**Closing the site** stops a script. Google then answers every request with a
+- **For a crowd**, leave the site open. It is slow until they have gone, and
+  nothing is lost.
+- **For a script that the app refuses**, the site can stay open for as long as you
+  are willing to pay. 60,000 refused requests in a minute cost about $2 an hour.
+- **If pages no longer load**, or it costs too much, close the site.
+
+To have no more of these emails meanwhile, open the alert in the console, under
+Monitoring and then Alerting, and snooze it.
+
+**Closing the site** stops any flood. Google then answers every request with a
 `404`, and none of them reaches the app, so nearly all of the cost ends as well.
 It takes about a minute, and no post is lost:
 
@@ -1649,14 +1686,25 @@ gcloud run services update educhan --project YOUR_PROJECT_ID --region asia-south
 Try it after an hour or two. If the flood is still there the email comes again,
 and you close the site again.
 
-**Afterwards**, look at Cloud Armor (section 2.10). Where the site has it, no
-address gets more than 1,200 requests a minute through, so the flood came from
-several at once, and `EDGE_RATE=300` in front of a run lets each of them make
-fewer. Where Google does not allow it yet, one address was enough, so ask again.
+**Against a script that uses many addresses**, lower what each of them may ask for
+before you open the site again:
+
+```bash
+gcloud run services update educhan --project YOUR_PROJECT_ID --region asia-south1 --update-env-vars EDUCHAN_REQUEST_LIMIT=300
+```
+
+Where the site has Cloud Armor (section 2.10), a run of the script with
+`EDGE_RATE=300` in front, once the site is open, stops more of the flood before it
+reaches the app. Both stay that way through later runs, and both also turn people
+away where a campus or a phone network has all of them behind one address. So put
+them back when the flood is over, with `EDUCHAN_REQUEST_LIMIT=1200` and
+`EDGE_RATE=3000`. Where Google does not allow Cloud Armor yet, ask again.
 
 **What brings no email.** Requests that Cloud Armor or Cloud Run itself turns away
 are not counted, because they never reach the app. A script that stays under both
-numbers brings none either. It can still cost up to about $30 a day.
+numbers brings none either. It can still cost up to about $30 a day. And nothing
+writes to you when the site does not answer at all, so open it yourself now and
+then.
 
 No line in the log can try this alert, as one can for held posts. To see its email
 once, on an open site, set the threshold of its first condition to 1 in the
@@ -1700,6 +1748,9 @@ bash deploy/communities.sh YOUR_PROJECT_ID off all
 - **Wait for the content rules made for communities**: posts about a person,
   threats against a campus, and meeting somebody who may be under 18. They are not
   built yet. Until they are, a community has only the checks every board has.
+- **Add communities to the privacy policy and the contact page**, in the release
+  that brings those content rules. `/privacy` and `/contact` are plain documents,
+  so they can't follow the switch as the Rules and the FAQ do.
 - **Have two moderators who look every morning and evening**, and the emails about
   held posts and urgent reports switched on (section 2.11).
 - **Ring the number of its campus security**, from the country you are in. `list`
@@ -1791,6 +1842,7 @@ ones whose value differs between a development machine and Cloud Run:
 | `EDUCHAN_TRUST_PROXY` | `0` | `1`, or `2` behind the load balancer | How many entries at the end of `X-Forwarded-For` Google wrote. On `run.app`, Cloud Run's front end appends one, the caller's address. The load balancer of section 2.10 appends two, the visitor's address and then its own. Raised only after `run.app` is closed, and lowered before it opens again (section 2.10) |
 | `EDUCHAN_LOG_FORMAT` | `text` (default) | `json` | JSON is what Cloud Logging parses into structured fields |
 | `EDUCHAN_THREAD_COOLDOWN` / `_POST_` / `_UPLOAD_` / `_REPORT_` | `30` / `5` / `15` / `5` | same | Seconds; `0` disables one |
+| `EDUCHAN_REQUEST_LIMIT` | `1200` (default) | same | Requests a minute that one address can make of one instance, reading included ([Flood control](../README.md#flood-control)); `0` switches the limit off. Section 2.13 says when to lower it |
 | `EDUCHAN_MAX_UPLOAD_BYTES` | `8388608` | `8388608` | Cloud Run's own request limit is 32 MiB |
 | `EDUCHAN_DB_MAX_CONNS` | `3` (default) | `3` | Connection pool cap per instance; times `maxScale` it must fit the Cloud SQL tier (section 3) |
 | `EDUCHAN_UPLOADS_ENABLED` | `1` when testing images | **`false`** | Off refuses image posts with `403`. Keep it off until images are stripped of metadata and scanned |
@@ -1832,10 +1884,11 @@ counts against the memory limit, and an image uploaded to one instance answers
 `--max-instances 1` if you do.
 
 **Flood control is per instance.** `cooldownLimiter` (the cooldowns) and
-`refusalBudget` (`EDUCHAN_REFUSAL_LIMIT`) in `internal/app/ratelimit.go` hold
+`refusalBudget` (`EDUCHAN_REFUSAL_LIMIT`) in `internal/app/ratelimit.go`, and
+`requestLimiter` (`EDUCHAN_REQUEST_LIMIT`) in `internal/app/requestlimit.go`, hold
 their state in process memory, so with N instances a client gets up to N times
 each allowance. Moving them to shared storage — Memorystore, or a table — means
-replacing those two types, which nothing else depends on. The verification code
+replacing those three types, which nothing else depends on. The verification code
 cooldown rides on the first, so it is per instance too, and so is the count of
 captcha challenges per address (`captchaMeter` in `internal/app/captcha.go`).
 Spent captcha answers are not: they are in the database, so an answer works once
