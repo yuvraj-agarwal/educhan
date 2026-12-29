@@ -5247,6 +5247,10 @@ func (f *scannedField) threatCheck(v *view, m []int) bool {
 		if len(next) > 0 && thereNotThreat[next[0]] {
 			return false
 		}
+		// "that movie where there is a bomb in the bus"
+		if anyIn(ws, bombNames) && storyNamed(wordsIn(sentence)) {
+			return false
+		}
 		if len(next) > 1 && is(next[0], "on") && is(next[1], "titan") {
 			return false // "there will be attack on titan marathon tonight"
 		}
@@ -6936,8 +6940,9 @@ var (
 //
 // A story word names no story where it is the poster's own thing ("he tore
 // my book"), a time ("after the show", "before the film"), an outing ("movie
-// night", "comic con") or a fuss ("so much drama in our class", "i'm done
-// with the drama"), so the act round it is read as it would be without it.
+// night", "comic con"), a fuss ("so much drama in our class", "i'm done with
+// the drama") or denied ("this is not a movie"), so the act round it is read
+// as it would be without it.
 func storyNamed(ws []string) bool {
 	for i, w := range ws {
 		if !storyWords[w] || (is(w, "show") || is(w, "shows")) && i+1 < len(ws) && is(ws[i+1], "up") {
@@ -6952,7 +6957,8 @@ func storyNamed(ws []string) bool {
 		}
 		switch {
 		case myWords[prev], is(prev, "the") && storyTimes[prev2], storyTimes[prev],
-			i+1 < len(ws) && storyOutings[ws[i+1]], is(w, "drama") && dramaFussAt(ws, i):
+			i+1 < len(ws) && storyOutings[ws[i+1]], is(w, "drama") && dramaFussAt(ws, i),
+			excuseNegators[prev], (is(prev, "a") || is(prev, "an")) && excuseNegators[prev2]:
 			continue
 		}
 		return true
@@ -6970,7 +6976,7 @@ var (
 	// storyTimes before a story word make it a time: "after the show".
 	storyTimes = canonSetOf(`after before during till until`)
 	// storyOutings after one make it an outing: "movie night", "comic con".
-	storyOutings = canonSetOf(`night nights con convention marathon screening club`)
+	storyOutings = canonSetOf(`night nights con convention marathon screening club theatre theater hall`)
 	// dramaFuss before "drama" makes it a fuss: "so much drama", "enough
 	// drama", "done with the drama".
 	dramaFuss = canonSetOf(`much enough more no with all this such any`)
@@ -7038,7 +7044,7 @@ var (
 		sugar mixture flour meat chicken mutton fish rice pasta pizza potato tomato onion garlic paneer paper money
 		cash karaoke music dance bot boss mob zombie enemy noob creeper dragon monster bacteria virus fat weight
 		attendance homework assignment syllabus revision lecture two three four five six seven eight nine ten
-		hundred thousand million each other another every`)
+		hundred thousand million each other another every black white`)
 )
 
 // threatFrame reads the words after a verb of threatFrameRules, after
@@ -13112,10 +13118,11 @@ var runWords = map[string]map[string]bool{
 	"poisons":   poisonNames,
 	"bombs":     bombNames,
 	"carried":   carriedArms,
-	"places":    runPlaces,
 	"attacked":  attackedPlaces,
 	"groups":    groupPeople,
 	"groupName": groupNames,
+	// The groups of filtergroups.go in Hinglish.
+	"hindiVictims": hindiVictims,
 	// What filteryoung.go's runs name: an age under 18, the words that say
 	// it is one, and the children looked for.
 	"childAge": childAges,

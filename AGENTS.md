@@ -39,8 +39,10 @@ badges are implemented. Bans are not.
     `testdata/filter_corpus/` — the labelled made-up posts `TestFilterCorpus` runs
     through it.
   - `filterthreats.go` — the threats read as runs of words: those held outright, and
-    those held beside a place or a time; `filterthreats_test.go` holds each kind to a
-    post it stops and one it must not.
+    those held beside a place or a time. Two of the first kind have a file of their own:
+    `filterbombs.go`, a bomb said to be somewhere, and `filtergroups.go`, people killed
+    for who they are. `filterthreats_test.go` holds each kind to a post it stops and one
+    it must not.
   - `filteryoung.go` — children looked for or asked for company, and sexual talk with
     someone young, read as runs of words too; `filteryoung_test.go` holds both sides.
   - `filtersearch.go` — how the filter runs its patterns: each split once into branches,
@@ -1445,7 +1447,9 @@ between the two, and what has to stay true.
     `threatWarningRules` beside a cue that it is a warning (`threatWarningCues`);
     `schoolShootingRules` beside a time to come; `placedThreats` beside a place or a
     time and `outrightThreats` with neither (`filterthreats.go`); or `menace`, a threat
-    told by implication.
+    told by implication. What a poster thinks of a group is never held, however it is
+    put: `groupKilled` and `groupDoomed` read only that its people are to be killed or
+    hurt, and "we should hang all politicians" is a view.
   - Hold, `self_harm`: `selfHarmRules` with `selfHarmCheck`, `selfHarmUrgeRules` and
     `urgeRuns` with `urgeCheck`, `goads`, and, once the support screen has been seen,
     `asksForAMethod` and "how do I do it" in a post in crisis (`doItRuns`).

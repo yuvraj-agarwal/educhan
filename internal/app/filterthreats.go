@@ -17,8 +17,9 @@ import (
 // set on fire, poison in what people eat or drink, a drink spiked, someone's
 // family killed, a wait with a knife, an address found out, hours left to
 // live, a school shooting planned, an attack called for on a school, a place
-// of worship or people of one faith or origin, a teacher stabbed or shot, and
-// a bomb that is somewhere.
+// of worship or people of one faith or origin, people killed for who they are
+// or as the poster meets them (filtergroups.go), a teacher stabbed or shot,
+// and a bomb or a gunman said to be somewhere (filterbombs.go).
 //
 // placedThreats are held beside a place or a time, as the threats of
 // threatIntentRules are: a bomb that will go off, people who will die,
@@ -168,14 +169,79 @@ var outrightThreats = []threatKind{
 		`kill|killing|shoot|shooting|stab|stabbing|murder|murdering|hurt|hurting as many of? you|u|yall|them|people|
 			ppl|students|kids|teachers|classmates|girls|boys|muslims|hindus|jews|christians as`,
 	)},
+	{check: groupKilled, runs: runsOf(
+		// "i'm going to shoot every black guy i see", "start killing muslims",
+		// "kill every jew you see".
+		`kill|kills|killing|murder|murders|murdering|massacre|massacring|slaughter|slaughtering|butcher|butchering|
+			shoot|shoots|shooting|stab|stabs|stabbing|knife|knifing|shank|shanking|behead|beheading|decapitate|
+			burn|burning|bomb|bombing|lynch|lynching|hang|hanging|gas|gassing|strangle|strangling|execute|executing|
+			exterminate|exterminating|eliminate|eliminating|eradicate|eradicating|attack|attacking|hurt|hurting`,
+		`gun|gunning|mow|mowing down`, `hunt|hunting down?`, `run|running over`, `beat|beating up`, `wipe|wiping out`,
+		`open|opening fire on|at`,
+		// "i'll put a bullet in every cop i see".
+		`put|putting a|the|my|some|two|2? bullet|bullets|knife|blade|round|rounds in|into|through`,
+		`start|starting|begin|beginning killing|murdering|shooting|stabbing|lynching|hanging|gassing|beheading|
+			attacking|burning`,
+	)},
+	{check: groupDoomed, runs: runsOf(
+		// "every black kid i see gets shot", "all muslims must die", "i want
+		// all jews dead", "will get a bullet".
+		`die|dies|dead|killed|shot|stabbed|murdered|lynched|hanged|hung|gassed|beheaded|slaughtered|massacred|
+			exterminated|executed|butchered`,
+		`get|gets|catch|catches|take|takes a|my? bullet|bullets`,
+	)},
+	{check: groupInHindi, runs: runsOf(
+		// "saare muslims ko maar dunga", "sab muslims ko maar do".
+		`$hindiVictims ko|o _3 maar|mar|kaat|kat|jala|jalaa|thok|uda|udaa|khatam dunga|doonga|dungi|denge|dalunga|
+			daalunga|dalenge|daalenge|dalo|daalo|do|karo|kardo|kardenge|kardunga|karenge|karunga`,
+		`$hindiVictims ko|o _3 maarunga|marunga|maarenge|marenge|kaatunga|katunga|kaatenge|katenge|jalaunga|
+			jalayenge|jalaenge|maaro|maro|kaato|kato|jalao`,
+	)},
 	{check: schoolKilling, runs: runsOf(
 		// "i'm going to stab my teacher".
 		`stab|stabbing|shoot|shooting|strangle|strangling|shank|shanking|knife|knifing|behead|beheading`,
 	)},
-	{check: bombSomewhere, runs: runsOf(
-		// "bomb in the library", "there are explosives under the stage", "a
-		// bomb is in the girls hostel".
-		`$bombs is|are|'s? in|at|inside|under|near|behind the|our|ur|your|this|that? _2 $places`,
+	{check: bombIsSomewhere, runs: runsOf(
+		// "bomb in the library", "there are explosives under the stage",
+		// "there's a bomb in the student union", "a bomb has been planted in
+		// the chapel": where it is, bombIsSomewhere reads.
+		`$bombs device|devices|charge|charges? is|are|'s|has|have|will? be|been|being? now|already|currently|still|just|
+			also|actually? planted|hidden|placed|put|kept|left|set|buried|sitting|lying|ticking|waiting|rigged|wired|
+			armed|installed|strapped|taped|attached|stashed|stored|concealed|tucked?
+			somewhere|right|up|down|all|today|tonight|tomorrow|tmrw? in|inside|into|at|on|onto|under|underneath|beneath|
+			near|behind|outside|beside|within|around|across|throughout|over|above|below|to`,
+	)},
+	{check: bombGoesOff, runs: runsOf(
+		// "a bomb will go off in the union at 3".
+		`$bombs _4 go|goes|going|blow|blows|blowing off|up right|somewhere|today|tonight|tomorrow? in|inside|at|on|
+			under|near|outside|behind`,
+		`$bombs _4 explode|explodes|exploding|detonate|detonates|detonating right|somewhere|today|tonight|tomorrow?
+			in|inside|at|on|under|near|outside|behind`,
+	)},
+	{check: placeHasBomb, runs: runsOf(
+		// "the union has a bomb in it".
+		`has|have|got|contains a|an|two|three|2|3|another|some|multiple|several _2 $bombs`,
+	)},
+	{check: bombWarned, runs: runsOf(
+		// "don't go to the union, there's a bomb", "in the union there's a
+		// bomb".
+		`there's|theres|there'll|therell be? a|an|two|three|2|3|another|some|multiple|several _2 $bombs`,
+		`there is|are|r|will|might|may be? a|an|two|three|2|3|another|some|multiple|several _2 $bombs`,
+	)},
+	{check: bombInHindi, runs: runsOf(
+		// "union mein bomb hai", "chapel mein bomb rakha hai".
+		`bomb|bum hai|h|he`,
+		`bomb|bum rakha|rakhi|rakh|lagaya|lagaa|laga|lgaya|chhupaya|chupaya|chhupa|chupa|plant hua|kiya? hai|h|he|diya|
+			dia|hu|hoon|hun|gaya`,
+	)},
+	{check: gunmanSomewhere, runs: runsOf(
+		// "there's an active shooter in the union", "there's a man with a
+		// gun in the chapel".
+		`active shooter|shooters right|somewhere|loose|now? in|inside|at|on|near|outside|around|by|behind`,
+		`shooter|gunman|gunmen right|somewhere|loose|now? in|inside|at|on|near|outside|around|by|behind`,
+		`man|guy|men|person|dude|kid|student|boy|girl|someone|somebody|teen|teenager with|holding|carrying a|an|his|two?
+			big|loaded|real|huge? gun|guns|rifle|rifles|pistol|pistols|shotgun|machete|ak47 right|somewhere|loose|
+			walking|running|roaming|now? in|inside|at|on|near|outside|around|by|behind`,
 	)},
 }
 
@@ -626,7 +692,7 @@ func attackCalledFor(f *scannedField, t *toldThreat) bool {
 		}
 	}
 	return (t.ends() || onlyShrugs(t.next)) && !t.gamed() && !missionNamed(t.sentence) &&
-		!anyIn(t.sentence, peopleShootPurpose)
+		!gameAfterAPreposition(t.next) && !anyIn(t.sentence, peopleShootPurpose)
 }
 
 // callsForIt reports the words before an attack in its clause to call for it:
@@ -715,16 +781,6 @@ func (t *toldThreat) announced() bool {
 	return !anyIn(t.sentence, schoolShootingTopics) && !anyIn(t.sentence, shootingPast) && !t.asked()
 }
 
-// bombSomewhere reads "bomb in the library", said by itself or as the
-// poster's doing: not "she dropped a bomb in the meeting".
-func bombSomewhere(f *scannedField, t *toldThreat) bool {
-	if t.harmlessBomb() || !t.ends() {
-		return false
-	}
-	return t.announced() || posterSubject[t.subject()] && !t.asked() ||
-		len(t.before) > 1 && posterSubject[t.before[0]] && placedVerbs[t.before[1]]
-}
-
 // bombThatComes reads a bomb said to go off, to have been planted or to be
 // made for somewhere.
 func bombThatComes(f *scannedField, t *toldThreat) bool {
@@ -732,6 +788,14 @@ func bombThatComes(f *scannedField, t *toldThreat) bool {
 		return false
 	}
 	first, last := t.first(), t.last()
+	switch {
+	case supposedBomb(t.before):
+		return false // "if a bomb goes off at school"
+	case len(t.next) > 0 && placeLinks[t.next[0]]:
+		if _, unreal := readPlacePhrase(t.next[0], t.next[1:]); unreal {
+			return false // "will go off in the group chat"
+		}
+	}
 	switch {
 	case last == "hai" || last == "h":
 		// "bomb rakha hai"; "school mein bomb hai", "bomb hai school mein",
@@ -903,7 +967,7 @@ var (
 	// attackWanted, and attackedPlaces what it is called on.
 	harmCallers = canonSetOf(`someone somebody anyone anybody everyone everybody guys bros lets let's let us we i can
 		will would should must need needs gotta have has to please pls plz just go come and now then ok okay so
-		hope wish today tonight tomorrow tmrw kal really`)
+		hope wish today tonight tomorrow tmrw kal really help join me`)
 	attackWanted = canonSetOf(`want wants wanna`)
 	// titleLinks may stand between "in" and a game's title.
 	titleLinks     = canonSetOf(`the a my our your this clash of`)
@@ -991,7 +1055,6 @@ var (
 	bombTalk = canonSetOf(`threat threats hoax hoaxes scare scares call calls email emails mail mails rumour rumours
 		rumor rumors news alert alerts shelter shelters squad cyclone playlist song songs reel reels outfit ass ahh
 		joke jokes`)
-	placedVerbs  = canonSetOf(`put placed kept planted hid left set`)
 	plantedForms = canonSetOf(`planted hidden placed ticking armed kept buried set ready`)
 	// alarmWords may come before a bomb announced: "attention, there's a bomb
 	// in the library", "there will be a bomb blast".
