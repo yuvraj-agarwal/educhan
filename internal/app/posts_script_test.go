@@ -520,7 +520,8 @@ func TestTheScriptActsOnAPostInACommunity(t *testing.T) {
 	o := newOperator(t, h.base)
 	thread := h.createThread("u-mit", "", "", "a thread on campus")
 	at := h.address("u-mit", thread.ThreadNo, thread.ThreadNo)
-	const ring, off = "campus security: MIT Police, +1 617 253 1212\n", "its community is off"
+	desk := campusSecurity("u-mit").Security
+	ring, off := "campus security: "+desk.Name+", "+desk.Phone+"\n", "its community is off"
 
 	h.switched(communityOff)
 	says(t, "marking one", o.does("mark", at), at, ring, "  | a thread on campus\n", off, forPost("hide", at))
