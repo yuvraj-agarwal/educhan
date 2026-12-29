@@ -21,7 +21,7 @@ Twenty boards, from `/math/` and `/law/` to `/exam/`, `/career/` and `/adv/`, op
 
 ## Privacy
 
-- **The server never writes an IP address to its database or its logs.** It holds them in memory, to limit how often anyone can ask for something. On Google Cloud, the deploy script also stops the request logs, which carry them, from being stored.
+- **The server never writes an IP address to its database or its logs.** It holds addresses in memory, to limit how often anyone can ask for something. On Google Cloud, the deploy script also stops the request logs, which carry addresses, from being stored.
 - **Pages load nothing from other companies:** no analytics, no ads, no third-party scripts or fonts. The captcha is a puzzle that the browser solves by itself, and educhan sets and checks it.
 - **Reading and posting set no cookies.**
 - **Nothing about who sent a report is stored.**
