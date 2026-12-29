@@ -36,6 +36,8 @@ type App struct {
 	revealSteps *actionMeter
 	// refusals counts the posts the content rules sent back to each client.
 	refusals *refusalBudget
+	// requestLimiter bounds how much each client asks for, reading included.
+	requestLimiter *requestLimiter
 	// captcha issues and checks the captcha's puzzles; nil when the captcha is
 	// off. captchaMeter counts each address's challenges, to make them harder
 	// for an address asking fast.
@@ -123,23 +125,24 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 		sender = mailer.NewDev(os.Stdout)
 	}
 	a := &App{
-		cfg:           cfg,
-		log:           log,
-		pool:          pool,
-		store:         NewStore(pool),
-		media:         blobs,
-		domains:       domains,
-		sender:        sender,
-		threadLimiter: newCooldownLimiter(cfg.ThreadCooldown),
-		postLimiter:   newCooldownLimiter(cfg.PostCooldown),
-		uploadLimiter: newCooldownLimiter(cfg.UploadCooldown),
-		verifyLimiter: newCooldownLimiter(cfg.VerifyCooldown),
-		reportLimiter: newCooldownLimiter(cfg.ReportCooldown),
-		revealSteps:   newActionMeter(revealStepLimit, revealMeterWindow),
-		refusals:      newRefusalBudget(cfg.RefusalLimit, refusalWindow),
-		captcha:       newCaptcha(cfg),
-		captchaMeter:  newCaptchaMeter(),
-		schemaAhead:   schemaAhead,
+		cfg:            cfg,
+		log:            log,
+		pool:           pool,
+		store:          NewStore(pool),
+		media:          blobs,
+		domains:        domains,
+		sender:         sender,
+		threadLimiter:  newCooldownLimiter(cfg.ThreadCooldown),
+		postLimiter:    newCooldownLimiter(cfg.PostCooldown),
+		uploadLimiter:  newCooldownLimiter(cfg.UploadCooldown),
+		verifyLimiter:  newCooldownLimiter(cfg.VerifyCooldown),
+		reportLimiter:  newCooldownLimiter(cfg.ReportCooldown),
+		revealSteps:    newActionMeter(revealStepLimit, revealMeterWindow),
+		refusals:       newRefusalBudget(cfg.RefusalLimit, refusalWindow),
+		requestLimiter: newRequestLimiter(cfg.RequestLimit, log),
+		captcha:        newCaptcha(cfg),
+		captchaMeter:   newCaptchaMeter(),
+		schemaAhead:    schemaAhead,
 	}
 	every := cfg.cooldownSweepEvery
 	if every <= 0 {
@@ -147,7 +150,7 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 	}
 	a.cooldownSweep = newCooldownSweep(every,
 		a.threadLimiter, a.postLimiter, a.uploadLimiter, a.verifyLimiter, a.reportLimiter,
-		a.revealSteps, a.refusals, a.captchaMeter)
+		a.revealSteps, a.refusals, a.captchaMeter, a.requestLimiter)
 	a.stopCooldownSweep = a.cooldownSweep.start()
 	return a, nil
 }
@@ -361,10 +364,14 @@ func (a *App) Routes() http.Handler {
 
 	mux.Handle("/", a.webHandler())
 
+	// The limit comes before the log, so a request it refuses leaves no line
+	// there, and after the sweep, which a flood that has every request refused
+	// must not hold back.
 	return chain(mux,
 		recoverPanics(a.log),
 		a.cooldownSweep.beforeEachRequest,
-		requestLogger(a.log),
 		securityHeaders,
+		limitRequests(a.requestLimiter, a.cfg.TrustedProxyHops),
+		requestLogger(a.log),
 	)
 }

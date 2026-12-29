@@ -62,6 +62,7 @@ optional institutional verification badges are implemented. Bans are not.
     pair (`markupBlocks`), which the front end's `parseMarkup` mirrors.
   - `middleware.go` — logging, panic recovery, security headers, client IP.
   - `ratelimit.go` — per-client flood control, and the sweep that forgets expired entries.
+  - `requestlimit.go` — how much one client may ask for in a minute, reading included.
   - `migrate.go` + `migrations/*.sql` — versioned migrations.
   - `web/` — the embedded single-page UI (`index.html`, `app.css`, `app.js`,
     `compose.js` with `compose.css` for the posting page's choice of topic, and
@@ -270,14 +271,15 @@ psql -h localhost -p 5432 -U educhan -d educhan \
 ```
 
 Flood control is on by default (`EDUCHAN_THREAD_COOLDOWN=30`, `EDUCHAN_POST_COOLDOWN=5`,
-`EDUCHAN_UPLOAD_COOLDOWN=15`, `EDUCHAN_REPORT_COOLDOWN=5` seconds, and
-`EDUCHAN_REFUSAL_LIMIT=60` posts the content rules send back per minute), so scripted
-loops will see `429` with a `Retry-After` header. Set them to `0` when a test needs to
-post or report rapidly, or to probe the content rules with many refused posts:
+`EDUCHAN_UPLOAD_COOLDOWN=15`, `EDUCHAN_REPORT_COOLDOWN=5` seconds,
+`EDUCHAN_REFUSAL_LIMIT=60` posts the content rules send back per minute, and
+`EDUCHAN_REQUEST_LIMIT=1200` requests per minute), so scripted loops will see `429` with
+a `Retry-After` header. Set them to `0` when a test needs to post, report or ask
+rapidly, or to probe the content rules with many refused posts:
 
 ```bash
 EDUCHAN_THREAD_COOLDOWN=0 EDUCHAN_POST_COOLDOWN=0 EDUCHAN_UPLOAD_COOLDOWN=0 \
-  EDUCHAN_REPORT_COOLDOWN=0 EDUCHAN_REFUSAL_LIMIT=0 make run
+  EDUCHAN_REPORT_COOLDOWN=0 EDUCHAN_REFUSAL_LIMIT=0 EDUCHAN_REQUEST_LIMIT=0 make run
 ```
 
 The captcha is off unless `EDUCHAN_CAPTCHA_SECRET` is set, to at least 32 bytes, and
@@ -486,10 +488,11 @@ properties and needs a browser check before the test changes.
   (`CAPTCHA_INSECURE` otherwise) with `Worker` and `crypto.subtle` (`CAPTCHA_FAILED`
   otherwise), failing before any fetch, and only on a response shaped like a challenge
   (`CAPTCHA_UNAVAILABLE` otherwise); a `429` from `/api/captcha` says too many checks
-  were started from the reader's network, with its wait (`captchaBusy`), never a post's
-  or a code request's cooldown. Every copy is terminated when the puzzle ends, a throw
-  while starting them included. A copy that times out answers `null`, and the puzzle is
-  said to have taken too long (`CAPTCHA_TOO_SLOW`) only when every copy did, failed
+  were started from the reader's network, with its wait, or, with none given, too many
+  requests of any kind (`captchaBusy`), never a post's or a code request's cooldown.
+  Every copy is terminated when the puzzle ends, a throw while starting them included. A
+  copy that times out answers `null`, and the puzzle is said to have taken too long
+  (`CAPTCHA_TOO_SLOW`) only when every copy did, failed
   (`CAPTCHA_FAILED`) otherwise. The answer is kept in the `captcha` object in memory
   only, never in storage or a draft, and read only by `captchaAnswer`, `takeCaptcha`,
   `keepCaptcha` and `solveCaptcha`. `sendWithCaptcha` sends a post, a code request or a
@@ -2004,16 +2007,16 @@ curl -s -X POST localhost:8080/api/moderators -H 'X-Mod-Key: dev-mod-key' \
 - Config via env vars, listed in `.env.example` and the README table: `DATABASE_URL`,
   `EDUCHAN_ADDR`, `EDUCHAN_POSTER_ID_SALT`, `EDUCHAN_TRUST_PROXY`,
   `EDUCHAN_THREAD_COOLDOWN`, `EDUCHAN_POST_COOLDOWN`, `EDUCHAN_UPLOAD_COOLDOWN`,
-  `EDUCHAN_REPORT_COOLDOWN`, `EDUCHAN_REFUSAL_LIMIT`, `EDUCHAN_LOG_FORMAT`,
-  `EDUCHAN_MEDIA_BACKEND`, `EDUCHAN_UPLOAD_DIR`, `EDUCHAN_GCS_BUCKET`,
-  `EDUCHAN_GCS_PREFIX`, `EDUCHAN_MAX_UPLOAD_BYTES`, `EDUCHAN_MOD_KEY`,
-  `EDUCHAN_VERIFY_SECRET`, `EDUCHAN_VERIFY_CODE_TTL`, `EDUCHAN_VERIFY_CREDENTIAL_TTL`,
-  `EDUCHAN_VERIFY_COOLDOWN`, `EDUCHAN_VERIFY_DOMAINS`, `EDUCHAN_UPLOADS_ENABLED`,
-  `EDUCHAN_MAIL_DEV`, `EDUCHAN_DB_MAX_CONNS`, `EDUCHAN_CAPTCHA_SECRET`,
-  `EDUCHAN_CAPTCHA_WORK`. `listenAddr` in `config.go` also reads `PORT` — the bare port
-  number Cloud Run injects — when `EDUCHAN_ADDR` is unset, so a container listens where
-  the platform expects. An explicit `EDUCHAN_ADDR` still wins, which is why the deploy
-  config leaves it unset.
+  `EDUCHAN_REPORT_COOLDOWN`, `EDUCHAN_REFUSAL_LIMIT`, `EDUCHAN_REQUEST_LIMIT`,
+  `EDUCHAN_LOG_FORMAT`, `EDUCHAN_MEDIA_BACKEND`, `EDUCHAN_UPLOAD_DIR`,
+  `EDUCHAN_GCS_BUCKET`, `EDUCHAN_GCS_PREFIX`, `EDUCHAN_MAX_UPLOAD_BYTES`,
+  `EDUCHAN_MOD_KEY`, `EDUCHAN_VERIFY_SECRET`, `EDUCHAN_VERIFY_CODE_TTL`,
+  `EDUCHAN_VERIFY_CREDENTIAL_TTL`, `EDUCHAN_VERIFY_COOLDOWN`, `EDUCHAN_VERIFY_DOMAINS`,
+  `EDUCHAN_UPLOADS_ENABLED`, `EDUCHAN_MAIL_DEV`, `EDUCHAN_DB_MAX_CONNS`,
+  `EDUCHAN_CAPTCHA_SECRET`, `EDUCHAN_CAPTCHA_WORK`. `listenAddr` in `config.go` also
+  reads `PORT` — the bare port number Cloud Run injects — when `EDUCHAN_ADDR` is unset,
+  so a container listens where the platform expects. An explicit `EDUCHAN_ADDR` still
+  wins, which is why the deploy config leaves it unset.
 - Flood control lives in `ratelimit.go` and is applied in `handlers.go` in two halves:
   `notCoolingDown` checks the cooldowns `postCooldowns` lists and starts nothing, and
   `allow` checks them again and starts them all once the content rules have let the post
@@ -2044,37 +2047,42 @@ curl -s -X POST localhost:8080/api/moderators -H 'X-Mod-Key: dev-mod-key' \
   after `allow` too. State is per process and in memory, the refusal budget, the
   captcha's challenge count (`captchaMeter`) and the mutual reveal's count of each
   credential's steps (`actionMeter`) included — a shared backend means replacing
-  `cooldownLimiter` and `refusalBudget`, which nothing else depends on, and the meters.
+  `cooldownLimiter`, `refusalBudget` and `requestLimiter`, which nothing else depends
+  on, and the meters.
   The client is whatever `clientIP` returns, and that is what "client address" means
-  everywhere in the code and the docs: an IPv4 address as it is, or an IPv6 address cut by
-  `addressKey` in `middleware.go` to the first address of its /64 (`2001:db8:1:2::`),
+  everywhere in the code and the docs: an IPv4 address as it is, or an IPv6 address cut
+  by `addressKey` in `middleware.go` to the first address of its /64 (`2001:db8:1:2::`),
   which is all an in-memory key holds for an IPv6 client. Every limit that takes
-  `clientIP` is keyed on it (today the posting, upload and report cooldowns, the refusal
-  budget, the captcha's challenge meter and the per-client half of the code-request
-  cooldown, whose other half is keyed on the email's hash), and so is the poster ID of a
-  post with no poster key. A subscriber is normally handed at least a /64 and can use
-  any address in it, so keyed on the whole address one client could take a fresh key
-  with every request. Everyone in one /64 shares those keys, as everyone behind one IPv4
-  NAT address does (`TestClientIP`, and through the handlers `ipv6_grouping_test.go`
-  and, for the challenge meter, `TestCaptchaChallengesPerAddress`). The forwarded entry
-  and the peer both go through `addressKey`; a path into `clientIP` that skipped it
-  would give an IPv6 client a fresh key per request again. A holder of a shorter prefix,
-  a /56 or a /48, still has many /64s, and so many keys: a known limit, stated in the
-  README, that the code does not close.
+  `clientIP` is keyed on it (today the request limit, the posting, upload and report
+  cooldowns, the refusal budget, the captcha's challenge meter and the per-client half
+  of the code-request cooldown, whose other half is keyed on the email's hash), and so
+  is the poster ID of a post with no poster key. A subscriber is normally handed at
+  least a /64 and can use any address in it, so keyed on the whole address one client
+  could take a fresh key with every request. Everyone in one /64 shares those keys, as
+  everyone behind one IPv4 NAT address does (`TestClientIP`, and through the handlers
+  `ipv6_grouping_test.go` and, for the challenge meter,
+  `TestCaptchaChallengesPerAddress`). The forwarded entry and the peer both go through
+  `addressKey`; a path into `clientIP` that skipped it would give an IPv6 client a fresh
+  key per request again. A holder of a shorter prefix, a /56 or a /48, still has many
+  /64s, and so many keys: a known limit, stated in the README, that the code does not
+  close.
   The keys carry client addresses, so the limiters are also a privacy surface: `New`
-  builds a `cooldownSweep` over all five limiters, the refusal budget, the captcha's
-  challenge meter (`captchaMeter`) and the mutual reveal's step meter, which holds no
-  address (anything with `sweepExpired` is `expiring`), and
-  starts its timer, which drops every expired entry each `cooldownSweepInterval` (one
-  minute), and `Close` stops it. The meter counts in one-minute windows of the clock and
-  the budget in a minute that starts at an address's first refusal; each forgets the
+  builds a `cooldownSweep` over all five limiters, the refusal budget, the request
+  limit, the captcha's challenge meter (`captchaMeter`) and the mutual reveal's step
+  meter, which holds no address (anything with `sweepExpired` is `expiring`), and starts
+  its timer, which drops every expired entry each `cooldownSweepInterval` (one minute),
+  and `Close` stops it. The meter counts in one-minute windows of the clock and the
+  budget in a minute that starts at an address's first refusal; each forgets the
   address's count when that minute ends, so each is a one-minute cooldown for this bound
-  (`TestCaptchaMeterForgetsAddresses`, `TestRefusalBudget`).
+  (`TestCaptchaMeterForgetsAddresses`, `TestRefusalBudget`). The request limit's
+  cooldown is the time an address takes to make up for what it asked, two minutes at
+  most (`requestMemory`, `TestWhatAnAddressOwesHasABound`).
   **While the process has CPU, an address is held in memory no longer than the longest
   cooldown that applies to it plus one minute**, counted from its last action that
-  started one, busy server or quiet. A host that gives CPU only during requests, which is
-  Cloud Run's default (request-based billing), holds the timer back on an idle instance,
-  so `beforeEachRequest` (in `Routes`) runs an overdue sweep before a request is handled;
+  started one (for the request limit, the end of its last request), busy server or
+  quiet. A host that gives CPU only during requests, which is Cloud Run's default
+  (request-based billing), holds the timer back on an idle instance, so
+  `beforeEachRequest` (in `Routes`) runs an overdue sweep before a request is handled;
   until a request arrives or the instance stops, an idle instance still holds what it
   last saw, and on Cloud Run the one-minute bound needs CPU always allocated
   (`--no-cpu-throttling`). The README's Flood control section states the bound with that
@@ -2089,8 +2097,35 @@ curl -s -X POST localhost:8080/api/moderators -H 'X-Mod-Key: dev-mod-key' \
   through `Config.cooldownSweepEvery`). The record-time sweep past
   `cooldownSweepThreshold` only bounds a burst between two ticks, and runs again only
   once the map has doubled since the last sweep (`sweepAt`): a map of live cooldowns,
-  which no sweep can shrink, swept on every record would cost every admission a pass over
-  it while holding `admission` (`TestCooldownLimiterSweepsOnceEachTimeItDoubles`).
+  which no sweep can shrink, swept on every record would cost every admission a pass
+  over it while holding `admission` (`TestCooldownLimiterSweepsOnceEachTimeItDoubles`).
+- The request limit (`requestlimit.go`, `EDUCHAN_REQUEST_LIMIT`) bounds all that one
+  client address asks for, reading included, so that a flood from one address takes
+  neither the instance from everybody else nor much of what is paid for the data sent.
+  Each instance counts for itself, so behind four of them one address can make up to
+  4,800 requests a minute. `limitRequests` stands in `Routes` before the request log and
+  every handler, so a refused request costs no query and leaves no line, and after
+  `beforeEachRequest`, or a flood that has every request refused would hold the overdue
+  sweep back (`TestARequestPastTheLimitGetsNoFurther`,
+  `TestRefusalsReachTheLogDuringTheFlood`). Each sweep logs one `requests refused`
+  warning with how many there were since the last, and no address; keep those words,
+  which whoever runs the server looks for in the log.
+  An address owes for what it asked and makes up for it evenly. A request to the API
+  costs a share of the minute, one for anything else a tenth of that (`fileRequests`),
+  and an answer past `requestBytes` a share for each, charged once it has been sent,
+  because data sent out costs money: without that, one address asking for `app.js`
+  uncompressed could draw some 6,000 GiB a day from one instance, and with it 211 at
+  most. Nothing and nobody is exempt, not `/healthz` and not the moderators.
+  `TestAClassOf200CanOpenTheSiteAtOnce` opens the site 200 times at one moment from one
+  address, with the files that `index.html` and `app.js` name. When a new or larger file
+  makes it fail, make the page cost less or raise `defaultRequestLimit`; a campus behind
+  one address is refused otherwise.
+  The `429` has no `retry_after`, which the page would word as a post sent too soon
+  after another (`errorMessage`), so its sentence reaches the reader as it is, and
+  `captchaBusy` words the one that answers `/api/captcha`. `byteCounter` counts what an
+  answer sends and has `Unwrap`, so `http.ResponseController` still finds the connection
+  (`TestTheRequestLimitLeavesTheConnectionToTheHandler`). At most `requestAddresses` are
+  held; past that each new address takes another's place.
 - `EDUCHAN_TRUST_PROXY` is a count, not a boolean (`true` still means 1), and what it
   counts is the entries the proxies in front append to `X-Forwarded-For`, not the
   proxies: Google's load balancer is one and appends two. `clientIP` in `middleware.go`

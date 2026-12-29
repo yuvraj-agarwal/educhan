@@ -360,7 +360,7 @@ func TestTheFAQSaysWhatAReportDoes(t *testing.T) {
 	// The rest of what the site says about itself knows of reports too.
 	for id, wants := range map[string][]string{
 		"faq-checks":    {`you can <a href="#faq-report">report</a> a post that breaks them`},
-		"faq-anonymity": {`When you post, report a post, ask for a badge code or start the <a href="#faq-check">anti-spam check</a>, the server holds your IP address`},
+		"faq-anonymity": {`When you open a page, send a post, report one, ask for a badge code or start the <a href="#faq-check">anti-spam check</a>, the server holds your IP address in its memory, and only there`},
 		"faq-threads":   {`Posts a moderator took down are kept out of sight for longer (<a href="#faq-report">why, and how long</a>)`},
 	} {
 		for _, want := range wants {

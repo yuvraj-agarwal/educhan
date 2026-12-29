@@ -14,17 +14,19 @@ import (
 const cooldownSweepThreshold = 4096
 
 // cooldownSweepInterval is how often a cooldownSweep drops every entry whose
-// cooldown has passed. The keys are client addresses, as are the refusal
-// budget's and the captcha meter's, whose one-minute windows count as cooldowns
-// here, so this is the bound on how long the server remembers one while the
-// process has CPU: an address is held in memory no longer than the longest
-// cooldown that applies to it plus one minute, counted from its last action
-// that started a cooldown (in the refusal budget, from the first refusal in its
-// window), however quiet the server is. A host that gives the process CPU only
-// while it answers a request, which is Cloud Run's default, holds the timer
-// back while the instance is idle; there the sweep runs before the instance
-// answers its next request, so an idle instance keeps expired entries until
-// then or until it is shut down. The address is never written anywhere else.
+// cooldown has passed. The keys are client addresses, and so are those of the
+// refusal budget, the captcha meter and the request limit. For the first two a
+// cooldown here is their one-minute window, and for the request limit it is the
+// time an address takes to make up for what it asked, two minutes at most
+// (requestMemory). So this is the bound on how long the server remembers an
+// address while the process has CPU: it is held in memory no longer than the
+// longest cooldown that applies to it plus one minute, counted from its last
+// request (in the refusal budget, from the first refusal in its window), however
+// quiet the server is. A host that gives the process CPU only while it answers a
+// request, which is Cloud Run's default, holds the timer back while the instance
+// is idle; there the sweep runs before the instance answers its next request, so
+// an idle instance keeps expired entries until then or until it is shut down.
+// The address is never written anywhere else.
 const cooldownSweepInterval = time.Minute
 
 // cooldownLimiter enforces a minimum interval between two actions from the same
@@ -290,7 +292,8 @@ type cooldownSweep struct {
 }
 
 // expiring is anything a cooldownSweep keeps short-lived: the cooldown
-// limiters, the refusal budget, and the captcha's challenge meter.
+// limiters, the refusal budget, the request limit, the captcha's challenge
+// meter, and the mutual reveal's meter of steps.
 type expiring interface {
 	sweepExpired()
 }
