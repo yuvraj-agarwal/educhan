@@ -4207,8 +4207,12 @@ function ageQuestionHTML() {
       <div class="actions">
         <button class="btn primary" type="submit">Next</button>
       </div>
-      <p class="age-note">Here about a post? You can <a href="/contact">write to us</a> without
-        answering. The <a href="/privacy">privacy policy</a> says what we keep.</p>
+      <p class="age-note">${
+        hasContactPage()
+          ? `Here about a post? You can <a href="/contact">write to us</a> without
+        answering. `
+          : ""
+      }The <a href="/privacy">privacy policy</a> says what we keep.</p>
     </form>`;
 }
 
