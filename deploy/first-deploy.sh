@@ -27,9 +27,9 @@
 # later run that finds an allowance for it.
 #
 # With ALERT_EMAILS it also has Google Cloud send an email when the content rules
-# hold a post for a moderator (deploy/README.md section 2.11), and when far more
-# traffic than usual reaches the site (section 2.13). Later runs leave those
-# alerts as they are without ALERT_EMAILS.
+# hold a post for a moderator, when a reader's report is urgent (deploy/README.md
+# section 2.11), and when far more traffic than usual reaches the site (section
+# 2.13). Later runs leave those alerts as they are without ALERT_EMAILS.
 #
 # It switches the posting captcha on: its secret (EDUCHAN_CAPTCHA_SECRET) is made
 # once, in Secret Manager, like the poster-ID salt and the moderation key.
@@ -67,10 +67,10 @@ EDGE_RATE="${EDGE_RATE:-}"
 # have none. It takes nothing away: where there can be a policy, the run makes it
 # as it would without this.
 ALLOW_NO_ARMOR="${ALLOW_NO_ARMOR:-}"
-# Who gets an email when a post is held or the site is flooded: one address, or
-# several with a comma and no space between them. Unset, no alert is made, and one
-# that is there is left exactly as it stands. Set, both alerts are made or put
-# back as a whole, for these addresses and no others.
+# Who gets an email when a post is held, a report is urgent or the site is
+# flooded: one address, or several with a comma and no space between them. Unset,
+# no alert is made, and one that is there is left exactly as it stands. Set, all
+# three alerts are made or put back as a whole, for these addresses and no others.
 ALERT_EMAILS="${ALERT_EMAILS:-}"
 if [[ -z "$PROJECT_ID" ]]; then
   echo "usage: [DOMAIN=example.org] bash deploy/first-deploy.sh PROJECT_ID [REGION]" >&2
@@ -1091,9 +1091,10 @@ EOF
 email_alerts() {
   local channels policies address id label ids=() failed=""
   local page="the site's address, with /mod after it"
-  # The email about a held post opens the moderators' page (section 2.12) on the
-  # site's domain. A site without one gets no address there: run.app's stops
-  # answering once the site moves to a domain, and the email would go on giving it.
+  # The emails about a held post and an urgent report open the moderators' page
+  # (section 2.12) on the site's domain. A site without one gets no address there:
+  # run.app's stops answering once the site moves to a domain, and the emails would
+  # go on giving it.
   if [[ -n "$DOMAIN" ]]; then
     page="https://${DOMAIN}/mod"
   fi
@@ -1135,6 +1136,26 @@ https://github.com/yuvraj-agarwal/educhan/blob/main/deploy/README.md#211-held-po
 Then look once more five minutes after this email came. If another post was
 held in those minutes, no email says so.
 EOF
+  # An urgent report leaves a line of its own, and it says no more than that one
+  # came. Its policy is a second one because of Google's shortest wait: with one for
+  # both, a report could use up the email about a held threat, and a held post the
+  # one about a report. held_alert_test.go holds this filter to the app too.
+  alert_policy urgent-reports "a reader reported something urgent" "$(when_logged "A report is urgent" \
+    'jsonPayload.msg="report waiting" AND jsonPayload.urgent=true')" \
+    <<EOF || failed=1
+A reader has reported a post on educhan. They say that it is child abuse or a
+threat, that somebody may hurt or kill themselves, or that the post is about
+them. It may be on the site now, where everybody can read it.
+
+Please read the reported posts now, on the moderators' page:
+${page}
+
+What to do about one that could be real:
+https://github.com/yuvraj-agarwal/educhan/blob/main/deploy/README.md#211-held-posts
+
+Then look once more five minutes after this email came. If another urgent report
+came in those minutes, no email says so.
+EOF
   alert_policy flood "a flood of traffic is reaching the site" "$(when_flooded)" <<EOF || failed=1
 Far more traffic than usual is reaching educhan: more than 7,500 requests in
 five minutes, or more than 1 GiB sent out in ten.
@@ -1167,7 +1188,7 @@ EOF
 }
 ALERT_FAILED=""
 if [[ -n "$ALERT_EMAILS" ]]; then
-  step "Emails to ${ALERT_EMAILS//,/, } when a post is held or the site is flooded"
+  step "Emails to ${ALERT_EMAILS//,/, } when a post is held, a report is urgent or the site is flooded"
   # Never a reason to stop: the site is up, and may still have to move to its
   # domain. The end of the run says what is missing.
   if email_alerts; then
@@ -2025,9 +2046,9 @@ if [[ -n "$ALERT_FAILED" ]]; then
 
 WARNING: this run could not finish setting up the email alerts.
 The error is further up, under "Emails to". Until a run with the same
-ALERT_EMAILS has gone through, do not count on an email when a post is held or
-the site is flooded. Read the held posts yourself, every day (deploy/README.md
-section 2.11).
+ALERT_EMAILS has gone through, do not count on an email when a post is held, a
+report is urgent or the site is flooded. Read the held and the reported posts
+yourself, every day (deploy/README.md section 2.11).
 EOF
 fi
 if [[ -n "$LEFTOVER" ]]; then
@@ -2061,8 +2082,9 @@ Moderation key (keep it private; it goes in the X-Mod-Key header):
 The posting captcha is on. Image uploads and institutional verification are
 switched off.
 
-Expired archived threads and spent captcha answers are deleted, and the
-verification tables rewritten, daily at 03:17 UTC by the ${SWEEP_JOB} Job.
+Expired archived threads, posts removed 180 days ago and spent captcha answers
+are deleted, and the verification tables rewritten, daily at 03:17 UTC by the
+${SWEEP_JOB} Job.
 Run it once now: its first run also checks that the database role may vacuum
 pg_statistic, and if it fails, deploy/README.md section 2.9 says how to read
 why.
@@ -2124,20 +2146,24 @@ if [[ -n "$ALERT_EMAILS" && -z "$ALERT_FAILED" ]]; then
   cat <<EOF
 
 An email goes to ${ALERT_EMAILS//,/, } when a post is held for a
-moderator: one in five minutes at most, and 20 a day. Try it once. Wait a few
-minutes, then log a line like the one that a held post leaves:
+moderator, and another when a reader's report is urgent: one of each in five
+minutes at most, and 20 of each a day. Try both once. Wait a few minutes, then
+log a line like the one that each of them leaves:
 
-  gcloud logging write educhan-alert-test '{"msg":"request","method":"POST","path":"/alert-test","status":202}' \\
-    --payload-type=json --monitored-resource-type=cloud_run_revision \\
-    --monitored-resource-labels=project_id=${PROJECT_ID},service_name=${SERVICE},configuration_name=${SERVICE},revision_name=alert-test,location=${REGION}
+  for line in '{"msg":"request","method":"POST","path":"/alert-test","status":202}' \\
+      '{"msg":"report waiting","urgent":true}'; do
+    gcloud logging write educhan-alert-test "\$line" \\
+      --payload-type=json --monitored-resource-type=cloud_run_revision \\
+      --monitored-resource-labels=project_id=${PROJECT_ID},service_name=${SERVICE},configuration_name=${SERVICE},revision_name=alert-test,location=${REGION}
+  done
 
-The email comes from alerting-noreply@google.com within a few minutes; look in
-the spam folder too. deploy/README.md section 2.11 says how to read the held
-posts, and how to change the addresses or stop the emails.
+Two emails come from alerting-noreply@google.com within a few minutes; look in
+the spam folder too. deploy/README.md section 2.11 says how to read the posts,
+and how to change the addresses or stop the emails.
 
-An email goes to them when the site is flooded as well, and again every hour for
-as long as that goes on. Read section 2.13 before you need it: it says how to
-tell a crowd from an attack, and how to close the site.
+A third goes to them when the site is flooded, and again every hour for as long
+as that goes on. Read section 2.13 before you need it: it says how to tell a
+crowd from an attack, and how to close the site.
 EOF
 fi
 if [[ -n "$COUNT_UP" ]]; then
