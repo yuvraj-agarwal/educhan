@@ -100,7 +100,7 @@ With `DOMAIN=your.domain` in front, the same command also puts the site on
 that domain, behind a load balancer with Cloud Armor, and closes `run.app` to
 the public once the domain answers (section 2.10).
 
-With `ALERT_EMAILS=you@example.com` in front, it also has Google Cloud send an
+With `ALERT_EMAILS=YOUR_ADDRESS` in front, it also has Google Cloud send an
 email when the content rules hold a post for a moderator, when a reader reports
 something urgent, and when far more traffic than usual reaches the site. Section
 2.11 says how to read the held and the reported posts, which somebody has to do
@@ -919,7 +919,7 @@ What the run builds, all named so a later run finds it again:
 | Global address | `educhan-ip` | The IPv4 address the DNS records point at |
 | Serverless network endpoint group | `educhan-neg` (in `REGION`) | How the load balancer reaches the Cloud Run service |
 | Backend service | `educhan-backend` | `EXTERNAL_MANAGED`, request logging off, the Armor policy attached (unless there is none yet: "Without Cloud Armor", below), and `Strict-Transport-Security: max-age=31536000` on every answer from the service |
-| Cloud Armor policy | `educhan-edge` | One rule at priority 1000: more than 1200 requests a minute from one address get `429`. The script makes the rule where the policy has none and leaves one that is there as it stands, so a rule changed by hand stays changed; a run with `EDGE_RATE=n`, from 1 to 1000000, sets every part of the script's rule again, with `n` requests a minute, and takes it out of preview |
+| Cloud Armor policy | `educhan-edge` | One rule at priority 1000: more than 3000 requests a minute from one address get `429`. The script makes the rule where the policy has none and leaves one that is there as it stands, so a rule changed by hand stays changed; a run with `EDGE_RATE=n`, from 1 to 1000000, sets every part of the script's rule again, with `n` requests a minute, and takes it out of preview |
 | Certificates | `educhan-cert`, `educhan-cert-www` | Google-managed, one per name, so each goes live with its own DNS record |
 | SSL policy | `educhan-tls` | `MODERN`, TLS 1.2 and up |
 | URL maps | `educhan`, `educhan-http` | Everything goes to the service, except that `www.` is redirected to the bare name and `http://` to `https://`, both with `301` |
@@ -929,6 +929,13 @@ What the run builds, all named so a later run finds it again:
 All of these belong to Compute Engine, so with a domain the script enables one
 API more, `compute.googleapis.com`, which a site on `run.app` alone does not
 need.
+
+**Two limits for each address.** The app has a limit of its own ([Flood
+control](../README.md#flood-control)). It goes by what a request costs to answer,
+so it counts a small file as a tenth of one. Cloud Armor refuses a request before
+it reaches the app, but counts every one alike. So its limit is the higher of the
+two: a class of 200 that opens the site together, behind one campus address, makes
+2,400 requests, and most of them are for small files.
 
 **Nothing here keeps a visitor's address.** A load balancer's request log has an
 entry for every request with the visitor's address and the time (section 2.8),
@@ -959,23 +966,24 @@ is still written for requests that come through the load balancer.
 **Moving visitors from `run.app` to the domain is two updates, in a fixed
 order.** The app finds the visitor's address in `X-Forwarded-For` by counting
 entries from the right (`EDUCHAN_TRUST_PROXY`, section 4). On `run.app` the
-count is one: Cloud Run's front end adds the caller's address. The load
-balancer adds two entries, the visitor's address and then its own, so behind
-it the count is two. Two is only safe with `run.app` closed: open, a client
-could send an `X-Forwarded-For` of its own straight to `run.app` and pick its
-own flood-control bucket. One with `run.app` closed is the lesser fault: every
+count is one: Cloud Run's front end adds the caller's address. The load balancer
+adds two entries, the visitor's address and then its own, so behind it the count
+is two. Two is only safe with `run.app` closed: open, a client could send an
+`X-Forwarded-For` of its own straight to `run.app` and pick its own
+flood-control bucket. One with `run.app` closed is the lesser fault: every
 visitor shares the load balancer's bucket, so one person's post holds up
 everyone else's for the cooldown, their captcha challenges are counted as one
-visitor's, and sixty posts sent back by the content rules within a minute
-(`EDUCHAN_REFUSAL_LIMIT`) hold up everyone's for the rest of it. So the script
-closes `run.app` first, with `--ingress internal-and-cloud-load-balancing`,
-which answers outside requests to `run.app` with `404` and lets the load
-balancer's through. It waits, about five minutes at most, until Cloud Run
-reports the setting in force and a request from Cloud Shell to `run.app` is
-refused, and only then raises the count to two. For the few minutes in between,
-visitors share one bucket; at no point can a client choose its own. A run that
-stops between the two leaves `run.app` closed with the count at one, and the
-next run finishes the move.
+visitor's, sixty posts sent back by the content rules within a minute
+(`EDUCHAN_REFUSAL_LIMIT`) hold up everyone's for the rest of it, and all of them
+together can ask for no more than one address may (`EDUCHAN_REQUEST_LIMIT`,
+1,200 requests a minute). So the script closes `run.app` first, with
+`--ingress internal-and-cloud-load-balancing`, which answers outside requests to
+`run.app` with `404` and lets the load balancer's through. It waits, about five
+minutes at most, until Cloud Run reports the setting in force and a request from
+Cloud Shell to `run.app` is refused, and only then raises the count to two. For
+the few minutes in between, visitors share one bucket; at no point can a client
+choose its own. A run that stops between the two leaves `run.app` closed with
+the count at one, and the next run finishes the move.
 
 A run that stops part of the way, on an error or on Ctrl-C, ends with a few
 lines about it wherever it may have left something that should not wait: every
@@ -1257,18 +1265,18 @@ limits again, and the first that finds them above 0 makes the policy with its
 rule and attaches it. Until then every run ships its release and ends with a
 warning.
 
-What is missing meanwhile is the limit on how many requests one address can make.
-The app's own waits are about posting, and nothing in it limits reading
-([Flood control](../README.md#flood-control)). So one person with a script can
-make every page slow for as long as it runs, because the smallest database serves
-a few hundred reads a second at best. It costs money too. `--max-instances 4`
-caps the processor time, at about $9 a day, but not the data that is sent out,
-and a fast home line can draw some 1,000 GiB in a day, about $130 at the prices of
-December 2026. What Google's load balancer does by itself, with or without a
-policy, is absorb attacks on the network underneath.
+What is missing meanwhile is a limit in front of the app on how many requests one
+address can make. The app has its own, above, and refuses what goes past it before
+it does any work. So one person with a script can hardly slow the site for
+everyone else. But what the app refuses has still reached it, and Google bills it
+like any other request: about $0.50 for every million, at the prices of December
+2026. A script that makes 1,000 a second costs about $2 an hour, and only closing
+the site stops that. Neither limit stops a flood from many addresses at once. What
+Google's load balancer does by itself, with or without a policy, is absorb attacks
+on the network underneath.
 
-To stop such a flood, close the site. Section 2.13 says how, how to open it again,
-and how an email can tell you in time.
+Section 2.13 says how to close the site, how to open it again, and how an email can
+tell you of a flood in time.
 
 **Moving to another domain** is not a re-run, because the badge, the poster key
 and anything else a browser keeps belong to the address it was kept under, and
@@ -1445,7 +1453,7 @@ is held, or that a reader has reported one. To get them, run the script with the
 addresses to write to, up to 16, with a comma and no space between them:
 
 ```bash
-ALERT_EMAILS=you@example.com,friend@example.com bash deploy/first-deploy.sh YOUR_PROJECT_ID
+ALERT_EMAILS=YOUR_ADDRESS,THEIR_ADDRESS bash deploy/first-deploy.sh YOUR_PROJECT_ID
 ```
 
 Run it in Cloud Shell, which has the part of `gcloud` that this needs (`gcloud
@@ -1586,17 +1594,23 @@ A site that has no domain, and is in another region than `asia-south1`, needs
 ### 2.13 When the site is flooded
 
 Somebody shares a link and a crowd comes, or somebody with a script asks for
-pages as fast as they can. Both make every page slow, and both cost money for as
-long as they last. Cloud Run's processor time is capped (`--max-instances 4`, at
-about $9 a day), but what the site sends out is not, at about $0.13 a GiB. At the
-prices of December 2026 a script on a fast home line can cost about $5 an hour,
-and one on a rented server ten times that.
+pages as fast as they can.
+
+- **One address can hardly slow the site for everyone else.** The app answers 1,200
+  requests a minute from each, and refuses the rest before it does any work for
+  them ([Flood control](../README.md#flood-control)).
+- **A crowd can, and so can a script that uses many addresses.** Every page is then
+  slow until they have gone.
+- **Both cost money** for as long as they last. Cloud Run's processor time is
+  capped (`--max-instances 4`, at about $9 a day). Requests are not, at about $0.50
+  for every million, refused ones too, and neither is what the site sends out, at
+  about $0.13 a GiB. These are the prices of December 2026.
 
 **An email when it happens.** The run that sets up the email about held posts
 (section 2.11) sets up this one too, for the same addresses:
 
 ```bash
-ALERT_EMAILS=you@example.com,friend@example.com bash deploy/first-deploy.sh YOUR_PROJECT_ID
+ALERT_EMAILS=YOUR_ADDRESS,THEIR_ADDRESS bash deploy/first-deploy.sh YOUR_PROJECT_ID
 ```
 
 It goes by what Cloud Run counts, not by the log. It comes when more than 7,500
@@ -1609,8 +1623,20 @@ Do not count on a billing budget for this. Its email can be hours late, and a
 budget stops nothing.
 
 **A crowd or a script?** No log holds a visitor's address (section 2.8), so go by
-what is asked for. In Cloud Shell, this counts the paths of the latest 2,000
-requests:
+two other things. The first is how many requests the app refused. Each instance
+logs that once a minute, so add up the lines of the same minute. In Cloud Shell:
+
+```bash
+gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="educhan" AND jsonPayload.msg="requests refused"' \
+  --project YOUR_PROJECT_ID --freshness=10m --limit=40 --format='value(timestamp,jsonPayload.count)'
+```
+
+- **Thousands every minute**: one address, or a few, ask for far more than the app
+  gives them. That is a script, or a whole campus behind one address.
+- **None, or hardly any**: a crowd, or a script that uses many addresses.
+
+The second thing, what is asked for, tells which of the two it is. This counts the
+paths of the latest 2,000 requests that the app did not refuse:
 
 ```bash
 gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="educhan" AND jsonPayload.msg="request"' \
@@ -1624,11 +1650,18 @@ gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.serv
 - **A script** asks for one path over and over, or for every thread in turn by its
   number, and hardly ever for `/app.js`.
 
-For a crowd, leave the site open. It is slow until they have gone, and nothing is
-lost. To have no more of these emails meanwhile, open the alert in the console,
-under Monitoring and then Alerting, and snooze it.
+**What to do** depends on which it is:
 
-**Closing the site** stops a script. Google then answers every request with a
+- **For a crowd**, leave the site open. It is slow until they have gone, and
+  nothing is lost.
+- **For a script that the app refuses**, the site can stay open for as long as you
+  are willing to pay. 60,000 refused requests in a minute cost about $2 an hour.
+- **If pages no longer load**, or it costs too much, close the site.
+
+To have no more of these emails meanwhile, open the alert in the console, under
+Monitoring and then Alerting, and snooze it.
+
+**Closing the site** stops any flood. Google then answers every request with a
 `404`, and none of them reaches the app, so nearly all of the cost ends as well.
 It takes about a minute, and no post is lost:
 
@@ -1653,14 +1686,25 @@ gcloud run services update educhan --project YOUR_PROJECT_ID --region asia-south
 Try it after an hour or two. If the flood is still there the email comes again,
 and you close the site again.
 
-**Afterwards**, look at Cloud Armor (section 2.10). Where the site has it, no
-address gets more than 1,200 requests a minute through, so the flood came from
-several at once, and `EDGE_RATE=300` in front of a run lets each of them make
-fewer. Where Google does not allow it yet, one address was enough, so ask again.
+**Against a script that uses many addresses**, lower what each of them may ask for
+before you open the site again:
+
+```bash
+gcloud run services update educhan --project YOUR_PROJECT_ID --region asia-south1 --update-env-vars EDUCHAN_REQUEST_LIMIT=300
+```
+
+Where the site has Cloud Armor (section 2.10), a run of the script with
+`EDGE_RATE=300` in front, once the site is open, stops more of the flood before it
+reaches the app. Both stay that way through later runs, and both also turn people
+away where a campus or a phone network has all of them behind one address. So put
+them back when the flood is over, with `EDUCHAN_REQUEST_LIMIT=1200` and
+`EDGE_RATE=3000`. Where Google does not allow Cloud Armor yet, ask again.
 
 **What brings no email.** Requests that Cloud Armor or Cloud Run itself turns away
 are not counted, because they never reach the app. A script that stays under both
-numbers brings none either. It can still cost up to about $30 a day.
+numbers brings none either. It can still cost up to about $30 a day. And nothing
+writes to you when the site does not answer at all, so open it yourself now and
+then.
 
 No line in the log can try this alert, as one can for held posts. To see its email
 once, on an open site, set the threshold of its first condition to 1 in the
@@ -1798,6 +1842,7 @@ ones whose value differs between a development machine and Cloud Run:
 | `EDUCHAN_TRUST_PROXY` | `0` | `1`, or `2` behind the load balancer | How many entries at the end of `X-Forwarded-For` Google wrote. On `run.app`, Cloud Run's front end appends one, the caller's address. The load balancer of section 2.10 appends two, the visitor's address and then its own. Raised only after `run.app` is closed, and lowered before it opens again (section 2.10) |
 | `EDUCHAN_LOG_FORMAT` | `text` (default) | `json` | JSON is what Cloud Logging parses into structured fields |
 | `EDUCHAN_THREAD_COOLDOWN` / `_POST_` / `_UPLOAD_` / `_REPORT_` | `30` / `5` / `15` / `5` | same | Seconds; `0` disables one |
+| `EDUCHAN_REQUEST_LIMIT` | `1200` (default) | same | Requests a minute that one address can make of one instance, reading included ([Flood control](../README.md#flood-control)); `0` switches the limit off. Section 2.13 says when to lower it |
 | `EDUCHAN_MAX_UPLOAD_BYTES` | `8388608` | `8388608` | Cloud Run's own request limit is 32 MiB |
 | `EDUCHAN_DB_MAX_CONNS` | `3` (default) | `3` | Connection pool cap per instance; times `maxScale` it must fit the Cloud SQL tier (section 3) |
 | `EDUCHAN_UPLOADS_ENABLED` | `1` when testing images | **`false`** | Off refuses image posts with `403`. Keep it off until images are stripped of metadata and scanned |
@@ -1839,10 +1884,11 @@ counts against the memory limit, and an image uploaded to one instance answers
 `--max-instances 1` if you do.
 
 **Flood control is per instance.** `cooldownLimiter` (the cooldowns) and
-`refusalBudget` (`EDUCHAN_REFUSAL_LIMIT`) in `internal/app/ratelimit.go` hold
+`refusalBudget` (`EDUCHAN_REFUSAL_LIMIT`) in `internal/app/ratelimit.go`, and
+`requestLimiter` (`EDUCHAN_REQUEST_LIMIT`) in `internal/app/requestlimit.go`, hold
 their state in process memory, so with N instances a client gets up to N times
 each allowance. Moving them to shared storage — Memorystore, or a table — means
-replacing those two types, which nothing else depends on. The verification code
+replacing those three types, which nothing else depends on. The verification code
 cooldown rides on the first, so it is per instance too, and so is the count of
 captcha challenges per address (`captchaMeter` in `internal/app/captcha.go`).
 Spent captcha answers are not: they are in the database, so an answer works once
