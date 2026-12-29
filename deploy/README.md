@@ -1696,6 +1696,9 @@ bash deploy/communities.sh YOUR_PROJECT_ID off all
 - **Wait for the content rules made for communities**: posts about a person,
   threats against a campus, and meeting somebody who may be under 18. They are not
   built yet. Until they are, a community has only the checks every board has.
+- **Add communities to the privacy policy and the contact page**, in the release
+  that brings those content rules. `/privacy` and `/contact` are plain documents,
+  so they can't follow the switch as the Rules and the FAQ do.
 - **Have two moderators who look every morning and evening**, and the emails about
   held posts and urgent reports switched on (section 2.11).
 - **Ring the number of its campus security**, from the country you are in. `list`

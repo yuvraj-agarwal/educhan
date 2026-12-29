@@ -1430,11 +1430,12 @@ post is in and replaces itself with that thread, scrolled to the post, so Back d
 land on it twice. University communities are stored as `u-{name}` and live at `/u/{name}/`,
 with the same routes beneath. The top-level words kept for pages — `post`, `verify`,
 `mod`, `u`, `rules`, `faq`, `legal`, `terms`, `privacy`, `dmca`, `report`, `archive`,
-`safety`, and the server's own `api`, `media`, `healthz`, and `lib` — are never read as
-boards. `/post`, `/verify`, `/rules`, and `/faq` are pages; a word without a page yet
-shows the not-found view. `/mod` is a document of its own (`mod.html`, `mod.js` and `mod.css`), for the
-volunteer moderators, and nothing on the site links to it (see [The moderators'
-page](#the-moderators-page)).
+`safety`, `contact`, and the server's own `api`, `media`, `healthz`, and `lib` — are never
+read as boards. `/post`, `/verify`, `/rules`, and `/faq` are pages of the app; `/privacy`
+and `/contact` are documents of their own, with no script; a word without a page yet shows
+the not-found view. `/mod` is a document of its own as well (`mod.html`, `mod.js` and
+`mod.css`), for the volunteer moderators, and nothing on the site links to it (see
+[The moderators' page](#the-moderators-page)).
 
 - **Age screen**: educhan is open to anyone aged 13 and over (`MIN_AGE` in `app.js`; below
   13, COPPA's verifiable parental consent applies, which an anonymous site cannot give).
@@ -1573,7 +1574,7 @@ page](#the-moderators-page)).
   which case a note takes its place on the page and nothing else is drawn again, so a
   half-written reply stays. After a report of child abuse, of self-harm, of bullying or
   of a post about the reader it shows the helplines, and after any other what to do if
-  somebody is in danger. Once the footer links a contact page it also says that a report
+  somebody is in danger. As the footer links a contact page, it also says that a report
   gets no reply, and links that page for a reader who wants one. Nothing about a report
   is kept in the browser.
 - **Image cap**: the index and catalog show how many images a thread has, and on a server
