@@ -392,7 +392,8 @@ func TestTheRulesSayHowToReportAPost(t *testing.T) {
 }
 
 // Somebody who wants an answer, or their own post back, is sent to the contact
-// page from the thank-you, the rules and the FAQ alike, on a site that has one.
+// page from the thank-you, the rules, the FAQ and the age screen alike, on a site
+// that has one.
 func TestTheContactPageIsOfferedWhereThereIsOne(t *testing.T) {
 	script := appScript(t)
 	if got := squash(withoutComments(jsFunction(t, script, "hasContactPage"))); got !=
@@ -403,6 +404,7 @@ func TestTheContactPageIsOfferedWhereThereIsOne(t *testing.T) {
 		"the thank-you":            squash(withoutComments(jsFunction(t, script, "reportSentHTML"))),
 		"the rules":                squash(jsFunction(t, script, "renderRules")),
 		"the FAQ's answer on that": faqEntry(t, "faq-report"),
+		"the age screen":           squash(jsFunction(t, script, "ageQuestionHTML")),
 	} {
 		before, _, found := strings.Cut(source, `<a href="/contact"`)
 		if !found {
@@ -414,7 +416,7 @@ func TestTheContactPageIsOfferedWhereThereIsOne(t *testing.T) {
 		}
 	}
 	// Whatever else links it would be a dead end on a site without the page.
-	if n := strings.Count(script, `href="/contact"`); n != 4 {
-		t.Errorf("app.js names the contact page %d times, want the footer's link it looks for and three links", n)
+	if n := strings.Count(script, `href="/contact"`); n != 5 {
+		t.Errorf("app.js names the contact page %d times, want the footer's link it looks for and four links", n)
 	}
 }

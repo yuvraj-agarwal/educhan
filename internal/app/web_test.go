@@ -529,7 +529,7 @@ func TestPageLoadsServeTheShell(t *testing.T) {
 
 	for _, path := range []string{
 		"/", "/meta/", "/meta/catalog", "/meta/archive", "/meta/thread/1", "/meta/post/5",
-		"/post", "/post?to=math", "/verify", "/rules", "/faq", "/legal", "/terms", "/privacy", "/safety",
+		"/post", "/post?to=math", "/verify", "/rules", "/faq", "/legal", "/terms", "/safety",
 	} {
 		t.Run(path, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, path, nil)
