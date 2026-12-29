@@ -5247,6 +5247,10 @@ func (f *scannedField) threatCheck(v *view, m []int) bool {
 		if len(next) > 0 && thereNotThreat[next[0]] {
 			return false
 		}
+		// "that movie where there is a bomb in the bus"
+		if anyIn(ws, bombNames) && storyNamed(wordsIn(sentence)) {
+			return false
+		}
 		if len(next) > 1 && is(next[0], "on") && is(next[1], "titan") {
 			return false // "there will be attack on titan marathon tonight"
 		}
@@ -6970,7 +6974,7 @@ var (
 	// storyTimes before a story word make it a time: "after the show".
 	storyTimes = canonSetOf(`after before during till until`)
 	// storyOutings after one make it an outing: "movie night", "comic con".
-	storyOutings = canonSetOf(`night nights con convention marathon screening club`)
+	storyOutings = canonSetOf(`night nights con convention marathon screening club theatre theater hall`)
 	// dramaFuss before "drama" makes it a fuss: "so much drama", "enough
 	// drama", "done with the drama".
 	dramaFuss = canonSetOf(`much enough more no with all this such any`)
@@ -13112,7 +13116,6 @@ var runWords = map[string]map[string]bool{
 	"poisons":   poisonNames,
 	"bombs":     bombNames,
 	"carried":   carriedArms,
-	"places":    runPlaces,
 	"attacked":  attackedPlaces,
 	"groups":    groupPeople,
 	"groupName": groupNames,

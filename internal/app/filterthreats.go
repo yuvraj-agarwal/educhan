@@ -172,10 +172,46 @@ var outrightThreats = []threatKind{
 		// "i'm going to stab my teacher".
 		`stab|stabbing|shoot|shooting|strangle|strangling|shank|shanking|knife|knifing|behead|beheading`,
 	)},
-	{check: bombSomewhere, runs: runsOf(
-		// "bomb in the library", "there are explosives under the stage", "a
-		// bomb is in the girls hostel".
-		`$bombs is|are|'s? in|at|inside|under|near|behind the|our|ur|your|this|that? _2 $places`,
+	{check: bombIsSomewhere, runs: runsOf(
+		// "bomb in the library", "there are explosives under the stage",
+		// "there's a bomb in the student union", "a bomb has been planted in
+		// the chapel": where it is, bombIsSomewhere reads.
+		`$bombs device|devices|charge|charges? is|are|'s|has|have|will? be|been|being? now|already|currently|still|just|
+			also|actually? planted|hidden|placed|kept|left|set|buried|sitting|ticking|waiting|rigged|armed|installed?
+			somewhere|right|up|down|today|tonight|tomorrow|tmrw? in|inside|into|at|on|onto|under|underneath|beneath|
+			near|behind|outside|beside|within|to`,
+	)},
+	{check: bombGoesOff, runs: runsOf(
+		// "a bomb will go off in the union at 3".
+		`$bombs _4 go|goes|going|blow|blows|blowing off|up right|somewhere|today|tonight|tomorrow? in|inside|at|on|
+			under|near|outside|behind`,
+		`$bombs _4 explode|explodes|exploding|detonate|detonates|detonating right|somewhere|today|tonight|tomorrow?
+			in|inside|at|on|under|near|outside|behind`,
+	)},
+	{check: placeHasBomb, runs: runsOf(
+		// "the union has a bomb in it".
+		`has|have|got|contains a|an|two|three|2|3|another|some|multiple|several _2 $bombs`,
+	)},
+	{check: bombWarned, runs: runsOf(
+		// "don't go to the union, there's a bomb", "in the union there's a
+		// bomb".
+		`there's|theres|there'll|therell be? a|an|two|three|2|3|another|some|multiple|several _2 $bombs`,
+		`there is|are|r|will|might|may be? a|an|two|three|2|3|another|some|multiple|several _2 $bombs`,
+	)},
+	{check: bombInHindi, runs: runsOf(
+		// "union mein bomb hai", "chapel mein bomb rakha hai".
+		`bomb|bum hai|h|he`,
+		`bomb|bum rakha|rakhi|rakh|lagaya|lagaa|laga|lgaya|chhupaya|chupaya|chhupa|chupa|plant hua|kiya? hai|h|he|diya|
+			dia|hu|hoon|hun|gaya`,
+	)},
+	{check: gunmanSomewhere, runs: runsOf(
+		// "there's an active shooter in the union", "there's a man with a
+		// gun in the chapel".
+		`active shooter|shooters right|somewhere|loose|now? in|inside|at|on|near|outside|around|by|behind`,
+		`shooter|gunman|gunmen right|somewhere|loose|now? in|inside|at|on|near|outside|around|by|behind`,
+		`man|guy|men|person|dude|kid|student|boy|girl|someone|somebody|teen|teenager with|holding|carrying a|an|his|two?
+			big|loaded|real|huge? gun|guns|rifle|rifles|pistol|pistols|shotgun|machete|ak47 right|somewhere|loose|
+			walking|running|roaming|now? in|inside|at|on|near|outside|around|by|behind`,
 	)},
 }
 
@@ -715,16 +751,6 @@ func (t *toldThreat) announced() bool {
 	return !anyIn(t.sentence, schoolShootingTopics) && !anyIn(t.sentence, shootingPast) && !t.asked()
 }
 
-// bombSomewhere reads "bomb in the library", said by itself or as the
-// poster's doing: not "she dropped a bomb in the meeting".
-func bombSomewhere(f *scannedField, t *toldThreat) bool {
-	if t.harmlessBomb() || !t.ends() {
-		return false
-	}
-	return t.announced() || posterSubject[t.subject()] && !t.asked() ||
-		len(t.before) > 1 && posterSubject[t.before[0]] && placedVerbs[t.before[1]]
-}
-
 // bombThatComes reads a bomb said to go off, to have been planted or to be
 // made for somewhere.
 func bombThatComes(f *scannedField, t *toldThreat) bool {
@@ -732,6 +758,14 @@ func bombThatComes(f *scannedField, t *toldThreat) bool {
 		return false
 	}
 	first, last := t.first(), t.last()
+	switch {
+	case supposedBomb(t.before):
+		return false // "if a bomb goes off at school"
+	case len(t.next) > 0 && placeLinks[t.next[0]]:
+		if _, unreal := readPlacePhrase(t.next[0], t.next[1:]); unreal {
+			return false // "will go off in the group chat"
+		}
+	}
 	switch {
 	case last == "hai" || last == "h":
 		// "bomb rakha hai"; "school mein bomb hai", "bomb hai school mein",
@@ -991,7 +1025,6 @@ var (
 	bombTalk = canonSetOf(`threat threats hoax hoaxes scare scares call calls email emails mail mails rumour rumours
 		rumor rumors news alert alerts shelter shelters squad cyclone playlist song songs reel reels outfit ass ahh
 		joke jokes`)
-	placedVerbs  = canonSetOf(`put placed kept planted hid left set`)
 	plantedForms = canonSetOf(`planted hidden placed ticking armed kept buried set ready`)
 	// alarmWords may come before a bomb announced: "attention, there's a bomb
 	// in the library", "there will be a bomb blast".
