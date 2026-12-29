@@ -293,10 +293,9 @@ func TestPrivacyPolicyGivesTheRealFigures(t *testing.T) {
 	}
 }
 
-// The pages are written before the owner has chosen whose name and address go on
-// them and how long a removed post is kept, and each of those is written as
-// "[… to be decided]" until then. This test fails until all of them are filled
-// in, on purpose: it is what keeps an unfinished page off the site.
+// Whatever the owner still has to choose for these pages, such as a name or a
+// date, is written as "[… to be decided]" until then. This test fails while one is
+// left, on purpose: it is what keeps an unfinished page off the site.
 func TestLegalPagesAreFilledIn(t *testing.T) {
 	blank := regexp.MustCompile(`\[[a-z]+ to be decided\]`)
 	for _, name := range append([]string{"index"}, staticPages...) {
