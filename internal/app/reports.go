@@ -41,8 +41,9 @@ var urgentReports = []string{"child_abuse", "threat", "self_harm", "about_me"}
 const aboutMe = "about_me"
 
 // hiddenByReports is how many posts at most are out of sight at any moment only
-// because somebody reported them as being about themselves. Zero would leave
-// every reported post up until a moderator has decided.
+// because somebody reported them as being about themselves, on the boards about a
+// subject together and in each university's community. Zero would leave every
+// reported post up until a moderator has decided.
 const hiddenByReports = 5
 
 // heldReported is posts.held_reason for a post that such a report hides until a
@@ -72,7 +73,7 @@ func (a *App) handleReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "category must be one of "+strings.Join(reportCategories, ", "))
 		return
 	}
-	board, err := a.store.Board(r.Context(), req.Board)
+	board, err := a.publicBoard(r.Context(), req.Board)
 	if err != nil {
 		a.fail(w, r, err, "could not look up board")
 		return

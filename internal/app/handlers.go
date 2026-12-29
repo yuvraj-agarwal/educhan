@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,13 +41,31 @@ func (a *App) handleSite(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+// handleListBoards lists the boards about a subject and, apart from them, the
+// universities' communities there are, in the checked list's order.
 func (a *App) handleListBoards(w http.ResponseWriter, r *http.Request) {
-	boards, err := a.store.Boards(r.Context())
+	all, err := a.store.Boards(r.Context())
 	if err != nil {
 		a.fail(w, r, err, "could not list boards")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"boards": boards})
+	boards, communities := []Board{}, []Board{}
+	for _, board := range all {
+		board, err := asReadersSeeIt(board)
+		switch {
+		case err != nil:
+			// A community that is off.
+		case board.Community != nil:
+			communities = append(communities, board)
+		default:
+			boards = append(boards, board)
+		}
+	}
+	place := func(board Board) int {
+		return slices.IndexFunc(universities, func(u university) bool { return communityPrefix+u.Name == board.Slug })
+	}
+	slices.SortFunc(communities, func(a, b Board) int { return place(a) - place(b) })
+	writeJSON(w, http.StatusOK, map[string]any{"boards": boards, "communities": communities})
 }
 
 func (a *App) handleGetBoard(w http.ResponseWriter, r *http.Request) {
@@ -193,7 +212,7 @@ func (r *createThreadRequest) submission() submission {
 
 func (a *App) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 	board, ok := a.board(w, r)
-	if !ok {
+	if !ok || !takesPosts(w, board) {
 		return
 	}
 	// A header, so a malformed one is refused before the body is read.
@@ -331,6 +350,9 @@ func (a *App) handleCreatePostByThreadID(w http.ResponseWriter, r *http.Request)
 }
 
 func (a *App) createPost(w http.ResponseWriter, r *http.Request, board Board, no int64) {
+	if !takesPosts(w, board) {
+		return
+	}
 	// A header, so a malformed one is refused before the body is read.
 	key, ok := posterKey(w, r)
 	if !ok {
@@ -534,10 +556,10 @@ func (a *App) posterIDFunc(source posterSource) func(int64) string {
 	}
 }
 
-// board resolves the {slug} path value, writing the error response itself when
-// the board does not exist.
+// board resolves the {slug} path value for a reader, writing the error response
+// itself when there is no such board for them.
 func (a *App) board(w http.ResponseWriter, r *http.Request) (Board, bool) {
-	board, err := a.store.Board(r.Context(), r.PathValue("slug"))
+	board, err := a.publicBoard(r.Context(), r.PathValue("slug"))
 	if err != nil {
 		a.fail(w, r, err, "could not look up board")
 		return Board{}, false
@@ -552,6 +574,9 @@ func (a *App) resolveThreadID(w http.ResponseWriter, r *http.Request) (Board, in
 		return Board{}, 0, false
 	}
 	board, no, err := a.store.ThreadByID(r.Context(), id)
+	if err == nil {
+		board, err = asReadersSeeIt(board)
+	}
 	if err != nil {
 		a.fail(w, r, err, "could not look up thread")
 		return Board{}, 0, false

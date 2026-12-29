@@ -42,8 +42,8 @@ const (
 )
 
 // boardSlugPattern allows lowercase alphanumerics in dash-separated groups:
-// /math/ and /comp-sci/ are fine, "-x", "x-", and "a--b" are not. Institution
-// boards are stored as u-<name>, which the pattern allows like any other slug.
+// /math/ and /comp-sci/ are fine, "-x", "x-", and "a--b" are not. A university's
+// community is stored as u-<name>, which only communities.go makes.
 var boardSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 // reservedBoardSlugs are the first path segments that mean something other
@@ -70,8 +70,8 @@ var reservedBoardSlugs = map[string]bool{
 	"report":  true,
 	"archive": true,
 	"safety":  true,
-	// Institution boards: the board stored as u-iitb is shown at /u/iitb/, so
-	// "u" is a route prefix and cannot be a board of its own.
+	// University communities: the board stored as u-iitb is shown at /u/iitb/,
+	// so "u" is a route prefix and cannot be a board of its own.
 	"u": true,
 }
 
@@ -110,6 +110,11 @@ func (a *App) handleCreateBoard(w http.ResponseWriter, r *http.Request) {
 	}
 	var ok bool
 	if board.Slug, ok = boardSlug(w, req.Slug); !ok {
+		return
+	}
+	if isCommunity(board.Slug) {
+		writeError(w, http.StatusBadRequest,
+			"a slug that starts with "+communityPrefix+" is a university's community: open one from the checked list with PATCH /api/communities/{name}")
 		return
 	}
 	// A board is usable with nothing but a slug; the name then reads as the
@@ -193,6 +198,10 @@ func (a *App) handleUpdateBoard(w http.ResponseWriter, r *http.Request) {
 
 	settings := BoardSettings{Reveals: req.Reveals}
 	if req.Name != nil {
+		if isCommunity(r.PathValue("slug")) {
+			writeError(w, http.StatusBadRequest, "a community's name comes from the checked list")
+			return
+		}
 		name, ok := boardName(w, *req.Name)
 		if !ok {
 			return
