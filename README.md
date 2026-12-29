@@ -1679,6 +1679,7 @@ the build needs, and the rest of the walkthrough.
 | `EDUCHAN_UPLOAD_COOLDOWN` | `15` (seconds) | Minimum interval between attachments from one client, across all boards |
 | `EDUCHAN_REPORT_COOLDOWN` | `5` (seconds) | Minimum interval between [reports](#reports) from one client, across all boards |
 | `EDUCHAN_REFUSAL_LIMIT` | `60` | Posts the content rules may send back to one client in a minute before its posts get `429` unread for the rest of it; `0` switches it off |
+| `EDUCHAN_REQUEST_LIMIT` | `1200` | Requests one client may make in a minute, reading included, before the next get `429`. A file of the site counts as a tenth of one and a large answer as several; see [Flood control](#flood-control). Every instance counts for itself, so with the four the deploy script allows, one address can make up to 4,800. `0` switches it off |
 | `EDUCHAN_LOG_FORMAT` | `text` | `text` or `json` structured logs |
 | `EDUCHAN_MEDIA_BACKEND` | `local` | Where attachments are stored: `local` or `gcs`; see [Storage backends](#storage-backends) |
 | `EDUCHAN_UPLOAD_DIR` | `./data/uploads` | Root the `local` backend writes originals and thumbnails to; ignored by `gcs` |
@@ -1748,11 +1749,12 @@ EDUCHAN_GCS_PREFIX=media               # optional; omit to use the bucket root
 
 ### Flood control
 
-Posting and reporting are rate limited per client address, in memory, per
-process. Four cooldowns and a refusal budget apply:
+Requests, posts and reports are rate limited per client address, in memory, per
+process. A limit on requests, four cooldowns and a refusal budget apply:
 
-| Action | Cooldown | Counted per |
+| Action | Limit | Counted per |
 | --- | --- | --- |
+| Asking for a page, a file or the API | `EDUCHAN_REQUEST_LIMIT` a minute | client, across the whole site |
 | Creating a thread | `EDUCHAN_THREAD_COOLDOWN` | client and board |
 | Replying | `EDUCHAN_POST_COOLDOWN` | client and board |
 | Attaching an image | `EDUCHAN_UPLOAD_COOLDOWN` | client, across every board |
@@ -1786,14 +1788,14 @@ post which went ahead started. None goes ahead when another post from the
 address went ahead first holding a cooldown they all need, as an image reply on
 another board holds the upload cooldown that two image threads need.
 
-A refused request answers `429` with a `Retry-After` header in seconds and a
-`retry_after` field in the body. Set a cooldown to `0` to switch it off. A
-request rejected for a reason that can be known up front — such as an empty
-body, an oversized image, a file that is not an accepted image or whose header
-claims too many pixels, a reply to a missing, locked or archived thread or an
-image past a thread's cap — is turned away before flood control and does not
-start a cooldown, so a typo never costs a wait. A refusal that can be known only
-once flood control has let a post through comes after its cooldowns have
+A request that a cooldown refuses answers `429` with a `Retry-After` header in
+seconds and a `retry_after` field in the body. Set a cooldown to `0` to switch
+it off. A request rejected for a reason that can be known up front — such as an
+empty body, an oversized image, a file that is not an accepted image or whose
+header claims too many pixels, a reply to a missing, locked or archived thread
+or an image past a thread's cap — is turned away before flood control and does
+not start a cooldown, so a typo never costs a wait. A refusal that can be known
+only once flood control has let a post through comes after its cooldowns have
 started, for example for an image whose header reads but whose pixels do not
 decode, which only decoding it can find, and decoding is the cost the upload
 cooldown is there for; or for a thread that changed while the reply was on its
@@ -1819,23 +1821,50 @@ address, and so in one count, so the default is more than anyone reaches by
 hand: a low one would let a single person there stop all the others posting. `0`
 switches it off.
 
+The request limit counts reading as well as writing, so that a flood of page
+loads from one address takes neither the processor and the database from
+everybody else nor much of what is paid for the data the server sends. An
+address has an allowance of `EDUCHAN_REQUEST_LIMIT` requests, 1,200 by default.
+It can use all of it at one moment, and it comes back evenly over a minute,
+twenty a second by default. A request to the API, where every page gets its
+content, takes one. A request for anything else, such as the site's own files or
+a picture, takes a tenth of one, because those files come from memory and a
+browser that has them already is sent none. An answer of more than 128 KiB takes
+one for every 128 KiB, counted as it was sent, compressed or not. A whole campus
+can be behind one address, and the default leaves room for that: 200 people
+there can open the site at the same moment, and each of them can then open a
+page every ten seconds.
+
+An address that has used its allowance up gets `429` for whatever it asks,
+before anything else is done with the request: no query runs and no line goes to
+the log. The answer has a `Retry-After` header and a sentence for the reader, in
+`error` from the API and as plain text elsewhere, but no `retry_after`. A
+refused request takes nothing from the allowance. What was refused is counted,
+for all addresses together, and once a minute, if there was any, a
+`requests refused` warning in the log says how many. Each instance keeps a count
+of its own, so behind four instances one address can make up to 4,800 requests a
+minute. `0` switches the limit off.
+
 The cooldowns are keyed on client addresses, and so are the refusal budget and
 the [captcha](#captcha)'s count of challenges, each of which counts within one
-minute at a time; they are the only places the server holds one. A sweep runs
-once a minute and drops every entry whose cooldown or minute has run out, so
-**an address is held in memory no longer than the longest cooldown that applies
-to it plus one minute**, counted from its last post or report (or code request,
-for verification's cooldown; or, for the two counts, from the first refusal or
-challenge of their minute, so two minutes), whether or not anyone else posts in
-the meantime, **as long as the process has CPU between requests**. A host that
-gives it CPU only while it answers a request, which is Cloud Run's default
-(request-based billing), holds the sweep's timer back while an instance is idle.
-The first request to arrive after a sweep fell due runs it before it is handled,
-but until one arrives, or the instance is shut down, an idle instance's memory
-still holds the addresses it last saw. On Cloud Run the one-minute bound needs
-CPU allocated for the instance's whole life, which is also how it is then
-billed: `run.googleapis.com/cpu-throttling: "false"` on the revision, or
-`--no-cpu-throttling` on `gcloud run deploy`.
+minute at a time, and the request limit, which holds an address until its
+allowance is whole again; they are the only places the server holds one. A sweep
+runs once a minute and drops every entry whose cooldown or minute has run out or
+whose allowance is whole, so **an address is held in memory no longer than the
+longest cooldown that applies to it plus one minute**, counted from its last
+post or report (or code request, for verification's cooldown; or, for the two
+counts, from the first refusal or challenge of their minute, so two minutes; or,
+for the request limit, from the end of its last request, so about a minute for
+somebody reading and three at most, however much was asked for), whether or not
+anyone else posts in the meantime, **as long as the process has CPU between
+requests**. A host that gives it CPU only while it answers a request, which is
+Cloud Run's default (request-based billing), holds the sweep's timer back while
+an instance is idle. The first request to arrive after a sweep fell due runs it
+before it is handled, but until one arrives, or the instance is shut down, an
+idle instance's memory still holds the addresses it last saw. On Cloud Run the
+one-minute bound needs CPU allocated for the instance's whole life, which is
+also how it is then billed: `run.googleapis.com/cpu-throttling: "false"` on the
+revision, or `--no-cpu-throttling` on `gcloud run deploy`.
 
 The address itself is never written to the database or the logs. A post from a
 client that sends no poster key does store a poster ID derived from it (see
@@ -1844,11 +1873,11 @@ client that sends no poster key does store a poster ID derived from it (see
 addresses against, one thread at a time. The web client always sends a key.
 
 State is held in the process, so each instance of a horizontally scaled
-deployment enforces the cooldowns and the refusal budget it sees, and counts the
-captcha challenges it issues. Moving the first two to shared storage means
-replacing `cooldownLimiter` and `refusalBudget` in `internal/app/ratelimit.go`,
-which nothing else depends on; the challenge count is `captchaMeter` in
-`captcha.go`.
+deployment enforces the cooldowns, the refusal budget and the request limit it
+sees, and counts the captcha challenges it issues. Moving the first three to
+shared storage means replacing `cooldownLimiter` and `refusalBudget` in
+`internal/app/ratelimit.go` and `requestLimiter` in `requestlimit.go`, which
+nothing else depends on; the challenge count is `captchaMeter` in `captcha.go`.
 
 ### Captcha
 
@@ -2111,7 +2140,8 @@ fewer entries than the count, or an entry that is not an IP address. **Set this
 to the number your proxies really append.** A higher value makes the server read
 an entry the client controls, which forfeits flood control entirely and lets a
 client start a fresh captcha challenge count whenever it likes; a lower one
-buckets every client behind the proxy together.
+buckets every client behind the proxy together, so that one person's post makes
+everybody wait and the whole site shares one request limit.
 
 Both proxy styles work: one that appends (`proxy_add_x_forwarded_for`) and one
 that overwrites the header with just the peer address each count as one entry.
@@ -2240,8 +2270,8 @@ two posting endpoints also accept `multipart/form-data` with the same fields
 plus an `image` file; the flags (`sage`, `badge`, `spoiler`, `support_seen`)
 accept `1`, `true`, `on` or `yes`. Errors are `{"error": "..."}`. A `429` from
 flood control, the refusal budget or the captcha's challenge count adds
-`retry_after` plus a `Retry-After` header; the one for too many wrong
-verification codes carries neither.
+`retry_after` plus a `Retry-After` header; the one from the request limit has
+the header alone, and the one for too many wrong verification codes neither.
 
 ```bash
 # With EDUCHAN_CAPTCHA_SECRET unset, as it is locally, posts need no captcha
@@ -2805,10 +2835,11 @@ container stops.
 
 Three things remain per instance:
 
-- **Flood control.** `cooldownLimiter` (the cooldowns) and `refusalBudget`
-  (`EDUCHAN_REFUSAL_LIMIT`) keep their state in process memory, so N instances
-  enforce each of them N times over. Moving them to shared storage means
-  replacing those two types, which nothing else depends on.
+- **Flood control.** `cooldownLimiter` (the cooldowns), `refusalBudget`
+  (`EDUCHAN_REFUSAL_LIMIT`) and `requestLimiter` (`EDUCHAN_REQUEST_LIMIT`) keep
+  their state in process memory, so behind N instances a client gets up to N
+  times each allowance. Moving them to shared storage means replacing those
+  three types, which nothing else depends on.
 - **The captcha's challenge count.** `captchaMeter` counts each address's
   challenges in process memory too, so behind N instances an address gets N
   times the challenges before they grow harder or are refused. Spent answers are

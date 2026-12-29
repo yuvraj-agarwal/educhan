@@ -838,9 +838,14 @@ func TestFloodControlForgetsAddressesOnAQuietServer(t *testing.T) {
 		cfg.VerifyCooldown = time.Minute
 		cfg.ReportCooldown = time.Minute
 		cfg.RefusalLimit = 10
+		cfg.RequestLimit = defaultRequestLimit
 		cfg.cooldownSweepEvery = time.Millisecond
 	})
 	h.addBoard("general", "other")
+	// The limit on requests holds an address for a moment only, so its clock
+	// stands still until the others' minute is up.
+	started := time.Now()
+	setRequestClock(h.app.requestLimiter, func() time.Time { return started })
 
 	const address = "198.51.100.7"
 	var thread createdPost
@@ -890,6 +895,9 @@ func TestFloodControlForgetsAddressesOnAQuietServer(t *testing.T) {
 	if got := budgetKeys(h.app.refusals); len(got) != 1 || got[0] != address {
 		t.Fatalf("the refusal budget holds %v, want the address", got)
 	}
+	if got := requestKeys(h.app.requestLimiter); !slices.Contains(got, address) {
+		t.Fatalf("the request limit holds %v, want the address among them", got)
+	}
 
 	// A minute on, every cooldown and the refusal window have run out;
 	// nothing else is sent.
@@ -898,8 +906,9 @@ func TestFloodControlForgetsAddressesOnAQuietServer(t *testing.T) {
 		setClock(l, func() time.Time { return later })
 	}
 	setBudgetClock(h.app.refusals, func() time.Time { return later })
+	setRequestClock(h.app.requestLimiter, func() time.Time { return later })
 	waitUntil(t, "no limiter holds the address", func() bool {
-		return len(holding()) == 0 && len(budgetKeys(h.app.refusals)) == 0
+		return len(holding()) == 0 && len(budgetKeys(h.app.refusals)) == 0 && len(requestKeys(h.app.requestLimiter)) == 0
 	})
 }
 

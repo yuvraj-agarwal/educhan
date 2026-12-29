@@ -3839,12 +3839,12 @@ const FAQ_SECTIONS = [
           a name.</li>
         <li>educhan doesn't save IP addresses, the numbers that identify an internet
           connection. They aren't written to its logs or its database, and posts aren't
-          stored with one. When you post, report a post, ask for a badge code or start the
-          <a href="#faq-check">anti-spam check</a>, the server holds your IP address in its
-          memory, and only there, so it can stop anyone doing any of these too often. For a
-          newer (IPv6) address it holds only the first part, the part that names your home or
-          campus network. Once it no longer needs it for that, it clears it out the next time
-          it tidies up.</li>
+          stored with one. When you open a page, send a post, report one, ask for a badge code
+          or start the <a href="#faq-check">anti-spam check</a>, the server holds your IP
+          address in its memory, and only there, so it can stop anyone doing any of these too
+          often. For a newer (IPv6) address it holds only the first part, the part that names
+          your home or campus network. Once it no longer needs it for that, it clears it out
+          the next time it tidies up.</li>
         <li>educhan never asks for your email address unless you want a badge, and even then
           it keeps a scrambled fingerprint of it and the name of your university or college,
           never the address itself (<a href="#faq-badge">more about the badge</a>).</li>${
@@ -6501,12 +6501,15 @@ const CAPTCHA_UNAVAILABLE = "The anti-spam check couldn't start, so nothing was 
 // captchaBusy is what it says when the server hands out no more puzzles to
 // this address for now (a 429 from /api/captcha, with how long to wait): too
 // many have been asked for from it this minute, which a whole campus behind
-// one address can do. It is not a post's or a code request's cooldown, so it
-// is not worded as one.
+// one address can do. One that does not say how long to wait is the limit on
+// requests of every kind from one address (requestlimit.go). Neither is a
+// post's or a code request's cooldown, so neither is worded as one.
 function captchaBusy(err) {
   const seconds = err.payload && err.payload.retry_after;
-  const wait = seconds ? `Wait ${plural(seconds, "second", "seconds")}` : "Wait a minute";
-  return `Too many anti-spam checks have been started from your network, so nothing was sent. ${wait} and try again.`;
+  if (!seconds) {
+    return "Too many requests are coming from your network, so nothing was sent. Wait a few seconds, then try again.";
+  }
+  return `Too many anti-spam checks have been started from your network, so nothing was sent. Wait ${plural(seconds, "second", "seconds")} and try again.`;
 }
 
 // The answer this page holds, until a request takes it: goodUntil is when it is

@@ -1427,12 +1427,17 @@ func TestCaptchaIsNotWorkedOnForNothing(t *testing.T) {
 			`typeof challenge.signature !== "string" ) { throw new Error(CAPTCHA_UNAVAILABLE); }`,
 		"await runCaptchaWorkers(challenge, signal);",
 	)
+	// Only the captcha's own refusal says how long to wait: one that does not
+	// comes from the limit on requests (limitRequests), which counted whatever
+	// the network asked for, checks or not.
 	busy := squash(withoutComments(jsFunction(t, script, "captchaBusy")))
-	if !strings.Contains(busy, "const seconds = err.payload && err.payload.retry_after;") ||
-		!strings.Contains(busy, "return `Too many anti-spam checks have been started from your network, "+
-			"so nothing was sent. ${wait} and try again.`;") {
-		t.Errorf("captchaBusy no longer says too many checks were started from the network, that nothing was sent, and the wait: %s", busy)
-	}
+	inOrder(t, "captchaBusy", busy,
+		"const seconds = err.payload && err.payload.retry_after;",
+		`if (!seconds) { return "Too many requests are coming from your network, so nothing was sent. `+
+			`Wait a few seconds, then try again."; }`,
+		"return `Too many anti-spam checks have been started from your network, so nothing was sent. "+
+			"Wait ${plural(seconds, \"second\", \"seconds\")} and try again.`;",
+	)
 	for _, banned := range []string{"Flood control", "post again", "request a code", "Codes can't"} {
 		if strings.Contains(busy, banned) {
 			t.Errorf("captchaBusy words a busy captcha as a cooldown: %q", banned)

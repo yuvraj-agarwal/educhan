@@ -45,7 +45,9 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
-// requestLogger emits one structured line per request.
+// requestLogger emits one structured line per request, but for those that
+// limitRequests refuses before it: they are counted together (sweepExpired), so
+// that a flood does not fill the log.
 //
 // The line deliberately carries no client address. In production these lines
 // land in Cloud Logging next to the method, path, and time, and an address
