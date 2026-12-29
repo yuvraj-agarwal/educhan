@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -402,6 +403,7 @@ func TestTheScriptShowsAPostsWordsAsText(t *testing.T) {
 		says(t, list, said, srv.URL+"/exam/thread/398#p412\n",
 			"  posted on 24 Dec 2026 at 20:04:05 IST by Ravi", "!Ep8pui8Vw2", "Verified: IIT Bombay", "ID: 1a2b3c4d\n",
 			"Answers", "\n  | first", " line", "31mred", "  |\n", "\U0001F9D1\u200d\U0001F393 आशा", "end\n", "1 of 501")
+		saysNot(t, list, said, `\tend`)
 		for _, r := range said {
 			if unicode.IsControl(r) && r != '\n' {
 				t.Fatalf("%s: a post put the control character %U on the screen:\n%q", list, r, said)
@@ -509,4 +511,34 @@ func TestTheScriptSaysWhatIsWrongWithAPost(t *testing.T) {
 	}
 	// A release that kept no removed posts has the list, and not this part of it.
 	refused(newOperator(t, answers(http.StatusBadRequest, `{"error":"reason must be one of threat, self_harm, grooming"}`)), []string{"older release"}, "hidden")
+}
+
+// The deploy guide has a command for all that the script does, and each is one
+// that the script takes.
+func TestTheDeployGuideHasTheScriptsCommands(t *testing.T) {
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	o := newOperator(t, gone.URL)
+	inUse := map[string]bool{}
+	_, usage, _ := o.run()
+	for _, action := range regexp.MustCompile(`PROJECT_ID ([a-z-]+)`).FindAllStringSubmatch(usage, -1) {
+		inUse[action[1]] = false
+	}
+	for _, line := range strings.Split(repositoryFile(t, "deploy/README.md"), "\n") {
+		typed, ok := strings.CutPrefix(strings.TrimSpace(line), "bash deploy/moderators.sh YOUR_PROJECT_ID ")
+		if !ok {
+			continue
+		}
+		typed, _, _ = strings.Cut(typed, " #")
+		args := strings.Fields(typed)
+		inUse[args[0]] = true
+		if _, stderr, code := o.run(append([]string{"the-project"}, args...)...); code != 1 || strings.Contains(stderr, "usage:") {
+			t.Errorf("the guide's %q ended with %d, and complained:\n%s\nwant the site not to be there", line, code, stderr)
+		}
+	}
+	for action, guided := range inUse {
+		if !guided {
+			t.Errorf("deploy/README.md has no command for %q", action)
+		}
+	}
 }

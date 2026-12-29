@@ -79,8 +79,9 @@ optional institutional verification badges are implemented. Bans are not.
   Cloud Build config that builds and pushes it to Artifact Registry, what that build
   uploads, the Cloud Run service definition (`deploy/cloudrun/service.yaml`), and two
   scripts for whoever runs the site: `deploy/first-deploy.sh` deploys it and every
-  update, and `deploy/moderators.sh` adds, lists and removes its volunteer moderators.
-  All documented in `deploy/README.md`.
+  update, and `deploy/moderators.sh` adds, lists and removes its volunteer moderators,
+  and hides, marks or deletes a post by its address. All documented in
+  `deploy/README.md`.
 - `.cursor/` — Cloud Agent environment (`environment.json` + `scripts/`).
 
 ## Canonical commands
