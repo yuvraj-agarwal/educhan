@@ -56,6 +56,11 @@ func TestConfigFromEnvDefaults(t *testing.T) {
 	if cfg.RefusalLimit != defaultRefusalLimit || defaultRefusalLimit <= 0 {
 		t.Errorf("RefusalLimit = %d, want the default %d, which must be on", cfg.RefusalLimit, defaultRefusalLimit)
 	}
+	// So is the limit on requests: without it one address can take the whole
+	// server for itself.
+	if cfg.RequestLimit != 1200 {
+		t.Errorf("RequestLimit = %d, want 1200 by default", cfg.RequestLimit)
+	}
 }
 
 func TestConfigFromEnvOverrides(t *testing.T) {
@@ -126,12 +131,16 @@ func TestConfigFromEnvOverrides(t *testing.T) {
 	}
 	for raw, want := range map[string]int{"3": 3, " 25 ": 25, "0": 0} {
 		t.Setenv("EDUCHAN_REFUSAL_LIMIT", raw)
+		t.Setenv("EDUCHAN_REQUEST_LIMIT", raw)
 		cfg, err := ConfigFromEnv()
 		if err != nil {
-			t.Fatalf("EDUCHAN_REFUSAL_LIMIT=%q: %v", raw, err)
+			t.Fatalf("EDUCHAN_REFUSAL_LIMIT and EDUCHAN_REQUEST_LIMIT %q: %v", raw, err)
 		}
 		if cfg.RefusalLimit != want {
 			t.Errorf("EDUCHAN_REFUSAL_LIMIT=%q: RefusalLimit = %d, want %d", raw, cfg.RefusalLimit, want)
+		}
+		if cfg.RequestLimit != want {
+			t.Errorf("EDUCHAN_REQUEST_LIMIT=%q: RequestLimit = %d, want %d", raw, cfg.RequestLimit, want)
 		}
 	}
 }
@@ -203,13 +212,15 @@ func TestConfigFromEnvRejectsInvalidValues(t *testing.T) {
 			}
 		})
 	}
-	for _, raw := range []string{"-1", "lots", "2.5"} {
-		t.Run("refusal limit "+raw, func(t *testing.T) {
-			t.Setenv("EDUCHAN_REFUSAL_LIMIT", raw)
-			if _, err := ConfigFromEnv(); err == nil {
-				t.Errorf("expected an error for EDUCHAN_REFUSAL_LIMIT=%q", raw)
-			}
-		})
+	for _, name := range []string{"EDUCHAN_REFUSAL_LIMIT", "EDUCHAN_REQUEST_LIMIT"} {
+		for _, raw := range []string{"-1", "lots", "2.5"} {
+			t.Run(name+"="+raw, func(t *testing.T) {
+				t.Setenv(name, raw)
+				if _, err := ConfigFromEnv(); err == nil {
+					t.Errorf("expected an error for %s=%q", name, raw)
+				}
+			})
+		}
 	}
 	t.Run("uploads switch", func(t *testing.T) {
 		t.Setenv("EDUCHAN_UPLOADS_ENABLED", "maybe")

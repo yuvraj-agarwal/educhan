@@ -47,6 +47,11 @@ type Config struct {
 	// client in a minute before its posts are answered 429 without being
 	// checked, until the minute is up. Zero disables the check.
 	RefusalLimit int
+	// RequestLimit is how many requests one client may make in a minute before
+	// the next are answered 429, reading and writing alike. A file of the site
+	// counts as less than one and a large answer as more (requestLimiter), and
+	// each instance keeps a count of its own. Zero disables the check.
+	RequestLimit int
 	// LogFormat selects the slog handler: "text" or "json".
 	LogFormat string
 	// ModKey is the shared secret moderators present to the moderation
@@ -142,6 +147,15 @@ const defaultDBMaxConns = 3
 // others posting for the rest of the minute.
 const defaultRefusalLimit = 60
 
+// defaultRequestLimit is twenty a second. That is a fraction of what one
+// instance can answer, which is from about 85 pages of a board a second to
+// about 175, depending on its processor, so one address leaves most of it to
+// everybody else. And it is enough for a campus whose whole network is behind
+// one address: 200 people there can open the site at the same moment
+// (TestAClassOf200CanOpenTheSiteAtOnce), and each of them can then open a page
+// every ten seconds.
+const defaultRequestLimit = 1200
+
 // defaultMaxUploadBytes caps a single attachment. Imageboard posts are small;
 // 8 MiB comfortably covers a phone photo without inviting abuse.
 const defaultMaxUploadBytes int64 = 8 << 20
@@ -199,6 +213,9 @@ func ConfigFromEnv() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.RefusalLimit, err = envCount("EDUCHAN_REFUSAL_LIMIT", defaultRefusalLimit); err != nil {
+		return Config{}, err
+	}
+	if cfg.RequestLimit, err = envCount("EDUCHAN_REQUEST_LIMIT", defaultRequestLimit); err != nil {
 		return Config{}, err
 	}
 	if cfg.DBMaxConns, err = envPoolSize("EDUCHAN_DB_MAX_CONNS", defaultDBMaxConns); err != nil {
