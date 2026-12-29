@@ -289,9 +289,9 @@ func TestTheScriptDeletesForGoodOnlyAfterAYes(t *testing.T) {
 // A post's address is taken as the site gives it, and nothing that is only like
 // one: a number that was cut short or left out is somebody else's post.
 func TestTheScriptTakesAPostsOwnAddress(t *testing.T) {
-	var asked []string
+	var asked syncBuffer
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked = append(asked, r.Method+" "+r.URL.Path)
+		_, _ = fmt.Fprintf(&asked, "%s %s\n", r.Method, r.URL.Path)
 		_, _ = w.Write([]byte(`{"board":"exam","thread_no":398,"post_no":412,"legal_hold":false}`))
 	}))
 	t.Cleanup(srv.Close)
@@ -308,14 +308,14 @@ func TestTheScriptTakesAPostsOwnAddress(t *testing.T) {
 		srv.URL + "/u/iitb/thread/5#p9":                "u-iitb/threads/5/posts/9",
 		srv.URL + "/u/iit-bombay-2/thread/50#p90":      "u-iit-bombay-2/threads/50/posts/90",
 	} {
-		asked = nil
+		before := len(asked.String())
 		o.does("unmark", typed)
-		if !slices.Equal(asked, []string{"DELETE /api/boards/" + want + "/legal-hold"}) {
-			t.Errorf("unmark %q asked the site for %q, want the mark off %s", typed, asked, want)
+		if now := asked.String()[before:]; now != "DELETE /api/boards/"+want+"/legal-hold\n" {
+			t.Errorf("unmark %q asked the site for %q, want the mark off %s", typed, now, want)
 		}
 	}
 
-	asked = nil
+	before := len(asked.String())
 	o.programs()
 	for _, typed := range []string{
 		srv.URL + "/exam/thread/398",
@@ -357,8 +357,8 @@ func TestTheScriptTakesAPostsOwnAddress(t *testing.T) {
 	} {
 		o.refuses(1, []string{srv.URL}, "hide", typed)
 	}
-	if len(asked) != 0 {
-		t.Errorf("for addresses that it does not take the script asked the site for %q", asked)
+	if now := asked.String()[before:]; now != "" {
+		t.Errorf("for addresses that it does not take the script asked the site for %q", now)
 	}
 }
 
