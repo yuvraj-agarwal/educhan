@@ -7042,7 +7042,7 @@ var (
 		sugar mixture flour meat chicken mutton fish rice pasta pizza potato tomato onion garlic paneer paper money
 		cash karaoke music dance bot boss mob zombie enemy noob creeper dragon monster bacteria virus fat weight
 		attendance homework assignment syllabus revision lecture two three four five six seven eight nine ten
-		hundred thousand million each other another every`)
+		hundred thousand million each other another every black white`)
 )
 
 // threatFrame reads the words after a verb of threatFrameRules, after
@@ -13119,6 +13119,8 @@ var runWords = map[string]map[string]bool{
 	"attacked":  attackedPlaces,
 	"groups":    groupPeople,
 	"groupName": groupNames,
+	// The groups of filtergroups.go in Hinglish.
+	"hindiVictims": hindiVictims,
 	// What filteryoung.go's runs name: an age under 18, the words that say
 	// it is one, and the children looked for.
 	"childAge": childAges,

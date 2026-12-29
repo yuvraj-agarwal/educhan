@@ -168,6 +168,32 @@ var outrightThreats = []threatKind{
 		`kill|killing|shoot|shooting|stab|stabbing|murder|murdering|hurt|hurting as many of? you|u|yall|them|people|
 			ppl|students|kids|teachers|classmates|girls|boys|muslims|hindus|jews|christians as`,
 	)},
+	{check: groupKilled, runs: runsOf(
+		// "i'm going to shoot every black guy i see", "start killing muslims",
+		// "kill every jew you see".
+		`kill|kills|killing|murder|murders|murdering|massacre|massacring|slaughter|slaughtering|butcher|butchering|
+			shoot|shoots|shooting|stab|stabs|stabbing|knife|knifing|shank|shanking|behead|beheading|decapitate|
+			burn|burning|bomb|bombing|lynch|lynching|hang|hanging|gas|gassing|strangle|strangling|execute|executing|
+			exterminate|exterminating|eliminate|eliminating|eradicate|eradicating|attack|attacking|hurt|hurting`,
+		`gun|gunning|mow|mowing|hunt|hunting down`, `run|running over`, `beat|beating up`, `wipe|wiping out`,
+		`open|opening fire on|at`,
+		`start|starting|begin|beginning killing|murdering|shooting|stabbing|lynching|hanging|gassing|beheading|
+			attacking|burning`,
+	)},
+	{check: groupDoomed, runs: runsOf(
+		// "every black kid i see gets shot", "all muslims must die", "i want
+		// all jews dead", "will get a bullet".
+		`die|dies|dead|killed|shot|stabbed|murdered|lynched|hanged|hung|gassed|beheaded|slaughtered|massacred|
+			exterminated|executed|butchered`,
+		`get|gets|catch|catches|take|takes a|my? bullet|bullets`,
+	)},
+	{check: groupInHindi, runs: runsOf(
+		// "saare muslims ko maar dunga", "sab muslims ko maar do".
+		`$hindiVictims ko|o _3 maar|mar|kaat|kat|jala|jalaa|thok|uda|udaa|khatam dunga|doonga|dungi|denge|dalunga|
+			daalunga|dalenge|daalenge|dalo|daalo|do|karo|kardo|kardenge|kardunga|karenge|karunga`,
+		`$hindiVictims ko|o _3 maarunga|marunga|maarenge|marenge|kaatunga|katunga|kaatenge|katenge|jalaunga|
+			jalayenge|jalaenge|maaro|maro|kaato|kato|jalao`,
+	)},
 	{check: schoolKilling, runs: runsOf(
 		// "i'm going to stab my teacher".
 		`stab|stabbing|shoot|shooting|strangle|strangling|shank|shanking|knife|knifing|behead|beheading`,
@@ -662,7 +688,7 @@ func attackCalledFor(f *scannedField, t *toldThreat) bool {
 		}
 	}
 	return (t.ends() || onlyShrugs(t.next)) && !t.gamed() && !missionNamed(t.sentence) &&
-		!anyIn(t.sentence, peopleShootPurpose)
+		!gameAfterAPreposition(t.next) && !anyIn(t.sentence, peopleShootPurpose)
 }
 
 // callsForIt reports the words before an attack in its clause to call for it:
