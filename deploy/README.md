@@ -1352,7 +1352,8 @@ threat may be meant for today.
 **Reading them.** Both are on the moderators' page, `/mod` on the site, which
 works on a phone too. The ones that can least wait come first, each with what the
 rules say to do about it. Everybody who reads there needs a sign-in link first,
-you as well, and section 2.12 says how to make one.
+you as well, and section 2.12 says how to make one. The held ones can also be read
+with the moderation key ([the calls](../README.md#moderation-api)).
 
 Nothing is deleted there. A post that is rejected or taken down is hidden, with
 its whole thread if it opened one. Any moderator can put it back for 14 days, and
@@ -1360,54 +1361,53 @@ the moderation key can for as long as the post is kept. The nightly sweep
 (section 2.9) deletes it once it has been hidden for 180 days ([Removed
 posts](../README.md#removed-posts)).
 
-The held posts, but not the reported ones, can be read in Cloud Shell too, with
-the moderation key:
+**Any post, by its address.** The page has only the posts that wait, and the ones
+that were hidden in the last 14 days. You can act on every post, in Cloud Shell,
+with the script that adds the moderators, in an up-to-date checkout. It takes the
+post's own address, which is the link on "No. 412" beside the post on the site, and
+the link in the post's heading on the moderators' page:
 
 ```bash
-gcloud config set project YOUR_PROJECT_ID
-SITE=https://educhan.org   # the run.app address while the site is not on a domain
-MOD_KEY="$(gcloud secrets versions access latest --secret=educhan-mod-key)"
-curl -sS "${SITE}/api/held" -H "X-Mod-Key: ${MOD_KEY}" | python3 -m json.tool --no-ensure-ascii
+bash deploy/moderators.sh YOUR_PROJECT_ID hide https://educhan.org/exam/thread/398#p412
+bash deploy/moderators.sh YOUR_PROJECT_ID put-back https://educhan.org/exam/thread/398#p412
+bash deploy/moderators.sh YOUR_PROJECT_ID hidden
 ```
 
-`"total": 0` in the answer means that none is held. Otherwise threats come first,
-the oldest at the top, and then the rest. Each post shows its `board`, the number
-of its thread as `thread_no`, its own number as `no`, and why it was held as
-`held_reason`. Put the first three in place of `BOARD`, `THREAD` and `POST` in one
-of these commands. The upper one publishes a held post. The lower one hides a
-post, whether it was held or up, and with `put-back` in place of `remove` it puts
-the post back:
+`hide` takes a post out of sight, whether it was held or up, and with it the whole
+thread if it opened one. `put-back` puts it back, also after the 14 days. `hidden`
+shows what each hidden post says, the one that was hidden last at the top.
 
-```bash
-curl -sS -X POST "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST/approve" -H "X-Mod-Key: ${MOD_KEY}"
-curl -sS -X POST "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST/remove" -H "X-Mod-Key: ${MOD_KEY}"
-```
-
-For a post on the page, its link has all three: `/BOARD/thread/THREAD#pPOST`. On
-an institution's board that is `/u/NAME/thread/THREAD#pPOST`, and `BOARD` is
-`u-NAME`.
+**A complaint by email.** The contact page, `/contact`, gives an address to write
+to, and says how soon each kind of complaint is dealt with. The shortest time is
+two hours, so read that mailbox as often as the moderators' page. Act on the post
+with the commands above. If the writer names only a board and a number, such as
+/exam/ 412, open `https://educhan.org/exam/post/412`: that leads to the post, and
+its own address is then in the address bar. A post that was removed by mistake is
+among those that `hidden` shows, and `put-back` puts it back.
 
 **If somebody may be in danger now**, call the emergency number before you do
 anything else. It is [112](https://112.gov.in/about) in India. For a place in
-another country, call the police there. That goes for a writer who says that they
-will soon end their life as well. Leave such a post up, because saying how one
-feels is allowed, and answer it with the helplines from the site's rules.
+another country, call the police there. A post in a university community comes with
+the number of that campus's own security, on the page and from the script (section
+2.14). All of this goes for a writer who says that they will soon end their life as
+well. Leave such a post up, because saying how one feels is allowed, and answer it
+with the helplines from the site's rules.
 
 **For the police.** Three kinds of post have to be reported in any case, and
 straight away: a threat that may be real, a post by somebody who may really be
 after a child, and sexual talk with or about somebody under 18.
 
-1. **Hide it and keep it.** If readers can see it, take it down. If it is held,
-   leave it where it is. Then put it under a legal hold. From then on nothing
-   deletes it, neither the sweep nor the key, and nobody can approve it or put it
-   back. The hold itself hides nothing, so a post that is still up stays up:
+1. **Mark it.** From then on nothing deletes the post, neither the sweep nor you,
+   and nobody can approve it or put it back ([Legal
+   holds](../README.md#legal-holds)). A mark hides nothing. So if readers can still
+   see the post, the script says that, and how to hide it:
 
    ```bash
-   curl -sS -X POST "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST/legal-hold" -H "X-Mod-Key: ${MOD_KEY}"
+   bash deploy/moderators.sh YOUR_PROJECT_ID mark https://educhan.org/exam/thread/398#p412
    ```
 
-2. **Tell the police** what the post says, its board and numbers, and its
-   `created_at`. In India you can do that at
+2. **Tell the police** what the post says, its address, and when it was posted.
+   `mark` shows all three. In India you can do that at
    [cybercrime.gov.in](https://cybercrime.gov.in), the Home Ministry's site,
    which passes each report to the police of the state concerned. If it is about
    a child, tell the local police yourself as well. In India anybody who knows of
@@ -1422,18 +1422,22 @@ after a child, and sexual talk with or about somebody under 18.
    Act](https://www.indiacode.nic.in/bitstream/123456789/13116/1/it_act_2000_updated.pdf),
    section 67B).
 
-The posts under a legal hold are no longer on the page. Read them as you read the
-held ones, with `/api/legal-holds` in place of `/api/held`. When the police no
-longer need a post, the command in step 1 with `-X DELETE` in place of `-X POST`
-lifts the hold.
-
-**Somebody's private details**, such as a phone number or an address, need not be
-kept for 180 days. Once such a post has been taken down, the key can delete it at
-once and for good, with its whole thread if it opened one. Never do that to a post
-that the police may need, because it destroys the only copy:
+A marked post is no longer on the page. `marked` shows them all, and `unmark` takes
+the mark off once the police no longer need a post:
 
 ```bash
-curl -sS -X DELETE "${SITE}/api/boards/BOARD/threads/THREAD/posts/POST" -H "X-Mod-Key: ${MOD_KEY}"
+bash deploy/moderators.sh YOUR_PROJECT_ID marked
+bash deploy/moderators.sh YOUR_PROJECT_ID unmark https://educhan.org/exam/thread/398#p412
+```
+
+**Somebody's private details**, such as a phone number or an address, need not be
+kept for 180 days. Once such a post is hidden, you can delete it for good, with its
+whole thread if it opened one. The script shows it once more, and asks first. Only
+the database's daily backups have it after that, for about a week. Never do this to
+a post that the police may need, because it destroys the only copy:
+
+```bash
+bash deploy/moderators.sh YOUR_PROJECT_ID delete https://educhan.org/exam/thread/398#p412
 ```
 
 **Emails when something waits.** Without them, nothing tells anyone that a post
@@ -1549,8 +1553,8 @@ The rest has to come from you:
 - **A serious post** is a threat that could be real, one by somebody who may
   really be after a child, or sexual talk with or about somebody under 18. If
   readers can see it, they take it down. If it is held, they leave it where it is.
-  Either way they tell you at once which board and number it is, and never copy
-  the post or take a picture of it.
+  Either way they send you the link in its heading at once, and never copy the
+  post itself or take a picture of it.
 - **How to reach you**, at any hour. If somebody may be in danger now, they do
   not wait for you: they call the emergency number themselves, which is 112 in
   India.
@@ -1577,7 +1581,7 @@ stops. Remove one who loses a device that they were signed in on as well, and
 then add them again.
 
 A site that has no domain, and is in another region than `asia-south1`, needs
-`REGION=` in front of each of these commands, as `first-deploy.sh` does.
+`REGION=` in front of every command with this script, as `first-deploy.sh` does.
 
 ### 2.13 When the site is flooded
 

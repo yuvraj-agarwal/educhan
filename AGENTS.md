@@ -86,9 +86,9 @@ badges are implemented. Bans are not.
   uploads, the Cloud Run service definition (`deploy/cloudrun/service.yaml`), and three
   scripts for whoever runs the site: `deploy/first-deploy.sh` deploys it and every
   update, `deploy/moderators.sh` adds, lists and removes its volunteer moderators, and
-  `deploy/communities.sh` opens, closes and hides its university communities. The last two
-  share `deploy/site.sh`, which finds the site and reads the key without showing it. All
-  documented in `deploy/README.md`.
+  hides, marks or deletes a post by its address, and `deploy/communities.sh` opens, closes
+  and hides its university communities. The last two share `deploy/site.sh`, which finds
+  the site and reads the key without showing it. All documented in `deploy/README.md`.
 - `.cursor/` — Cloud Agent environment (`environment.json` + `scripts/`).
 
 ## Canonical commands

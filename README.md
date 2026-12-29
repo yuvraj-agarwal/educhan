@@ -2434,7 +2434,9 @@ curl -s -X POST https://educhan.example/api/moderators \
 On Google Cloud, `bash deploy/moderators.sh PROJECT_ID add Asha` does the same and
 never shows the key. It lists and removes moderators too, and prints what they
 decided ([`deploy/README.md` section
-2.12](deploy/README.md#212-volunteer-moderators)).
+2.12](deploy/README.md#212-volunteer-moderators)). Given a post's address, it hides
+the post, puts it back, marks it for the police or deletes it ([section
+2.11](deploy/README.md#211-held-posts)).
 
 The link signs in one browser, once, within 24 hours. It is on the host the
 request was sent to, which has to be the one the moderator will use. Its secret
