@@ -28,11 +28,12 @@ type reportedPost struct {
 		Category string `json:"category"`
 		Count    int    `json:"count"`
 	} `json:"reports"`
-	Replies       int         `json:"replies"`
-	Hidden        bool        `json:"hidden"`
-	ThreadHidden  bool        `json:"thread_hidden"`
-	ThreadExpired bool        `json:"thread_expired"`
-	Attachment    *Attachment `json:"attachment"`
+	Replies       int             `json:"replies"`
+	Hidden        bool            `json:"hidden"`
+	ThreadHidden  bool            `json:"thread_hidden"`
+	ThreadExpired bool            `json:"thread_expired"`
+	Attachment    *Attachment     `json:"attachment"`
+	Campus        *CampusSecurity `json:"campus"`
 }
 
 // line is a reported post in short: where it is and what it was reported for,

@@ -308,8 +308,8 @@ func TestTheRequestLimitCanBeSwitchedOff(t *testing.T) {
 }
 
 // openingRequests is what a browser asks for to open a page: the page, the
-// files it names and the ones its script does, and then the four requests to
-// the API that the script makes for a board.
+// files it names and the ones that its scripts import, and then the four
+// requests to the API that the script makes for a board.
 func openingRequests(t *testing.T) (files, api []string) {
 	t.Helper()
 	assets, err := webAssets()
@@ -320,8 +320,16 @@ func openingRequests(t *testing.T) (files, api []string) {
 	for _, m := range regexp.MustCompile(`(?:href|src)="(/[^"]+\.(?:css|js))"`).FindAllSubmatch(assets["index.html"].body, -1) {
 		files = append(files, string(m[1]))
 	}
-	for _, m := range regexp.MustCompile(`(?m)^import .* from "\.?(/[^"]+)";$`).FindAllSubmatch(assets["app.js"].body, -1) {
-		files = append(files, string(m[1]))
+	imports := regexp.MustCompile(`(?m)^import [^;]* from "\.?(/[^"]+)";$`)
+	for i := 0; i < len(files); i++ {
+		if !strings.HasSuffix(files[i], ".js") {
+			continue
+		}
+		for _, m := range imports.FindAllSubmatch(assets[files[i][1:]].body, -1) {
+			if name := string(m[1]); !slices.Contains(files, name) {
+				files = append(files, name)
+			}
+		}
 	}
 	return files, []string{"/api/site", "/api/verify", "/api/boards", "/api/boards/math/threads?page=1"}
 }
@@ -330,7 +338,8 @@ func openingRequests(t *testing.T) (files, api []string) {
 // the site at the same moment, every one of them for the first time.
 func TestAClassOf200CanOpenTheSiteAtOnce(t *testing.T) {
 	files, api := openingRequests(t)
-	if want := []string{"/math/", "/app.css", "/compose.css", "/reveal.css", "/app.js", "/compose.js", "/reveal.js"}; !slices.Equal(files, want) {
+	if want := []string{"/math/", "/app.css", "/compose.css", "/reveal.css",
+		"/app.js", "/communities.js", "/compose.js", "/reveal.js"}; !slices.Equal(files, want) {
 		t.Fatalf("opening the site takes %v, and this test knows %v", files, want)
 	}
 

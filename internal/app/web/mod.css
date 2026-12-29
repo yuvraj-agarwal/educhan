@@ -122,6 +122,8 @@ h1:focus-visible { outline: none; }
   overflow: hidden;
 }
 
+.card .campus { font-size: 14px; }
+.card .campus-phone { font-weight: 650; white-space: nowrap; }
 .card .note { color: var(--warn); font-size: 14px; }
 /* A post can be reported for more than one thing, with a paragraph for each. */
 .card .help { color: var(--muted); font-size: 14px; white-space: pre-line; }
