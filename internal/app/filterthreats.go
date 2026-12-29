@@ -17,8 +17,9 @@ import (
 // set on fire, poison in what people eat or drink, a drink spiked, someone's
 // family killed, a wait with a knife, an address found out, hours left to
 // live, a school shooting planned, an attack called for on a school, a place
-// of worship or people of one faith or origin, a teacher stabbed or shot, and
-// a bomb that is somewhere.
+// of worship or people of one faith or origin, people killed for who they are
+// or as the poster meets them (filtergroups.go), a teacher stabbed or shot,
+// and a bomb or a gunman said to be somewhere (filterbombs.go).
 //
 // placedThreats are held beside a place or a time, as the threats of
 // threatIntentRules are: a bomb that will go off, people who will die,
@@ -175,8 +176,10 @@ var outrightThreats = []threatKind{
 			shoot|shoots|shooting|stab|stabs|stabbing|knife|knifing|shank|shanking|behead|beheading|decapitate|
 			burn|burning|bomb|bombing|lynch|lynching|hang|hanging|gas|gassing|strangle|strangling|execute|executing|
 			exterminate|exterminating|eliminate|eliminating|eradicate|eradicating|attack|attacking|hurt|hurting`,
-		`gun|gunning|mow|mowing|hunt|hunting down`, `run|running over`, `beat|beating up`, `wipe|wiping out`,
+		`gun|gunning|mow|mowing down`, `hunt|hunting down?`, `run|running over`, `beat|beating up`, `wipe|wiping out`,
 		`open|opening fire on|at`,
+		// "i'll put a bullet in every cop i see".
+		`put|putting a|the|my|some|two|2? bullet|bullets|knife|blade|round|rounds in|into|through`,
 		`start|starting|begin|beginning killing|murdering|shooting|stabbing|lynching|hanging|gassing|beheading|
 			attacking|burning`,
 	)},
@@ -203,9 +206,10 @@ var outrightThreats = []threatKind{
 		// "there's a bomb in the student union", "a bomb has been planted in
 		// the chapel": where it is, bombIsSomewhere reads.
 		`$bombs device|devices|charge|charges? is|are|'s|has|have|will? be|been|being? now|already|currently|still|just|
-			also|actually? planted|hidden|placed|kept|left|set|buried|sitting|ticking|waiting|rigged|armed|installed?
-			somewhere|right|up|down|today|tonight|tomorrow|tmrw? in|inside|into|at|on|onto|under|underneath|beneath|
-			near|behind|outside|beside|within|to`,
+			also|actually? planted|hidden|placed|put|kept|left|set|buried|sitting|lying|ticking|waiting|rigged|wired|
+			armed|installed|strapped|taped|attached|stashed|stored|concealed|tucked?
+			somewhere|right|up|down|all|today|tonight|tomorrow|tmrw? in|inside|into|at|on|onto|under|underneath|beneath|
+			near|behind|outside|beside|within|around|across|throughout|over|above|below|to`,
 	)},
 	{check: bombGoesOff, runs: runsOf(
 		// "a bomb will go off in the union at 3".
@@ -963,7 +967,7 @@ var (
 	// attackWanted, and attackedPlaces what it is called on.
 	harmCallers = canonSetOf(`someone somebody anyone anybody everyone everybody guys bros lets let's let us we i can
 		will would should must need needs gotta have has to please pls plz just go come and now then ok okay so
-		hope wish today tonight tomorrow tmrw kal really`)
+		hope wish today tonight tomorrow tmrw kal really help join me`)
 	attackWanted = canonSetOf(`want wants wanna`)
 	// titleLinks may stand between "in" and a game's title.
 	titleLinks     = canonSetOf(`the a my our your this clash of`)

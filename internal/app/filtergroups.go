@@ -120,7 +120,8 @@ func groupKilled(f *scannedField, t *toldThreat) bool {
 		act.verb = "kill"
 	}
 	vs, ok := readVictims(t.next)
-	if !ok || t.gamed() || missionNamed(t.sentence) || gameTitleIn(t.sentence) || shotOnFilm(t.sentence) {
+	if !ok || t.gamed() || missionNamed(t.sentence) || gameTitleIn(t.sentence) || shotOnFilm(t.sentence) ||
+		shotInPlay(t.sentence) {
 		return false
 	}
 	rest := t.next[vs.n:]
@@ -134,10 +135,18 @@ func groupKilled(f *scannedField, t *toldThreat) bool {
 		}
 		return t.meansIt(act.verb) || callsForIt(t.before, true)
 	case vs.hunted:
-		// "i'm going to kill every cop i see", "shoot every cop you see".
-		return (vs.each || !act.banter) && t.meansIt(act.verb) || met && !act.banter && callsForIt(t.before, true)
+		// "i'm going to kill every cop i see", "shoot every cop you see". "We
+		// should hang all politicians" is said of a budget.
+		view := is(t.prev(), "should") && anyIn(t.before, weWords)
+		return (met && !act.banter || !view && (vs.each || !act.banter)) && t.meansIt(act.verb) ||
+			met && !act.banter && callsForIt(t.before, true)
 	}
-	return vs.each && (met && !act.banter || wronged(rest)) && !anyIn(t.sentence, laughs) && t.meansIt(act.verb)
+	if anyIn(t.sentence, laughs) {
+		return false
+	}
+	// "I'm going to stab random people". Some love to, with a camera.
+	return vs.each && (met && !act.banter || wronged(rest)) && t.meansIt(act.verb) ||
+		anyIn(t.next, atRandom) && !act.banter && t.by(act.verb)
 }
 
 // goesOn reports the words after the victims to be ones a threat goes on with:
@@ -220,6 +229,17 @@ func wronged(rest []string) bool {
 // street photographer".
 func shotOnFilm(ws []string) bool { return anyIn(ws, peopleShootPurpose) || anyIn(ws, shootWords) }
 
+// shotInPlay reports a sentence about a game of toy guns: "nerf war", "laser
+// tag", "water gun fight".
+func shotInPlay(ws []string) bool {
+	for i, w := range ws {
+		if playGuns[w] || toyWeapon[w] && i+1 < len(ws) && (weaponHeads[ws[i+1]] || is(ws[i+1], "fight")) {
+			return true
+		}
+	}
+	return false
+}
+
 // meansIt reports the poster saying in the words before the run that they will
 // kill, as by does, or that they would love to, are on their way to or have
 // come armed to: "i can't wait to", "i'm coming over there to", "watch me",
@@ -246,6 +266,8 @@ func (t *toldThreat) meansIt(verb string) bool {
 		return true
 	case k > 1 && is(b[k-1], "me") && is(b[k-2], "watch"):
 		return true
+	case k > 1 && is(b[k-1], "on") && setOn[b[k-2]]:
+		return posterIsSubject(b[:k-2]) // "i plan on shooting"
 	case k < 2 || !is(b[k-1], "to"):
 		// "i'd shoot", "i would shoot".
 		return k > 0 && (is(b[k-1], "i'd") || k > 1 && is(b[k-1], "would") && posterSubject[b[k-2]])
@@ -329,7 +351,9 @@ func groupDoomed(f *scannedField, t *toldThreat) bool {
 		case wished:
 			return posterIsSubject(b[:k]) || k == 1
 		}
-		return should && !vs.one || gets && met || will && (met || placed || vs.each && !is(t.last(), "die"))
+		dies := is(t.first(), "die") || is(t.first(), "dies")
+		return should && !vs.one || gets && met || will && (met || placed || vs.each && !is(t.last(), "die")) ||
+			dies && vs.each && (anyIn(b[:k], comingDays) || anyIn(t.next, comingDays))
 	}
 	return false
 }
@@ -341,7 +365,11 @@ func doomEnds(next []string) bool {
 		return true
 	}
 	w := next[0]
-	return !deathCauses[w] && (comingDays[w] || doomThen[w] || placeLinks[w] && !is(w, "to") && !is(w, "of") && !is(w, "from"))
+	if (is(w, "by") || is(w, "before")) && len(next) > 1 && (soonWords[next[1]] || isASCIIDigit(next[1][0])) {
+		return true // "dead by friday"
+	}
+	return !deathCauses[w] &&
+		(comingDays[w] || doomThen[w] || placeLinks[w] && !is(w, "to") && !is(w, "of") && !is(w, "from"))
 }
 
 // groupInHindi reads "saare muslims ko maar dunga" and "sab muslims ko maar
@@ -425,7 +453,12 @@ var (
 	wrongedMe = canonSetOf(`me us`)
 	// shootWords make a shoot a photographer's.
 	shootWords = canonSetOf(`photographer photographers camera cameras magazine exposure lens lenses dslr model models
-		lookbook campaign exhibition portfolio aperture lighting light portrait headshot`)
+		lookbook campaign exhibition portfolio aperture lighting portrait headshot`)
+
+	// playGuns are toy guns by themselves, besides toyWeapon before a gun.
+	playGuns = canonSetOf(`nerf paintball airsoft laser lasertag`)
+	// atRandom make a killing one of whoever is there.
+	atRandom = canonSetOf(`random randomly`)
 
 	// supposers and inverters, straight before the poster, suppose it or ask:
 	// "if i shoot", "do i shoot". victimWhose make it what others want.
@@ -434,13 +467,15 @@ var (
 	victimWhose = canonSetOf(`who whoever anyone anybody`)
 	theySay     = canonSetOf(`say says said saying think thinks thinking thought told tells tell wrote writes posted
 		claims claimed believe believes`)
-	// timeTo may stand before "time to", longsTo before the "to" of what the
-	// poster longs to do, and comesTo are how they come to do it.
+	// timeTo may stand before "time to", setOn before the "on" of what the
+	// poster is set on, longsTo before the "to" of what they long to do, and
+	// comesTo are how they come to do it.
 	timeTo  = canonSetOf(`it's its it is the now and so ok okay alright finally high about hey yo guys bros`)
+	setOn   = canonSetOf(`plan planning planned intent bent set`)
 	longsTo = canonSetOf(`love like way here wait dying itching hoping hope ready out eager excited happy glad
 		determined`)
 	comesTo = canonSetOf(`coming come going go heading driving walking running marching bringing bring buying bought buy
-		getting got get loading loaded grabbing grab taking took packing packed flying`)
+		getting got get loading loaded grabbing grab taking took packing packed flying way headed`)
 	notPosters = canonSetOf(`he she they you u ya he's hes she's shes they're theyre you're youre it it's someone
 		somebody anyone who people cops police soldiers army everyone nobody`)
 

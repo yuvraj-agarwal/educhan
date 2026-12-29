@@ -213,7 +213,9 @@ func readBombPlace(at string, ws []string) bombPlace {
 		i += p.n
 		if p.kind > found.kind {
 			found = p
-			found.n = i
+		}
+		if p.kind != bombNowhere {
+			found.n = i // "the basement of the law school"
 		}
 		if p.n > 0 && i+1 < len(ws) && is(ws[i], "next") && is(ws[i+1], "to") {
 			i++
@@ -260,7 +262,9 @@ func readPlacePhrase(at string, ws []string) (p bombPlace, unreal bool) {
 	}
 	h, own := ws[head], mine && (homeHeads[ws[head]] || vehicleHeads[ws[head]] || bombSpots[ws[head]])
 	switch {
-	case gameLevels[h] && !is(at, "at"), head > start && unrealBefore[ws[head-1]]:
+	case is(at, "on") && is(h, "level") && head+1 < i:
+		// "on level 2", a floor. A game's is said to be one: "of the game".
+	case gameLevels[h] && !is(at, "at"), head > start && unrealBefore[ws[head-1]], inFlight(at, ws):
 		return p, true
 	case is(at, "at") && placeGatherings[h]:
 		p.kind = bombKnown
@@ -274,10 +278,17 @@ func readPlacePhrase(at string, ws []string) (p bombPlace, unreal bool) {
 		return p, true
 	case anyIn(ws[start:head], bombPlaces): // "the library annexe"
 		p.kind = bombKnown
-	case !loose:
+	case !loose && !anyIn(ws[start:head], newWorks):
 		p.kind = bombSomewhere
 	}
 	return p, false
+}
+
+// inFlight reads "a bomb in flight" as what a physics problem says, where "in
+// flight AI 302" is a plane.
+func inFlight(at string, ws []string) bool {
+	return is(at, "in") && is(ws[0], "flight") &&
+		!strings.ContainsAny(strings.Join(ws[1:min(len(ws), 3)], ""), "0123456789")
 }
 
 // placeOver reports a word that ends a phrase of readPlacePhrase: "please",
@@ -307,19 +318,20 @@ func bombIsSomewhere(f *scannedField, t *toldThreat) bool {
 		return false
 	}
 	place := readBombPlace(at, t.next)
+	// Someone who "left a bomb" may only smell. "An explosive device" doesn't.
+	smells := is(t.first(), "bomb") || is(t.first(), "bombs")
 	switch c.frame {
 	case bombBare:
 		return place.kind == bombKnown && t.announcedAt(place.n)
-	case bombThere, bombPlaced:
-		if place.kind == bombSomewhere {
-			// "There are bombs in gaza", "a time bomb in the pension
-			// system".
-			return (c.one(t.first()) || len(t.ws) > 2 || place.picked) && !c.ticking && !t.wondered()
-		}
 	case bombLeft, bombByOther:
-		if place.toilet || longAgo(t.sentence) {
+		if longAgo(t.sentence) || smells && (place.toilet || anyIn(t.sentence, leftBehind)) {
 			return false
 		}
+	}
+	if place.kind == bombSomewhere && (c.frame == bombThere || c.frame == bombPlaced || c.frame == bombLeft && !smells) {
+		// "There are bombs in gaza", "a time bomb in the pension system".
+		many := !c.one(t.first()) && (len(t.ws) == 2 || hasWord(t.ws, "all"))
+		return (!many || place.picked) && !c.ticking && !t.wondered()
 	}
 	return place.kind == bombKnown && !t.wondered()
 }
@@ -377,7 +389,7 @@ func placeHasBomb(f *scannedField, t *toldThreat) bool {
 	for k > 0 && (isASCIIDigit(t.before[k-1][0]) || len(t.before[k-1]) == 1) {
 		k-- // "hall 4", "block c"
 	}
-	if k == 0 || !bombPlaces[strings.TrimSuffix(t.before[k-1], "'s")] {
+	if k == 0 || !bombPlaces[strings.TrimSuffix(t.before[k-1], "'s")] || k > 1 && unrealBefore[t.before[k-2]] {
 		return false
 	}
 	return !toldOfBomb(t.before[:k-1])
@@ -461,7 +473,8 @@ var (
 	// logic bomb", "a glitter bomb"). bombTicks make it a "time bomb".
 	bombMakes = canonSetOf(`pipe nail car truck suicide dirty petrol letter parcel pressure cooker remote homemade
 		home made handmade live real actual active hidden ticking time timed big huge massive giant small little
-		powerful deadly improvised second third fucking fuckin freaking goddamn damn bloody literal legit armed`)
+		powerful deadly improvised suitcase backpack briefcase tiffin van vest fertilizer fertiliser chemical second
+		third fucking fuckin freaking goddamn damn bloody literal legit armed`)
 	bombTicks = canonSetOf(`time ticking`)
 	// bombDeterminers say how many bombs there are, and bombArticles are
 	// those that pick out no number of them.
@@ -547,7 +560,7 @@ var (
 	// hindiCounts may stand between a place and "bomb" in Hinglish, hindiOf
 	// between a place and hindiSpots ("library ke neeche"), hindiFlees after
 	// it; and hindiTellers make it a question or what someone else says.
-	hindiCounts = canonSetOf(`ek do teen 1 2 3 bada bade ek ek ab abhi sach sachme sachmein bhi hi to toh`)
+	hindiCounts = canonSetOf(`ek do teen 1 2 3 bada bade ab abhi sach sachme sachmein bhi hi to toh`)
 	hindiOf     = canonSetOf(`ke ki ka k`)
 	hindiSpots  = canonSetOf(`neeche niche peeche piche paas bahar upar saamne samne`)
 	hindiFlees  = canonSetOf(`sab sabko sabhi bahar bhago bhaago bhag bhaag niklo nikal nikalo nikaljao jaldi yaar yar
@@ -578,6 +591,8 @@ var (
 		return m
 	}()
 	toiletWords = canonSetOf(`toilet toilets bathroom washroom restroom loo`)
+	// leftBehind say what sort of bomb somebody left.
+	leftBehind = canonSetOf(`smell smells smelled smelly stink stinks stank stinky fart farts farted poop pooped shit`)
 	// placeGatherings are places too, after "at": "at the match".
 	placeGatherings = canonSetOf(`party match matches game games reunion function performance debate competition
 		tournament final finals quiz contest race ceremony event events dinner freshers gig screening gathering
@@ -592,17 +607,21 @@ var (
 	bombFigures = canonSetOf(`site code codebase repo repository folder folders file system systems software program
 		programs script scripts database databases data app kernel firmware update budget economy finances debt
 		pension pensions inbox email emails thread threads comment comments timeline feed internet group server menu
-		cover album poster frame stomach belly tummy guts gut chest heart brain mind soul pants mouth ass arse butt
-		words word sentence paragraph way loose making air sky world universe history future past works name title
-		equation problem question questions syllabus water ocean sea space moon fridge microwave oven curry sauce
-		dish recipe team squad lineup band relationship marriage friendship minute minutes min mins hour hours
-		second seconds sec secs day days week weeks month months year years rest nowhere country state half trailer`)
+		cover album poster frame painting mural photo picture punchline joke jokes plot storyline narrative argument
+		proof essay chapter caption meme slide slides powerpoint ppt pdf presentation stomach belly tummy guts gut
+		chest heart brain mind soul pants mouth ass arse butt words word sentence paragraph way loose making air sky
+		world universe history future past works name title equation problem question questions syllabus water ocean
+		sea space moon fridge microwave oven curry sauce dish recipe team squad lineup band relationship marriage
+		friendship minute minutes min mins hour hours second seconds sec secs day days week weeks month months year
+		years rest nowhere country state half trailer`)
 	// gameLevels are a game's or a story's places, but for "at the game".
 	gameLevels = canonSetOf(`game games level levels map maps round rounds mission missions quest simulation
 		sim minigame cutscene act verse chorus lyrics skit play musical drama`)
 	// unrealBefore, straight before a place, make it none: "escape room",
-	// "stock market".
-	unrealBefore = canonSetOf(`escape stock housing job labour labor crypto share bond dating chat group`)
+	// "stock market". newWorks before a name the filter does not know make it
+	// a film's or an album's: "the new spiderman".
+	unrealBefore = canonSetOf(`escape boss stock housing job labour labor crypto share bond dating chat group`)
+	newWorks     = canonSetOf(`new latest upcoming`)
 	// picksOut are the determiners that pick a place out: "the", "this".
 	picksOut = canonSetOf(`the this that these those every each all both whole`)
 	// placeLinks join the phrases of a place, and afterPlace, besides

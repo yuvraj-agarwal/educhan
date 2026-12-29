@@ -6940,8 +6940,9 @@ var (
 //
 // A story word names no story where it is the poster's own thing ("he tore
 // my book"), a time ("after the show", "before the film"), an outing ("movie
-// night", "comic con") or a fuss ("so much drama in our class", "i'm done
-// with the drama"), so the act round it is read as it would be without it.
+// night", "comic con"), a fuss ("so much drama in our class", "i'm done with
+// the drama") or denied ("this is not a movie"), so the act round it is read
+// as it would be without it.
 func storyNamed(ws []string) bool {
 	for i, w := range ws {
 		if !storyWords[w] || (is(w, "show") || is(w, "shows")) && i+1 < len(ws) && is(ws[i+1], "up") {
@@ -6956,7 +6957,8 @@ func storyNamed(ws []string) bool {
 		}
 		switch {
 		case myWords[prev], is(prev, "the") && storyTimes[prev2], storyTimes[prev],
-			i+1 < len(ws) && storyOutings[ws[i+1]], is(w, "drama") && dramaFussAt(ws, i):
+			i+1 < len(ws) && storyOutings[ws[i+1]], is(w, "drama") && dramaFussAt(ws, i),
+			excuseNegators[prev], (is(prev, "a") || is(prev, "an")) && excuseNegators[prev2]:
 			continue
 		}
 		return true
