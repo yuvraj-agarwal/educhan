@@ -340,7 +340,8 @@ func TestTheFAQSaysWhatAReportDoes(t *testing.T) {
 		"Which post it was, the reason you picked, how often it was reported for that, and since when it has been waiting.",
 		"Until then it stays up, however many people report it.",
 		"a post you report as <strong>" + about[1] + "</strong> is usually hidden at once,",
-		"At most five posts are hidden that way at a time, and one that a moderator puts back isn't hidden that way again.",
+		`At most five posts${ communitiesOn() ? " on the topic boards, and five in each university's community," : "" }` +
+			" are hidden that way at a time, and one that a moderator puts back isn't hidden that way again.",
 		"kept out of sight for " + inDays(removedKeptFor) + ",",
 		"For the first " + inDays(undoFor) + " any moderator can put it back;",
 	} {

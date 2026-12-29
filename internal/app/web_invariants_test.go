@@ -3262,8 +3262,8 @@ func TestCaptchaRefusalSaysWhatTheFormStillHolds(t *testing.T) {
 		"const imageOff = release(shown);",
 		`const box = field(form, "body"); const hasText = Boolean(box && box.value.trim()); const hasImage = Boolean(file); `+
 			"const limitReached = err.status === 403 && err.message === IMAGE_LIMIT_REACHED; "+
-			`const closed = err.status === 404 || (err.status === 403 && (err.message === "thread is archived" || `+
-			`err.message === "thread is locked")); `+
+			`const closed = err.status === 404 || (err.status === 403 && ["thread is archived", "thread is locked", `+
+			"COMMUNITY_CLOSED].includes(err.message)); "+
 			`const badgeRefused = Boolean(held) && (reason === "expired" || reason === "revoked"); `+
 			"const stoppedByForget = err.notSent && forgotten(); "+
 			"const replacedNow = () => (replaced || (badgeRefused && state.verification.badge !== null)) && !forgotten(); "+
@@ -4469,19 +4469,19 @@ func TestOnlyKnownPlacesTellWhetherABadgeIsHeld(t *testing.T) {
 		// across a re-render, the badge box ticked, whether the form needs the
 		// anti-spam puzzle (a Verify form is answered by its data-verify,
 		// before any badge box is read), and the post sent.
-		"function formHTML({ kind, slug, thread = null, open = false, compose = false }) {": 5,
-		"function badgeOptionHTML(held) {":                                                  1,
-		"function badgeOffered(form) {":                                                     2,
-		"function drawBadgeOption(form) {":                                                  5,
-		"function withdrawBadgeOption(form, startNothing) {":                                2,
-		"function badgeWithdrawnNotice(form, { key }) {":                                    2,
-		"function badgeNoteWords(withdrawn) {":                                              1,
-		"function badgeReplacedNotice(form, { hasText, hasImage, imageOff }) {":             4,
-		"function formDraft(form) {":                                                        6,
-		"function restoreDraft(draft) {":                                                    7,
-		"function captchaFormNeedsIt(form) {":                                               4,
-		`el.main.addEventListener("change", (event) => {`:                                   1,
-		`el.main.addEventListener("submit", async (event) => {`:                             14,
+		"function formHTML({ kind, slug, thread = null, open = false, compose = false, community = null }) {": 5,
+		"function badgeOptionHTML(held) {":                                      1,
+		"function badgeOffered(form) {":                                         2,
+		"function drawBadgeOption(form) {":                                      5,
+		"function withdrawBadgeOption(form, startNothing) {":                    2,
+		"function badgeWithdrawnNotice(form, { key }) {":                        2,
+		"function badgeNoteWords(withdrawn) {":                                  1,
+		"function badgeReplacedNotice(form, { hasText, hasImage, imageOff }) {": 4,
+		"function formDraft(form) {":                                            6,
+		"function restoreDraft(draft) {":                                        7,
+		"function captchaFormNeedsIt(form) {":                                   4,
+		`el.main.addEventListener("change", (event) => {`:                       1,
+		`el.main.addEventListener("submit", async (event) => {`:                 14,
 		// What another tab did to the badge or the browser, heard here: a
 		// change of the badge storage holds (followCredentialStorage,
 		// readStoredBadge) and a forget (forgetOnThisPage). Each takes a code

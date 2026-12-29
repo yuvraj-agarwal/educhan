@@ -444,8 +444,8 @@ function isUrgent(post) {
   return kindsOf(post).some((kind) => kind.urgent);
 }
 
-// boardPath is the one app.js draws the site's own links with: an institution's
-// board, stored as u-iitb, is at /u/iitb/.
+// boardPath is the one app.js draws the site's own links with: a university's
+// community, stored as u-iitb, is at /u/iitb/.
 function boardPath(slug) {
   return slug.startsWith("u-") ? `/u/${encodeURIComponent(slug.slice(2))}/` : `/${encodeURIComponent(slug)}/`;
 }
@@ -557,6 +557,15 @@ function fillIn(card, post) {
 
   fill("subject", post.subject);
   fill("words", post.body);
+  // Who to call about somebody at a university, on a post in its community. A
+  // moderator is likely to live somewhere else, so their own police is not it.
+  const { campus } = post;
+  part("campus").hidden = !campus;
+  if (campus) {
+    fill("campus-words", `This is in the community about ${campus.university}, ${campus.country}. If anyone there could be in danger, call ${campus.security.name} first:`);
+    fill("campus-phone", campus.security.phone);
+    part("campus-phone").href = `tel:${campus.security.phone.replaceAll(" ", "")}`;
+  }
   fill("note", notesOn(post));
   // What to do about each reason, and nothing about a post that is removed already.
   fill("help", state === "removed" ? "" : kinds.map(({ help }) => help).join("\n\n"));
