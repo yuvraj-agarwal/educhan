@@ -283,6 +283,13 @@ func TestPrivacyPolicyGivesTheRealFigures(t *testing.T) {
 		t.Errorf("contact.html does not say that a report hides %d posts at most", hiddenByReports)
 	}
 
+	// An address is held for the longest that anything counts it, and until the
+	// sweep after that.
+	if longest := max(requestMemory, defaultVerifyCooldown, refusalWindow, captchaWindow) + cooldownSweepInterval; longest != 3*time.Minute ||
+		!strings.Contains(policy, "within three minutes at the most") {
+		t.Errorf("privacy.html does not say that an IP address is held in memory for %s at most", longest)
+	}
+
 	script, err := os.ReadFile("../../deploy/first-deploy.sh")
 	if err != nil {
 		t.Fatal(err)
