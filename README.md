@@ -17,12 +17,12 @@ Twenty boards, from `/math/` and `/law/` to `/exam/`, `/career/` and `/adv/`, op
 - **Made for coursework.** Typeset maths, highlighted code, quote links, greentext and spoilers.
 - **Threads end.** A thread that stops getting replies sinks, moves to its board's archive, stays readable there for about a week and is then deleted.
 - **Opinions stay up.** The rules open with what a post is never taken down for, such as an unpopular opinion, being honestly wrong, or swearing. Then they list what isn't allowed, such as sexual content, threats, bullying and spam.
-- **People decide what comes down.** A post with contact details or an ID number goes back to its writer. One that looks like a threat, a push towards self-harm or grooming waits for a moderator. Every post has a **Report** button. The checks are word and number patterns, and [they miss plenty](#content-rules).
+- **People decide what comes down.** A post with contact details or an ID number goes back to its writer. One that looks like a threat, grooming or a push towards self-harm waits for a moderator. Every post has a **Report** button. The checks are word and number patterns, and [they miss plenty](#content-rules).
 
 ## Privacy
 
 - **The server never writes an IP address to its database or its logs.** It holds them in memory, to limit how often anyone can ask for something. On Google Cloud, the deploy script also stops the request logs, which carry them, from being stored.
-- **Pages load nothing from other companies:** no analytics, no ads, no third-party scripts or fonts. The captcha is a puzzle that the browser solves by itself, and educhan runs it too.
+- **Pages load nothing from other companies:** no analytics, no ads, no third-party scripts or fonts. The captcha is a puzzle that the browser solves by itself, and educhan sets and checks it.
 - **Reading and posting set no cookies.**
 - **Nothing about who sent a report is stored.**
 
@@ -36,7 +36,7 @@ Working prototype, not launched yet. The public site will be at educhan.org.
 | --- | --- |
 | Boards, threads, maths and code, catalog, archive | Works |
 | [Content rules](#content-rules), [reports](#reports) and [the moderators' page](#the-moderators-page) | Works |
-| [Captcha](#captcha) | Works. Off until `EDUCHAN_CAPTCHA_SECRET` is set, which the deploy script does |
+| [Captcha](#captcha) | Works once `EDUCHAN_CAPTCHA_SECRET` is set, as the deploy script sets it |
 | [Images](#image-attachments), one per post | Built, switched off: they aren't scanned or stripped of hidden details, such as location, yet |
 | [Student badge](#verified-anonymity), such as `[Verified: IIT Bombay]`, for students aged 18 and over | Built, switched off: there is no [real mail sender](#email-delivery) yet |
 | [Mutual reveal](#the-mutual-reveal), where two badge holders agree to show each other a name | Built, switched off: it needs the badge |
@@ -59,7 +59,9 @@ The first start creates the tables and the boards, and nothing else needs config
 If a PostgreSQL already runs on port 5432, as it does once Debian or Ubuntu has installed one, `make db-up` can't start another. Create the database in the one you have instead, then `make run`:
 
 ```bash
-sudo -u postgres psql -c "CREATE ROLE educhan LOGIN PASSWORD 'educhan'" -c "CREATE DATABASE educhan OWNER educhan"
+sudo -u postgres psql \
+  -c "CREATE ROLE educhan LOGIN PASSWORD 'educhan'" \
+  -c "CREATE DATABASE educhan OWNER educhan"
 ```
 
 `make check` runs the formatting check, `go vet` and the tests. To put a site on Google Cloud, start with the [deploy guide](deploy/README.md).
