@@ -1377,6 +1377,14 @@ bash deploy/moderators.sh YOUR_PROJECT_ID hidden
 thread if it opened one. `put-back` puts it back, also after the 14 days. `hidden`
 shows what each hidden post says, the one that was hidden last at the top.
 
+**A complaint by email.** The contact page, `/contact`, gives an address to write
+to, and says how soon each kind of complaint is dealt with. The shortest time is
+two hours, so read that mailbox as often as the moderators' page. Act on the post
+with the commands above. If the writer names only a board and a number, such as
+/exam/ 412, open `https://educhan.org/exam/post/412`: that leads to the post, and
+its own address is then in the address bar. A post that was removed by mistake is
+among those that `hidden` shows, and `put-back` puts it back.
+
 **If somebody may be in danger now**, call the emergency number before you do
 anything else. It is [112](https://112.gov.in/about) in India. For a place in
 another country, call the police there. A post in a university community comes with
