@@ -120,9 +120,11 @@ func contentETag(body []byte, suffix string) string {
 
 // webHandler serves the embedded assets and falls back to the single-page app
 // for client-side routes such as /math/, /math/thread/12, or /math/post/12.
-// That fallback is also what serves an institution board's /u/iitb/ routes:
+// That fallback is also what serves a university community's /u/iitb/ routes:
 // the UI maps them to the board stored as u-iitb, so the server needs no alias
-// for them. The moderators' page, /mod, is not one of the app's: it is a
+// for them, and only asks search engines to leave them out (hideFromSearch). It
+// says so of every such address, whether or not the community is there. The
+// moderators' page, /mod, is not one of the app's: it is a
 // document of its own, with its own script.
 func (a *App) webHandler() http.Handler {
 	assets, err := webAssets()
@@ -152,6 +154,7 @@ func (a *App) webHandler() http.Handler {
 			writeError(w, http.StatusInternalServerError, "ui unavailable")
 			return
 		}
+		a.hideFromSearch(w, r, name)
 		serveAsset(w, r, shell)
 	})
 }

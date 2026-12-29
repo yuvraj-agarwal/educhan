@@ -248,7 +248,7 @@ func renameReservedBoards(ctx context.Context, conn *pgxpool.Conn, log *slog.Log
 	for _, slug := range clashing {
 		base := slug + "-board"
 		if strings.HasPrefix(base, "u-") {
-			// "u-board" would be the institution board shown at /u/board/.
+			// "u-board" would be the university community at /u/board/.
 			base = "board-" + slug
 		}
 		for n := 1; ; n++ {

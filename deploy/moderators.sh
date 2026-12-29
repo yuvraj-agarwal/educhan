@@ -26,15 +26,10 @@
 # nothing deletes it while the police may need it, and delete one that is hidden
 # for good (section 2.11).
 #
-# The script reads the key from Secret Manager and asks the site, at the address
-# visitors use: a link and a sign-in are good for the host they were made on and
-# no other. That is the domain first-deploy.sh put the site on or, without one,
-# the service's run.app address, which it looks for in REGION (asia-south1
-# unless that is set).
-#
-# The key and a link let in whoever has them. So they go from program to program
-# through pipes, never as an argument, which any process on the machine can read,
-# nor as <<<, which some versions of bash put in a file.
+# deploy/site.sh finds the site and reads the key. A link and a sign-in are good for
+# the host they were made on and no other, so the site is asked at the address
+# visitors use. A link lets in whoever has it, as the key does, so both go from
+# program to program through pipes, never as an argument.
 set -euo pipefail
 
 usage() {
@@ -62,9 +57,6 @@ ACTION="${2:-}"
 # post's address.
 NAME="${*:3}"
 REGION="${REGION:-asia-south1}"
-# How to run another script of this folder, for the same region.
-RUN=bash
-[[ "$REGION" == asia-south1 ]] || RUN="REGION=${REGION} bash"
 # What the site's API calls the post, and the host that the address is on.
 POST=""
 HOST=""
@@ -97,11 +89,6 @@ esac
 case "$ACTION" in
   hide | put-back | mark | unmark | delete) read_address ;;
 esac
-
-die() {
-  printf '%s\n' "$@" >&2
-  exit 1
-}
 
 # What turns a name into a request, and an answer into lines to read. The answer
 # comes in on stdin. "about" is the moderator's name or the post's address, and
@@ -201,6 +188,12 @@ def plain(text):
     return "".join(repr(c)[1:-1] if unicodedata.category(c) == "Cc" else c for c in text.expandtabs(4))
 
 
+def in_community(address):
+    # Nobody finds a post there while the community is off, which the site does not
+    # say with the post.
+    return re.search("/u/[^/]+/thread/", address)
+
+
 def show(post):
     marked, hidden = post.get("legal_hold_since"), post.get("removed_at")
     own = address(post["board"], post["thread_no"], post["no"])
@@ -213,6 +206,9 @@ def show(post):
         print(f"  hidden on {when(hidden, '%d %b %Y')}, and deleted after {when(post['deleted_after'], '%d %b %Y')}")
         if post["thread_expired"]:
             print("  It cannot be put back, because its thread has left the archive.")
+    if post.get("campus"):
+        desk = post["campus"]["security"]
+        print(f"  campus security: {desk['name']}, {desk['phone']}")
     if post["attachment"]:
         print("  with a picture, which is not shown here")
     if post["subject"]:
@@ -224,7 +220,8 @@ def show(post):
     if marked and (post["held_reason"] or post["thread_hidden"] or post["thread_expired"]):
         print("  No reader can see it.")
     elif marked:
-        print(f"  Readers can still see it. To hide it:\n{command('hide', own)}")
+        unless = ", unless its community is off" if in_community(own) else ""
+        print(f"  Readers can still see it{unless}. To hide it:\n{command('hide', own)}")
 
 
 def list_posts(answer, none, which):
@@ -283,7 +280,8 @@ def put_back(answer):
                  f"A post that waits for a decision is on the moderators' page, {site}/mod.")
     if answer["put_back"]:
         print(f"Put back: {about}")
-        print("Readers can see it again, unless its whole thread is hidden.")
+        print("Readers can see it again, unless its whole thread is hidden"
+              + (" or its community is off." if in_community(about) else "."))
 
 
 def mark(answer):
@@ -358,76 +356,22 @@ else:
 PY
 program() { python3 -I -c "$PROGRAM" "$1" "$SITE" "$NAME" "${RUN} deploy/moderators.sh ${PROJECT_ID}"; }
 
-NO_ADDRESS="Could not find out the site's address (the error is above)."
-SITE=""
-APIS="$(gcloud services list --enabled --project="$PROJECT_ID" --format='value(config.name)' </dev/null)" ||
-  die "$NO_ADDRESS"
-if [[ $'\n'"$APIS"$'\n' == *$'\n'compute.googleapis.com$'\n'* ]]; then
-  # Each certificate with the name it is for. While the site's own is being
-  # replaced (section 2.10), the www. one still says which domain that is.
-  # Without the setting, gcloud takes a list that Google refuses for an empty one.
-  CERTIFICATES="$(CLOUDSDK_COMPUTE_ALLOW_PARTIAL_ERROR=false \
-    gcloud compute ssl-certificates list --global --project="$PROJECT_ID" \
-    --format='value(name,managed.domains.list())' </dev/null)" || die "$NO_ADDRESS"
-  SITE="$(awk '
-    $1 == "educhan-cert" { split($2, names, ","); own = names[1] }
-    $1 == "educhan-cert-www" { split($2, names, ","); www = names[1]; sub(/^www[.]/, "", www) }
-    END { if (own != "") print "https://" own; else if (www != "") print "https://" www }' <<<"$CERTIFICATES")"
-fi
-if [[ -z "$SITE" ]]; then
-  SITE="$(gcloud run services describe educhan --region="$REGION" --project="$PROJECT_ID" \
-    --format='value(status.url)' </dev/null)" || die "$NO_ADDRESS"
-fi
+WITHOUT_IT="cannot do that yet"
+HERE="${BASH_SOURCE[0]%/*}"
+[[ "$HERE" != "${BASH_SOURCE[0]}" ]] || HERE=.
+# shellcheck source=deploy/site.sh
+source "${HERE}/site.sh"
+
 if [[ -n "$POST" ]]; then
-  # The key goes to this project's site alone, and so does what is asked of it.
   if [[ "$HOST" != "${SITE#*://}" && "$HOST" != "www.${SITE#*://}" ]]; then
     die "That post is on ${HOST}, and the site of this project is ${SITE}."
   fi
   NAME="${SITE}/${NAME}"
+  NOT_THERE="There is no such post: ${NAME}"
+  [[ "$ACTION" != put-back ]] ||
+    NOT_THERE="There is no such post, or its thread has left the archive, and then nothing in it can be
+put back: ${NAME}"
 fi
-
-KEY="$(gcloud secrets versions access latest --secret=educhan-mod-key --project="$PROJECT_ID" </dev/null)" ||
-  die "Could not read the moderation key, the secret educhan-mod-key in project ${PROJECT_ID}" \
-    "(the error is above)."
-
-# ask PATH [CURL OPTION...] sends the site one request with the key, and leaves
-# the answer in ANSWER and its status in STATUS.
-ask() {
-  local path="$1"
-  shift
-  ANSWER="$(printf 'X-Mod-Key: %s\n' "$KEY" |
-    curl -sS --max-time 60 -H @- -w '\n%{http_code}' "$@" "${SITE}${path}")" ||
-    die "${SITE} did not answer (the error is above)."
-  STATUS="${ANSWER##*$'\n'}"
-  ANSWER="${ANSWER%$'\n'*}"
-}
-
-# answered stops the script unless the last request was granted, or refused with
-# the status EXPECTED, of which "program" then says why.
-EXPECTED=""
-answered() {
-  local reason
-  case "$STATUS" in
-    200 | 201 | "$EXPECTED") return ;;
-    403) die "The site did not take the moderation key. If it was changed in Secret Manager, run" \
-      "deploy/first-deploy.sh again, which gives the site the new one." ;;
-  esac
-  reason="$(printf '%s' "$ANSWER" | program error 2>/dev/null)" || reason=""
-  case "${STATUS} ${reason}" in
-    # A route, or a list, that came later than the release that the site runs.
-    "404 unknown endpoint" | "400 reason must be one of "*)
-      die "${SITE} runs an older release than this script. Ship the newest, and then try again:" "" \
-        "  git pull && ${RUN} deploy/first-deploy.sh ${PROJECT_ID}" ;;
-    "404 not found")
-      [[ "$ACTION" != put-back ]] ||
-        die "There is no such post, or its thread has left the archive, and then nothing in it can be" \
-          "put back: ${NAME}"
-      die "There is no such post: ${NAME}" ;;
-    "404 ") die "${SITE} answered 404, which is not educhan's: the site is closed, or not there" \
-      "(deploy/README.md section 2.13 says how to open it again)." ;;
-  esac
-  die "${SITE} answered ${STATUS}: ${reason:-no reason given}"
-}
 
 case "$ACTION" in
   add)

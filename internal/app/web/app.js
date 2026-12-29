@@ -11,23 +11,27 @@
 //   /{slug}/thread/{no}   thread
 //   /{slug}/post/{no}     any post by number; resolved to its thread, then replaced
 //
-// Institution boards are stored as "u-{name}" and live under /u/{name}/ instead
-// of /{slug}/, with the same routes beneath.
+// University communities are stored as "u-{name}" and live under /u/{name}/
+// instead of /{slug}/, with the same routes beneath.
 
+import {
+  communityCards, communityClosed, communityFormNote, communityNotice, communityRules, connectCommunities, placeName,
+  SHARED_RULES, typedName,
+} from "./communities.js";
 import { chooseTopic, chosenTopic, connectCompose, settleTopic, topicRulesHTML, topicsHTML } from "./compose.js";
 import { connectReveals, drawReveals, forgetReveals } from "./reveal.js";
 
 const NAME_STORAGE_KEY = "educhan:name";
 // Top-level paths that are pages or reserved for them, never boards. The server
 // refuses these as board slugs too, so a board cannot take a path out from
-// under a page that is added later. "u" is the institution namespace.
+// under a page that is added later. "u" is the university communities' namespace.
 const RESERVED_PATHS = new Set([
   "api", "media", "healthz", "lib", "verify", "mod", "u", "rules", "faq", "post",
   "legal", "terms", "privacy", "dmca", "report", "archive", "safety",
 ]);
 // The reserved words that have a page of their own so far.
 const PAGE_VIEWS = new Set(["verify", "rules", "faq"]);
-const INSTITUTION_PREFIX = "u-";
+const COMMUNITY_PREFIX = "u-";
 // The youngest age educhan is open to. Below 13, COPPA requires verifiable
 // parental consent, and an anonymous site has no parent to ask, so it cannot
 // give it. Every sentence on the site that names the age is built from this,
@@ -78,7 +82,10 @@ const ACCEPTED_EXTENSIONS = /\.(jpe?g|png|webp|gif)$/i;
 const HAS_HOVER = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
 
 const state = {
+  // The boards about a subject, and apart from them the university communities
+  // there are, as they were when the page was opened (loadSite).
   boards: [],
+  communities: [],
   route: { view: "home" },
   // The thread on screen, in the thread view.
   thread: null,
@@ -132,6 +139,9 @@ function unreachableError() {
 // against what the server answers.
 const IMAGE_LIMIT_REACHED = "image limit reached";
 const UPLOADS_SWITCHED_OFF = "image uploads are switched off on this server";
+// And for a post to a university community that has been closed since the form was
+// drawn, which its notice words better.
+const COMMUNITY_CLOSED = "community is closed";
 // UPLOADS_OFF_REASON is why a form on this site has no image field, or why the
 // one it had was switched off.
 const UPLOADS_OFF_REASON = "This site doesn't take images.";
@@ -272,6 +282,10 @@ function errorMessage(err, { hasText = true, hasImage = true, imageOff = "", act
     const kept = hasText ? " Your text is still in the box." : "";
     return `This thread was archived while you were writing, so it no longer takes replies.${kept}`;
   }
+  if (err.status === 403 && err.message === COMMUNITY_CLOSED) {
+    const kept = hasText ? " Your text is still in the box." : "";
+    return `This community was closed while you were writing, so it takes no new posts at the moment.${kept}`;
+  }
   if (err.status === 403) {
     return `${err.message}.`;
   }
@@ -366,6 +380,11 @@ function storageRemove(key) {
 
 /* Rendering helpers -------------------------------------------------------- */
 
+// boardOf is a board or a community this site has, by its slug.
+function boardOf(slug) {
+  return state.boards.concat(state.communities).find((b) => b.slug === slug);
+}
+
 const ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 
 function esc(value) {
@@ -375,8 +394,8 @@ function esc(value) {
 // boardPath is the one place a board's address is decided; every link to a
 // board, thread, or post is built on it, the post-text markup included.
 function boardPath(slug) {
-  if (slug.startsWith(INSTITUTION_PREFIX)) {
-    return `/u/${encodeURIComponent(slug.slice(INSTITUTION_PREFIX.length))}/`;
+  if (slug.startsWith(COMMUNITY_PREFIX)) {
+    return `/u/${encodeURIComponent(slug.slice(COMMUNITY_PREFIX.length))}/`;
   }
   return `/${encodeURIComponent(slug)}/`;
 }
@@ -384,7 +403,7 @@ function boardPath(slug) {
 // boardLabel is how a board is named on screen: its path, so what a reader
 // sees is what they would type. Unescaped, like any other value from the API.
 function boardLabel(slug) {
-  return slug.startsWith(INSTITUTION_PREFIX) ? `/u/${slug.slice(INSTITUTION_PREFIX.length)}/` : `/${slug}/`;
+  return slug.startsWith(COMMUNITY_PREFIX) ? `/u/${slug.slice(COMMUNITY_PREFIX.length)}/` : `/${slug}/`;
 }
 
 function threadPath(slug, no) {
@@ -466,7 +485,7 @@ function announce(title) {
 //   >text                 greentext, on a line whose text starts with ">"
 //   >>123                 a quote link, live when 123 is a post on this board
 //   >>>/math/             a link to another board, >>>/math/123 to a post on
-//                         it, and >>>/u/iitb/123 to one on an institution board
+//                         it, and >>>/u/iitb/123 to one in a community
 //   [spoiler]…[/spoiler]  hidden until hovered, focused or tapped
 //   [code]…[/code]        a code block, verbatim and highlighted
 //   [math]…[/math]        inline maths in TeX, typeset by KaTeX
@@ -1468,13 +1487,24 @@ function fileFieldHTML(blocked = "") {
     </div>`;
 }
 
+// reminderHTML is a board's tip for whoever starts a thread there, or nothing for
+// a board without one. It stands above the button, apart from the board's rules
+// (boardHeadHTML), because nothing comes down for passing it over.
+function reminderHTML(slug) {
+  const board = state.boards.find((b) => b.slug === slug);
+  return board && board.reminder ? `<p class="reminder" id="f-reminder">${esc(board.reminder)}</p>` : "";
+}
+
 // formHTML is the posting form for a board (kind "thread") or for one thread
 // (kind "reply", with that thread passed in so the form can follow its state).
 // With compose it is the posting page's, which starts a thread on whichever
 // board its reader chooses, slug being the one chosen to begin with, if any: the
 // message comes first, then the choice, and what a post can do without is folded
-// away under them.
-function formHTML({ kind, slug, thread = null, open = false, compose = false }) {
+// away under them. A community's form says above its button what the notice at the
+// top of the page does, for a reader who has scrolled past that, and gives way
+// while the community is closed. community is the board as this page was drawn
+// with it, if it is one.
+function formHTML({ kind, slug, thread = null, open = false, compose = false, community = null }) {
   // Archived is for good, so the form gives way to where the conversation can
   // go instead rather than to a box that could only fail.
   if (thread && thread.archived_at) {
@@ -1485,9 +1515,14 @@ function formHTML({ kind, slug, thread = null, open = false, compose = false }) 
   if (thread && thread.locked) {
     return `<p class="locked-note" data-replies-closed><span class="badge locked">locked</span> This thread is locked; no new replies.</p>`;
   }
+  if (community && community.closed) {
+    return communityClosed();
+  }
   const threadNo = thread ? thread.no : null;
 
   const isThread = kind === "thread";
+  // The posting page's comes with the board chosen (topicRulesHTML).
+  const reminder = isThread && !compose ? reminderHTML(slug) : "";
   const name = storageGet(NAME_STORAGE_KEY) || "";
   const subject = isThread
     ? `<div class="field">
@@ -1542,7 +1577,7 @@ function formHTML({ kind, slug, thread = null, open = false, compose = false }) 
         <div class="field">
           <label class="label" for="${FIELD_IDS.body}">${isThread ? "Message" : "Reply"}</label>
           <textarea id="${FIELD_IDS.body}" name="body" maxlength="8000"
-                    aria-describedby="${compose ? "f-topic-hint" : "f-body-hint"} f-contact-hint"
+                    aria-describedby="${compose ? "f-topic-hint" : "f-body-hint"} f-contact-hint${reminder || compose ? " f-reminder" : ""}"
                     placeholder="${isThread ? "What's on your mind?" : "Write a reply. Use >>123 to quote a post."}"></textarea>
           ${compose ? "" : markup}
           <p class="hint body-hint" id="f-contact-hint">Don't post contact details like phone
@@ -1554,7 +1589,7 @@ function formHTML({ kind, slug, thread = null, open = false, compose = false }) 
   const fields = compose
     ? `
         ${message}
-        ${topicsHTML(state.boards, slug)}
+        ${topicsHTML(slug)}
         <details class="more-fields" data-more-fields${name ? " open" : ""}>
           <summary>${state.site.uploads ? "Subject, name or image" : "Subject or name"}</summary>
           ${names}
@@ -1565,7 +1600,8 @@ function formHTML({ kind, slug, thread = null, open = false, compose = false }) 
     : `
         ${names}
         ${message}
-        ${image}`;
+        ${image}
+        ${reminder}${community ? communityFormNote() : ""}`;
   const form = `
       <form class="fields" data-kind="${kind}"${threadNo ? ` data-thread="${threadNo}"` : ""}${compose ? " data-compose" : ""}>
         ${fields}
@@ -2030,15 +2066,21 @@ function boardHeadHTML(board, view) {
   // Rules are a board's own words, closed until asked for so they do not push
   // the threads down on every visit. Escaped like anything else from the API;
   // the stylesheet keeps their line breaks.
-  const rules = board.rules
-    ? `<details class="board-rules"><summary>Rules</summary><div class="rules-text">${esc(board.rules)}</div></details>`
-    : "";
+  let rules = "";
+  if (board.community) {
+    rules = communityRules(board);
+  } else if (board.rules) {
+    rules = `<details class="board-rules"><summary>Rules</summary><div class="rules-text">${esc(board.rules)}</div></details>`;
+  }
+  // A board goes by its address, and a community by the name it is typed by.
+  const [title, beside] = board.community ? [placeName(board), boardLabel(board.slug)] : [boardLabel(board.slug), board.name];
 
   return `
     <div class="board-head">
-      <h1>${esc(boardLabel(board.slug))} <span class="board-name">${esc(board.name)}</span></h1>
+      <h1>${esc(title)} <span class="board-name">${esc(beside)}</span></h1>
       <span class="desc">${esc(board.description)}</span>
       <nav class="views" aria-label="Board views">${links}</nav>
+      ${board.community ? communityNotice(board) : ""}
       ${rules}
     </div>`;
 }
@@ -2056,15 +2098,16 @@ function renderHome() {
 
   el.main.innerHTML = `
     <div class="board-head"><h1>Boards</h1></div>
-    <div class="board-list">${cards || '<p class="empty">No boards yet.</p>'}</div>`;
+    <div class="board-list">${cards || '<p class="empty">No boards yet.</p>'}</div>
+    ${communityCards(state.communities)}`;
   announce("educhan");
 }
 
 // renderCompose draws the posting page. A board named in the address is chosen
-// to begin with, if this site has it; any other is left out, so the reader is
-// asked, as on an address that names none.
+// to begin with, if this site has it and it takes posts; any other is left out,
+// so the reader is asked, as on an address that names none.
 function renderCompose(route) {
-  const known = state.boards.some((b) => b.slug === route.to);
+  const known = postable().some((b) => b.slug === route.to);
   el.main.innerHTML = `
     <div class="board-head"><h1>New post</h1></div>
     ${
@@ -2073,6 +2116,15 @@ function renderCompose(route) {
         : '<p class="empty">No boards yet.</p>'
     }`;
   announce("New post");
+}
+
+// postable is every board and community that takes posts.
+function postable() {
+  return state.boards.concat(openCommunities());
+}
+
+function openCommunities() {
+  return state.communities.filter((b) => !b.community.closed);
 }
 
 function pagerHTML(slug, page, pages) {
@@ -2125,7 +2177,7 @@ async function renderIndex(route) {
 
   el.main.innerHTML = `
     ${boardHeadHTML(board, "index")}
-    ${formHTML({ kind: "thread", slug: board.slug, open: index.threads.length === 0 })}
+    ${formHTML({ kind: "thread", slug: board.slug, open: index.threads.length === 0, community: board.community })}
     ${threads || '<p class="empty">No threads yet — start the first one.</p>'}
     ${pagerHTML(board.slug, index.page, index.pages)}`;
   announce(`${boardLabel(board.slug)}${index.pages > 1 ? ` page ${index.page}` : ""}`);
@@ -2211,7 +2263,7 @@ async function renderThread(route) {
     </div>
     ${archiveNote}
     <section class="thread detail">${posts}</section>
-    ${formHTML({ kind: "reply", slug: board.slug, thread: detail, open: true })}`;
+    ${formHTML({ kind: "reply", slug: board.slug, thread: detail, open: true, community: board.community })}`;
   drawReveals(detail, before);
   announce(`${detail.subject || `Thread No. ${detail.no}`} — ${boardLabel(board.slug)}`);
 }
@@ -3462,8 +3514,32 @@ function renderRules() {
     <article class="page" aria-labelledby="page-title">
       <h1 id="page-title">Rules</h1>
       <p class="lede">These rules are for everyone, on every board. educhan is open to
-        ${audienceText()}, school students included, so keep everything you post fit for a
-        school student to read.</p>
+        ${audienceText()}, so nothing here can be sexual or gory.</p>
+      <h2>Say what you think</h2>
+      <p>We don't take a post down for:</p>
+      <ul>
+        <li>an opinion, however unpopular, on any subject, politics and religion included</li>
+        <li>being honestly wrong</li>
+        <li>swearing, bad taste or a bad joke</li>
+        <li>being rude about an idea, a book, a course, a company, a government, a university or
+          educhan itself</li>
+        <li>being short, basic, badly written, or asked a hundred times before</li>
+      </ul>
+      <p>If you disagree with a post, answer it or scroll past it. <strong>Report</strong> is for
+        posts that break a rule or the law, that are about you, or that make you worry that
+        somebody may get hurt.</p>
+      <p>A post that breaks one of the rules below comes down, even if it is also an opinion or a
+        joke. So does a post that is against the law, or that a court or an authority with the
+        power to do so orders us to remove. If the post that opened a thread comes down, its
+        replies go with it. The automatic checks make mistakes, so a post that breaks no rule is
+        sometimes sent back to you, or waits until a moderator has read it. It can also be hidden
+        for a while because somebody said that it was about them.${
+          hasContactPage()
+            ? ` If you think we got it wrong, <a href="/contact#wrong">tell us</a> and we'll look
+        again.`
+            : ""
+        }</p>
+      <h2>What isn't allowed</h2>
       <ol class="rules-list">
         <li><strong>Nothing sexual.</strong> No porn, nudity or sexual posts, and never any
           sexual talk with or about anyone under 18. Not as a joke, and not behind a
@@ -3473,10 +3549,14 @@ function renderRules() {
           asking for help: see <a href="#help">where to get help</a>.</li>
         <li><strong>Never tell anyone to kill themselves.</strong> &ldquo;kys&rdquo; is not
           allowed here, not even as a joke.</li>
-        <li><strong>No bullying.</strong> Don't pick on, insult, mock or gang up on
-          anyone.</li>
+        <li><strong>No bullying.</strong> Argue as hard as you like with what someone says, but
+          don't go after the person: no humiliating or degrading anyone, no mocking someone
+          who's having a hard time, no piling on, and no following someone from thread to
+          thread. One post can be enough. A rude word in an argument isn't bullying.</li>
         <li><strong>No hate.</strong> Don't attack people for who they are, such as their
-          race, religion, nationality, sex, gender, sexuality or disability.</li>
+          race, religion, caste, nationality, sex, gender, sexuality or disability. You can
+          criticise any religion, belief, culture, country or government, and say that it's
+          wrong.</li>
         <li><strong>No threats.</strong> Don't threaten to hurt anyone, or to attack a school
           or anywhere else, not even as a joke.</li>
         <li><strong>No violence or gore.</strong> Don't encourage anyone to seriously hurt
@@ -3492,7 +3572,8 @@ function renderRules() {
         <li><strong>Don't name or point out real people you know.</strong> Never name a
           classmate, teacher or anyone else from your own life, or describe them so they could
           be recognised. You can ask for advice about a friend or teacher, as long as nobody
-          could tell who they are.</li>${
+          could tell who they are. You can name people in public life, such as politicians,
+          authors and the head of a university, about what they do in that job.</li>${
           revealsPossible()
             ? `
         <li><strong>Don't push anyone to say who they are, and keep what you're shown to
@@ -3503,14 +3584,29 @@ function renderRules() {
         }
         <li><strong>Nothing illegal.</strong> Don't post or link to anything that breaks the
           law.</li>
-        <li><strong>No spam.</strong> No ads, no posting the same thing again and again, and no
-          filling threads with junk.</li>
+        <li><strong>No leaked exams, and no essays for sale.</strong> Don't post anything from an
+          exam that somebody still has to sit. Don't buy, sell or swap essays or coursework, or
+          pay someone to sit a test. Homework questions are welcome.</li>
+        <li><strong>No spam.</strong> No ads, no flooding, and no posting the same thing again
+          and again. A short post or a simple question isn't spam.</li>
         <li><strong>Don't pretend to be someone you're not.</strong> Don't pretend to speak for
           a school, a university or anyone else, and don't fake the verified badge.</li>
-        <li><strong>Stay on topic.</strong> Post on the board your post belongs on.</li>
+        <li><strong>Stay on topic.</strong> Post on the board your post belongs on. Threads can
+          wander.</li>
       </ol>
       <p>A board can add rules of its own. You'll find them under <strong>Rules</strong> at
-        the top of the board.</p>
+        the top of the board.</p>${
+          communitiesOn()
+            ? `
+      <h2 id="communities" tabindex="-1">In a university's community</h2>
+      <p>The people in a <a href="/faq#faq-communities">university's community</a> can be found in
+        person, so each one has these four rules on top of the ones above. You can still criticise
+        the university itself, its courses, exams, food, fees, managers and politics, as rudely as
+        you like.</p>
+      <ol class="rules-list">${SHARED_RULES}
+      </ol>`
+            : ""
+        }
       <h2>No private messages, on purpose</h2>
       <p>educhan has no private messages, no profiles and no friend lists. Everything here is
         said in public, where everyone can see it. That's deliberate: someone who wants to get
@@ -3562,6 +3658,12 @@ function renderRules() {
         here${MIN_AGE > 0 ? ", and why educhan asks when you were born" : ""}.</p>
     </article>`;
   announce("Rules");
+}
+
+// communitiesOn says whether those pages should speak of university communities:
+// only where a reader can open one, closed to new posts or not.
+function communitiesOn() {
+  return state.communities.length > 0;
 }
 
 // revealsPossible says whether the pages about the site should speak of the
@@ -3708,8 +3810,9 @@ const FAQ_SECTIONS = [
         <li><strong>What happens to the post.</strong> A moderator reads it and decides whether
           it goes. Until then it stays up, however many people report it. One reason is
           different: a post you report as <strong>It's about me, or pretends to be me</strong>
-          is usually hidden at once, until a moderator has looked at it. At most five posts are
-          hidden that way at a time, and one that a moderator puts back isn't hidden that way
+          is usually hidden at once, until a moderator has looked at it. At most five posts${
+            communitiesOn() ? " on the topic boards, and five in each university's community," : ""
+          } are hidden that way at a time, and one that a moderator puts back isn't hidden that way
           again.</li>
         <li><strong>If it's taken down.</strong> It's off the site at once, and if it started a
           thread, the whole thread goes with it. It's kept out of sight for 180 days, in case
@@ -3917,18 +4020,43 @@ const FAQ_SECTIONS = [
   {
     id: "faq-post",
     question: "How do I post?",
-    answer: `
+    answer: () => `
       <p>Press <strong>Post</strong> at the top of any page, write, choose a topic, and
         press <strong>Post</strong> again. You don't need an account.</p>
       <p>You can choose the topic from the list, or by typing <code>/</code> or
         <code>#</code> in your message: <code>/math</code> and <code>#math</code> both find
-        Mathematics. On a topic's own page, the button has that topic chosen already.</p>
+        Mathematics. On a topic's own page, the button has that topic chosen already.</p>${
+          communitiesOn()
+            ? `
+      <p>For a <a href="#faq-communities">university's community</a>, type <code>@</code> and
+        the university: <code>@${esc(typedName(state.communities[0]))}</code> finds
+        ${esc(state.communities[0].name)}. The <code>@</code> only chooses where your post goes.
+        It never tells anyone that you wrote about them.</p>`
+            : ""
+        }
       <p>To answer somebody, open their thread and use the reply form there.</p>`,
+  },
+  {
+    id: "faq-communities",
+    question: "What are the university communities?",
+    shown: communitiesOn,
+    answer: () => `
+      <p>Boards for talking about one university, such as
+        <a href="${boardPath(state.communities[0].slug)}">${esc(placeName(state.communities[0]))}</a>.
+        The universities don't run them and aren't connected with them. Anyone can read and post
+        there, so a post doesn't show that its writer studies or works there.</p>
+      <p>On top of the site's rules, each one has <a href="/rules#communities">four rules of its
+        own</a>, because the people at a university can be found in person.</p>
+      <p>Everyone can see which community you post in, and may guess that you study there or
+        live nearby. Your course, your year or your hall can be enough for someone who knows you to
+        work out who you are.</p>
+      <p>There are only a few so far. We check each university before we add it, and there are none
+        for schools, on purpose.</p>`,
   },
   {
     id: "faq-markup",
     question: "How do I format a post?",
-    answer: `
+    answer: () => `
       <dl class="markup-list">
         <dt><code>&gt;text</code> at the start of a line</dt>
         <dd>Greentext: the line shows in green. Used for quoting and for telling stories.</dd>
@@ -3936,8 +4064,12 @@ const FAQ_SECTIONS = [
         <dd>Links to post 123 on the same board. In a thread, clicking a post's number adds
           this to your reply.</dd>
         <dt><code>&gt;&gt;&gt;/math/</code>, <code>&gt;&gt;&gt;/math/123</code></dt>
-        <dd>Link to another board, or to post 123 on it. For an institution's board, write
-          <code>&gt;&gt;&gt;/u/iitb/</code>.</dd>
+        <dd>Link to another board, or to post 123 on it.${
+          communitiesOn()
+            ? ` For a university's community, write
+          <code>&gt;&gt;&gt;${esc(boardLabel(state.communities[0].slug))}</code>.`
+            : ""
+        }</dd>
         <dt><code>[spoiler]text[/spoiler]</code></dt>
         <dd>Hides the text until a reader reveals it.</dd>
         <dt><code>[code]text[/code]</code></dt>
@@ -4266,7 +4398,7 @@ function parseRoute(location = window.location) {
     if (parts.length < 2) {
       return { view: "notfound" };
     }
-    return boardRoute(INSTITUTION_PREFIX + parts[1], parts.slice(2), query);
+    return boardRoute(COMMUNITY_PREFIX + parts[1], parts.slice(2), query);
   }
   // A reserved word without a page of its own yet is still not a board: it
   // gets the not-found view rather than a request for a board by that name.
@@ -4529,7 +4661,7 @@ async function render({ draft = captureDraft() } = {}) {
       // The board is named, and linked, only when it is one this site has:
       // the slug is whatever the address said, and echoing an arbitrary one
       // would let a crafted link put a sentence of its choosing on the page.
-      const known = route.view === "post" && state.boards.some((b) => b.slug === route.slug);
+      const known = route.view === "post" && Boolean(boardOf(route.slug));
       message = known
         ? `${Number.isSafeInteger(route.no) ? `No. ${route.no}` : "That post"} is not on ${boardLabel(route.slug)} — it may have been deleted, or the number may be wrong.`
         : "That board or thread is not here — it may have been deleted, or have aged out of the archive.";
@@ -7440,10 +7572,10 @@ el.main.addEventListener("submit", async (event) => {
     const hasText = Boolean(box && box.value.trim());
     const hasImage = Boolean(file);
     const limitReached = err.status === 403 && err.message === IMAGE_LIMIT_REACHED;
-    // A thread archived, locked or gone (or, for a new thread, its board gone)
-    // takes no post at all, whatever is left of this one.
+    // A thread archived, locked or gone (or, for a new thread, its board gone),
+    // or a community closed, takes no post at all, whatever is left of this one.
     const closed =
-      err.status === 404 || (err.status === 403 && (err.message === "thread is archived" || err.message === "thread is locked"));
+      err.status === 404 || (err.status === 403 && ["thread is archived", "thread is locked", COMMUNITY_CLOSED].includes(err.message));
     // Worded for the image release took off, or for none, for the form it is
     // said to and for whether that form holds text and an image, and kept with
     // the form, with whether it is the notice of a replaced badge as things
@@ -7806,7 +7938,20 @@ connectCompose({
   esc,
   label: boardLabel,
   boards: () => state.boards,
+  communities: openCommunities,
+  reminder: reminderHTML,
   chosen: rewordRefusal,
+});
+
+/* University communities --------------------------------------------------- */
+
+// What a community's own words need from this page (communities.js).
+connectCommunities({
+  esc,
+  label: boardLabel,
+  path: boardPath,
+  boards: () => state.boards,
+  whoCanPost: MIN_AGE > 0 ? `Anyone aged ${MIN_AGE} or over` : "Anyone",
 });
 
 /* Mutual reveal ------------------------------------------------------------ */
@@ -7870,7 +8015,7 @@ async function loadSite() {
   if (siteLoaded) {
     return;
   }
-  const [{ boards }] = await Promise.all([
+  const [{ boards, communities = [] }] = await Promise.all([
     api("/api/boards"),
     // The posting form needs to know whether to offer the badge checkbox, and a
     // failure here must not stop the board from loading.
@@ -7892,6 +8037,7 @@ async function loadSite() {
       .catch(() => {}),
   ]);
   state.boards = boards;
+  state.communities = communities;
   siteLoaded = true;
 }
 

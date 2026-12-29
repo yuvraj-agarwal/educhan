@@ -77,8 +77,8 @@ func saysNot(t *testing.T, after, said string, unwanted ...string) {
 }
 
 func TestTheScriptHidesAPostAndPutsItBack(t *testing.T) {
-	h := modServer(t)
-	h.addBoard("notes", "u-iitb")
+	h := communityServer(t, "iitb")
+	h.addBoard("notes")
 	o := newOperator(t, h.base)
 	thread := h.createThread("notes", "", "", "a thread")
 	reply := h.reply("notes", thread.ThreadNo, "", "the words in question\nand more of them", false)
@@ -511,6 +511,30 @@ func TestTheScriptSaysWhatIsWrongWithAPost(t *testing.T) {
 	}
 	// A release that kept no removed posts has the list, and not this part of it.
 	refused(newOperator(t, answers(http.StatusBadRequest, `{"error":"reason must be one of threat, self_harm, grooming"}`)), []string{"older release"}, "hidden")
+}
+
+// A post in a university's community can be acted on while the community is off,
+// comes with who to ring there, and is not said to be in anybody's sight for sure.
+func TestTheScriptActsOnAPostInACommunity(t *testing.T) {
+	h := communityServer(t, "mit")
+	o := newOperator(t, h.base)
+	thread := h.createThread("u-mit", "", "", "a thread on campus")
+	at := h.address("u-mit", thread.ThreadNo, thread.ThreadNo)
+	const ring, off = "campus security: MIT Police, +1 617 253 1212\n", "its community is off"
+
+	h.switched(communityOff)
+	says(t, "marking one", o.does("mark", at), at, ring, "  | a thread on campus\n", off, forPost("hide", at))
+	o.does("unmark", at)
+	o.does("hide", at)
+	says(t, "with one hidden", o.does("hidden"), at, ring)
+	says(t, "putting one back", o.does("put-back", at), at, off)
+
+	h.addBoard("notes")
+	thread = h.createThread("notes", "", "", "a thread")
+	at = h.address("notes", thread.ThreadNo, thread.ThreadNo)
+	for _, action := range []string{"mark", "unmark", "hide", "put-back"} {
+		saysNot(t, action+", for a post on a board about a subject,", o.does(action, at), "campus", off)
+	}
 }
 
 // The deploy guide has a command for all that the script does, and each is one
