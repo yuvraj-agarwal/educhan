@@ -22,6 +22,7 @@ const (
 	maxBoardNameLen     = 64
 	maxBoardDescLen     = 256
 	maxBoardRulesLen    = 4000
+	maxBoardReminderLen = 256
 	maxBoardBumpLimit   = 10000
 	maxBoardThreadLimit = 1000
 	maxBoardImageLimit  = 1000
@@ -79,6 +80,7 @@ type createBoardRequest struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Rules       string `json:"rules"`
+	Reminder    string `json:"reminder"`
 	// Limits are optional; omitting one takes the default rather than zero,
 	// which is why they are pointers.
 	BumpLimit   *int `json:"bump_limit"`
@@ -119,10 +121,13 @@ func (a *App) handleCreateBoard(w http.ResponseWriter, r *http.Request) {
 	if board.Name, ok = boardName(w, name); !ok {
 		return
 	}
-	if board.Description, ok = boardDescription(w, req.Description); !ok {
+	if board.Description, ok = boardLine(w, "description", req.Description, maxBoardDescLen); !ok {
 		return
 	}
 	if board.Rules, ok = boardRules(w, req.Rules); !ok {
+		return
+	}
+	if board.Reminder, ok = boardLine(w, "reminder", req.Reminder, maxBoardReminderLen); !ok {
 		return
 	}
 	if req.BumpLimit != nil {
@@ -165,6 +170,7 @@ type updateBoardRequest struct {
 	Name        *string `json:"name"`
 	Description *string `json:"description"`
 	Rules       *string `json:"rules"`
+	Reminder    *string `json:"reminder"`
 	BumpLimit   *int    `json:"bump_limit"`
 	ThreadLimit *int    `json:"thread_limit"`
 	ImageLimit  *int    `json:"image_limit"`
@@ -194,7 +200,7 @@ func (a *App) handleUpdateBoard(w http.ResponseWriter, r *http.Request) {
 		settings.Name = &name
 	}
 	if req.Description != nil {
-		description, ok := boardDescription(w, *req.Description)
+		description, ok := boardLine(w, "description", *req.Description, maxBoardDescLen)
 		if !ok {
 			return
 		}
@@ -206,6 +212,13 @@ func (a *App) handleUpdateBoard(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		settings.Rules = &rules
+	}
+	if req.Reminder != nil {
+		reminder, ok := boardLine(w, "reminder", *req.Reminder, maxBoardReminderLen)
+		if !ok {
+			return
+		}
+		settings.Reminder = &reminder
 	}
 	if req.BumpLimit != nil {
 		limit, ok := boardLimit(w, "bump_limit", *req.BumpLimit, 1, maxBoardBumpLimit)
@@ -282,15 +295,16 @@ func boardName(w http.ResponseWriter, raw string) (string, bool) {
 	return "", false
 }
 
-// boardDescription accepts an empty description; a board does not need one.
-func boardDescription(w http.ResponseWriter, raw string) (string, bool) {
-	description := strings.TrimSpace(collapseControl(strings.ReplaceAll(raw, "\n", " ")))
-	if utf8.RuneCountInString(description) > maxBoardDescLen {
+// boardLine accepts a setting that is one line of text, its description or its
+// reminder, and an empty one: a board needs neither.
+func boardLine(w http.ResponseWriter, field, raw string, maximum int) (string, bool) {
+	line := strings.TrimSpace(collapseControl(strings.ReplaceAll(raw, "\n", " ")))
+	if utf8.RuneCountInString(line) > maximum {
 		writeError(w, http.StatusBadRequest,
-			"description must be at most "+strconv.Itoa(maxBoardDescLen)+" characters")
+			field+" must be at most "+strconv.Itoa(maximum)+" characters")
 		return "", false
 	}
-	return description, true
+	return line, true
 }
 
 // boardRules accepts multi-line text, normalised the way a post body is, and

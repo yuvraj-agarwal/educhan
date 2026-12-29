@@ -107,12 +107,14 @@ export function topicsHTML(boards, chosen) {
 }
 
 // topicRulesHTML is the chosen board's own rules, as the top of the board shows
-// them, or nothing for a board without any.
+// them, and its reminder, as the form there does; or nothing for a board without
+// either.
 export function topicRulesHTML(slug) {
   const board = app.boards().find((b) => b.slug === slug);
-  return board && board.rules
+  const rules = board && board.rules
     ? `<details class="board-rules"><summary>Rules for ${app.esc(board.name)}</summary><div class="rules-text">${app.esc(board.rules)}</div></details>`
     : "";
+  return rules + app.reminder(slug);
 }
 
 // chosenTopic is the slug of the board a form's post would go to, or "" while

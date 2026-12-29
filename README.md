@@ -1381,17 +1381,22 @@ page](#the-moderators-page)).
   once per visit. `/rules` and `/faq` are readable without answering it, and `MIN_AGE = 0`
   switches it off.
 - **Rules and FAQ**: `/rules` holds the global rules in plain words for readers as young
-  as 13. It lists what is not allowed for anyone, kind by kind (sexual content,
-  encouraging suicide, self-harm or eating disorders, "kys", bullying, hate, threats,
-  violence and gore, dangerous challenges, harmful substances, contact details and
-  moving to other apps, and posts about real people you know), says there are no private
+  as 13. It opens with what a post is never taken down for: an opinion, being wrong,
+  swearing or bad taste, being rude about an idea, a book or an institution, and being
+  short or basic. Then it lists what is not allowed for anyone, kind by kind (sexual
+  content, encouraging suicide, self-harm or eating disorders, "kys", bullying, hate,
+  threats, violence and gore, dangerous challenges, harmful substances, contact details
+  and moving to other apps, posts about real people you know, leaked exams, essays for
+  sale, and spam), and says where the ones about people, beliefs and effort stop: a rude
+  word in an argument is not bullying, for one. It says there are no private
   messages on purpose, says what the automatic checks do (send a post with contact
   details or an ID number back, keep a possible threat, self-harm encouragement or
   grooming cue for a moderator, and show where to get help before a post about wanting
   to hurt yourself, which can still be posted) and that they are word patterns that miss
   plenty, says how to report a post, and says what moderators can do: approve a held
   post, take down posts and threads, and lock a thread. Boards can add their own rules
-  under the header's **Rules** disclosure. `/faq` covers what educhan is, who it is for,
+  under the header's **Rules** disclosure; eight of the boards educhan opens with have
+  one or two, each with its reason. `/faq` covers what educhan is, who it is for,
   why it asks when you were born, why there are no accounts or private messages, whether
   posts are checked before they appear, how to report a post and what becomes of it,
   what anonymity here does and does not hide, the badge, the mutual reveal, the
@@ -1407,8 +1412,10 @@ page](#the-moderators-page)).
   newest first; an archived thread still opens, says when it was archived and how long it
   is kept, and shows why it takes no replies where the reply form would be. A board with
   rules shows them under a **Rules** disclosure in its header, as plain text with the line
-  breaks kept. On a fine pointer, hovering `>>123` floats a preview of the quoted post
-  when it is already on the page — a preview never costs a request.
+  breaks kept. A board with a reminder shows it above the button of the form that starts a
+  thread there: a tip, such as "Homework is welcome", and not a rule. On a fine pointer,
+  hovering `>>123` floats a preview of the quoted post when it is already on the page — a
+  preview never costs a request.
 - **Post markup**, rendered at display time from the text as typed:
   - `>text` is greentext; `>>123` links to a post on the same board and adds a backlink.
   - `>>>/math/` links to a board, `>>>/math/123` to a post on it, and `>>>/u/iitb/123` to
@@ -1443,7 +1450,8 @@ page](#the-moderators-page)).
   without leaving the sentence. A topic at the very start of the message is taken as its
   address and comes out of the text; one inside a sentence stays in it, and chooses only
   when nothing is chosen yet. A post is never sent to a topic its writer did not choose:
-  with none, the form asks. A board's own rules show above the button once it is chosen.
+  with none, the form asks. A board's own rules and its reminder show above the button once
+  it is chosen.
   Subject, name and image are folded under one line, open when the browser remembers a
   name. On `/post` the header's button sends what is written; on any other page with
   something half written, the first press says it has not been posted yet and goes to it,
@@ -2205,7 +2213,7 @@ own](#the-moderators-page). Bans are still to come.
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `POST` | `/api/boards` | Create a board — `{"slug","name","description","rules","bump_limit","thread_limit","image_limit","archive_days"}` |
+| `POST` | `/api/boards` | Create a board — `{"slug","name","description","rules","reminder","bump_limit","thread_limit","image_limit","archive_days"}` |
 | `PATCH` | `/api/boards/{slug}` | Update a board's settings; every field is optional |
 | `POST` | `/api/boards/{slug}/threads/{no}/sticky` | Pin a thread to the top of its board |
 | `POST` | `/api/boards/{slug}/threads/{no}/unsticky` | Unpin it |
@@ -2389,8 +2397,8 @@ UI's pages (`verify`, `mod`, `rules`, `faq`, `legal`, `terms`, `privacy`,
 cannot both exist. An institution board is stored as `u-<name>` — `u-iitb` — and the UI
 shows it at `/u/iitb/`; the API always addresses it by the stored slug. Everything but the slug is optional: the name falls back to the
 slug, the limits to the schema defaults (a bump limit of 300, a thread limit of
-100, an image limit of 150, and 7 days in the archive), and the rules to none. A
-duplicate slug answers `409`.
+100, an image limit of 150, and 7 days in the archive), and the rules and the reminder to
+none. A duplicate slug answers `409`.
 
 | Setting | Range | Meaning |
 | --- | --- | --- |
@@ -2399,6 +2407,7 @@ duplicate slug answers `409`.
 | `image_limit` | 0–1000 | Posts with an image one thread may hold, the opening post included; `0` means replies can never carry one |
 | `archive_days` | 0–365 | Days an archived thread is kept before it is deleted; `0` means at the next sweep |
 | `rules` | up to 4000 characters | The board's own rules, multi-line, normalised like a post body |
+| `reminder` | up to 256 characters | A tip shown above the button of the form that starts a thread on the board, one line |
 | `reveals` | `true` or `false` | Whether the board's threads offer the [mutual reveal](#the-mutual-reveal), on a site that has it on; `false` for a new board |
 
 None of the numbers has an "unlimited" value: zero is refused for the two
