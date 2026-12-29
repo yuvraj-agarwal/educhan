@@ -36,7 +36,7 @@ Working prototype, not launched yet. The public site will be at educhan.org.
 | --- | --- |
 | Boards, threads, maths and code, catalog, archive | Works |
 | [Content rules](#content-rules), [reports](#reports) and [the moderators' page](#the-moderators-page) | Works |
-| [Captcha](#captcha) | Works once `EDUCHAN_CAPTCHA_SECRET` is set, as the deploy script sets it |
+| [Captcha](#captcha) | Works once `EDUCHAN_CAPTCHA_SECRET` is set, which the deploy script does |
 | [Images](#image-attachments), one per post | Built, switched off: they aren't scanned or stripped of hidden details, such as location, yet |
 | [Student badge](#verified-anonymity), such as `[Verified: IIT Bombay]`, for students aged 18 and over | Built, switched off: there is no [real mail sender](#email-delivery) yet |
 | [Mutual reveal](#the-mutual-reveal), where two badge holders agree to show each other a name | Built, switched off: it needs the badge |
