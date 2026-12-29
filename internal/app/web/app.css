@@ -592,6 +592,15 @@ button.link:hover { text-decoration: underline; }
 .post-form .hint { color: var(--muted); font-size: 12px; }
 .post-form .body-hint { margin: 6px 0 0; overflow-wrap: anywhere; }
 
+/* A board's tip for whoever starts a thread there. */
+.reminder {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--accent);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
 .sage {
   display: inline-flex;
   align-items: center;

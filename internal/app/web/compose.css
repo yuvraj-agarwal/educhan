@@ -1,0 +1,110 @@
+/* The Post button in the header, and the posting page's choice of topic
+ * (compose.js). The rest of the form is app.css's, as on a board. */
+
+/* Straight after the name of the site, on the screen and in the markup, so a
+   keyboard comes to it before the row of boards. */
+.post-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 16px;
+  border: 1px solid var(--accent);
+  border-radius: var(--pill);
+  background: var(--accent);
+  color: #0b0e14;
+  font-size: 14px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.post-link:hover { filter: brightness(1.08); text-decoration: none; }
+
+.post-form > .fields[data-compose] { padding-top: 14px; }
+
+.topics {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.topics > .label { padding: 0; }
+.topics > .hint { margin: 0; }
+
+.topic-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 8px;
+}
+
+/* The radio button itself is out of sight, and the pill beside it shows what
+   it says: chosen, focused, or the one that Enter picks. */
+.topic { position: relative; cursor: pointer; }
+.topic[hidden] { display: none; }
+
+.topic > span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 0 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--pill);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.topic:hover > span { border-color: var(--accent); }
+
+.topic.active > span {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.topic > input:checked + span {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #0b0e14;
+  font-weight: 600;
+}
+
+.topic > input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.more-fields > summary {
+  width: fit-content;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.more-fields > summary:hover { color: var(--text); }
+.more-fields[open] > * + * { margin-top: 12px; }
+
+.topic-rules:empty { display: none; }
+.topic-rules > * + * { margin-top: 10px; }
+
+@media (max-width: 700px) {
+  /* Across from the name of the site, on the header's first row. */
+  .post-link { margin-left: auto; }
+}
+
+@media (pointer: coarse) {
+  .topic > span { min-height: 40px; }
+  .more-fields > summary { padding: 8px 0; }
+}
+
+/* A system palette drops the fill, so the chosen topic says so in its own
+   colours. */
+@media (forced-colors: active) {
+  .post-link { border-color: LinkText; }
+
+  .topic > input:checked + span {
+    forced-color-adjust: none;
+    background: Highlight;
+    border-color: Highlight;
+    color: HighlightText;
+  }
+}

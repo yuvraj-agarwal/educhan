@@ -63,7 +63,8 @@ optional institutional verification badges are implemented. Bans are not.
   - `middleware.go` — logging, panic recovery, security headers, client IP.
   - `ratelimit.go` — per-client flood control, and the sweep that forgets expired entries.
   - `migrate.go` + `migrations/*.sql` — versioned migrations.
-  - `web/` — the embedded single-page UI (`index.html`, `app.css`, `app.js`, and
+  - `web/` — the embedded single-page UI (`index.html`, `app.css`, `app.js`,
+    `compose.js` with `compose.css` for the posting page's choice of topic, and
     `reveal.js` with `reveal.css` for the mutual reveal), the moderators' page
     (`mod.html`, `mod.css`, `mod.js`), plus third-party browser builds under `web/lib/`
     (highlight.js, KaTeX, ALTCHA's PBKDF2 worker).
@@ -441,12 +442,32 @@ properties and needs a browser check before the test changes.
   a picked file over it is taken off the form at once, and the picker's hint and the `413`
   notice name it through `uploadLimitText` — never a board, since no board has a limit of
   its own.
+- **The posting page** (`/post`, `renderCompose`; `compose.js` has the choice of topic).
+  It is the board's own form drawn with `formHTML`'s `compose`, sent through the one
+  `submit`, so every rule for a posting form holds there: one form on screen, one
+  `headers` line, drafts in `formDraft`. What differs is where the post goes: the board
+  is the topic chosen in the form, never one guessed, defaulted or remembered, and a press
+  with none chosen is refused unsent (`TestAPostGoesOnlyWhereItsReaderChose`). `?to=` only
+  chooses a topic that is in the list. Nothing typed is stored, or sent to look a topic
+  up: the topics come from `state.boards` (`TestComposeKeepsAndSendsNothing`). `/` and
+  `#` count only at the start of a word and never inside a block of markup, so `and/or`,
+  a web address, `>>>/math/` and `C#` stay text
+  (`TestTopicsAreReadOnlyWhereAWordStarts`); no lookbehind there, which older Safari
+  cannot read at all. Enter picks a topic only while one is marked, and is a new line
+  otherwise. The cursor goes to the message only for a press of Post
+  (`postPressed`, `TestPostTakesTheReaderToWrite`), since that starts the captcha's
+  puzzle. `postHere` answers the header's button on a page with a form: it sends what is
+  written on `/post`, but never stands in for a support panel's **Post anyway**, and
+  elsewhere warns once before leaving something half written. A field folded away
+  (`data-more-fields`) is opened by whatever points at it (`showMoreFields`).
 - **The captcha** (`/* Captcha */` in `app.js`, server side in `captcha.go`). `loadSite`
   reads `captcha` from `GET /api/site` into `state.site.captcha`, and a form's note on
   the check is drawn by its button only while that is on. The puzzle starts only on
   something done in or to a form that needs it, never on render: focus moving into a box
-  to write in, however it gets there (the `focusin` listener; a quote and the `/verify`
-  buttons put the focus there too; the badge box is not one), unticking the badge on a
+  to write in, however it gets there (the `focusin` listener; a quote, the `/verify`
+  buttons and a press of the header's Post button put the focus there too, but the
+  address `/post` opened, reloaded or gone Back to never does; the badge box is not one),
+  unticking the badge on a
   form whose tick stopped a puzzle or that already has something written or attached
   (`captchaBadgeToggled`, `captchaFormHasWriting`), the page taking a ticked badge out
   of a form on screen with something written or attached (`withdrawBadgeOption`, for the
@@ -795,6 +816,12 @@ properties and needs a browser check before the test changes.
   `MIN_AGE` years back is refused without being stored: that person may have turned
   `MIN_AGE` this week, and next month the same answer passes.
   Every sentence that names the age is built from `MIN_AGE`.
+- The rules (`renderRules`) open with what a post is never taken down for: opinions, being
+  wrong, swearing and bad taste, rudeness about things, and short or basic posts. The
+  owner approved those words and the rules under them, so changing what may be posted is
+  the owner's decision and not a matter of copy. What the moderators' page says to do
+  about a report (`KINDS` in `mod.js`) follows the same rules and changes with them
+  (`web_rules_test.go`).
 - The FAQ (`FAQ_SECTIONS`) makes claims about what the code does — poster IDs and the
   poster key, tripcodes, what is logged, the badge, the age screen, the content checks
   (`faq-checks`), what becomes of a report and of a post that is taken down
@@ -1532,8 +1559,9 @@ between the two, and what has to stay true.
     has one row for each post and reason, with a count and when it began to wait, and
     the page never shows when. `report waiting` in the log says whether the reason is
     one of `urgentReports` and nothing else
-    (`TestTheLogSaysThatAReportWaitsAndNothingMore`). An alert can go by that line, so
-    its message and its `urgent` field change only together with `deploy/`.
+    (`TestTheLogSaysThatAReportWaitsAndNothingMore`). An alert of
+    `deploy/first-deploy.sh` goes by that line, so its message and its `urgent` field
+    change only together with the script (`held_alert_test.go`).
   - **A report hides nothing, however many come**: whoever could hide a post by
     reporting it could empty a board. The one exception is the first report that a post
     is about its reader, or pretends to be them (`about_me`). It holds the post
@@ -1622,10 +1650,11 @@ between the two, and what has to stay true.
     switched on.
 - **Not built**: bans, and a place of their own in storage for held images. The app
   tells no moderator that a post is held or reported, threats included, so somebody has
-  to read the page. `deploy/first-deploy.sh` can have Google Cloud send an email
-  (`ALERT_EMAILS`, `deploy/README.md` section 2.11), one in five minutes at most. That
-  alert goes by the request's line in the log, a `POST` answered `202`, so a new handler
-  that answers `202` needs a place in its filter (`held_alert_test.go`).
+  to read the page. `deploy/first-deploy.sh` can have Google Cloud send an email when a
+  post is held and another when a report is urgent (`ALERT_EMAILS`, `deploy/README.md`
+  section 2.11), one of each in five minutes at most. The first goes by the request's line
+  in the log, a `POST` answered `202`, so a new handler that answers `202` needs a place
+  in its filter (`held_alert_test.go`).
 
 ```bash
 EDUCHAN_MOD_KEY=dev-mod-key EDUCHAN_POST_COOLDOWN=0 make run
@@ -2122,7 +2151,10 @@ curl -s -X POST localhost:8080/api/moderators -H 'X-Mod-Key: dev-mod-key' \
   `/meta/` is about educhan itself.
 - Board management (`boards.go`) reuses that gate. `0002` gives `boards` its bump and
   thread limits and `next_post_no`; `0005` adds `image_limit`, `archive_days`, and
-  `rules`. The API defaults in `boards.go` mirror the column defaults, and
+  `rules`; `0023` adds `reminder`, the tip `reminderHTML` draws above the button of the
+  form that starts a thread, and writes the opening rules and reminders of the seeded
+  boards that had no rules. A reminder is never enforced, so it stays out of `rules`. The
+  API defaults in `boards.go` mirror the column defaults, and
   `TestCreateBoardDefaults` holds the two together. Slugs are validated and normalised
   before they reach SQL, a duplicate comes back as `errConflict` from the unique index
   (`409`), and the slug itself is not updatable because it is the board's address.

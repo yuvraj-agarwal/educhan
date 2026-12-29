@@ -1345,24 +1345,26 @@ The JSON API (`-d '{"body":"…"}'`) still works for text-only posts.
 
 ## Front end
 
-The UI is three files served from the Go binary — `index.html`, `app.css`, `app.js` in
-`internal/app/web/` — with no build step and no framework, plus a vendored highlight.js
-and KaTeX, each fetched only when a post that needs it is on screen, and ALTCHA's PBKDF2
-worker, started only by something done in or to a form that needs it (see
-[Captcha](#captcha)), never when a page is drawn. `app.js` renders the JSON API into
+The UI is a few files served from the Go binary — `index.html`, `app.css` and `app.js` in
+`internal/app/web/`, with `compose.js` and `compose.css` for the page the Post button
+opens and `reveal.js` and `reveal.css` for the mutual reveal — with no build step and no
+framework, plus a vendored highlight.js and KaTeX, each fetched only when a post that
+needs it is on screen, and ALTCHA's PBKDF2 worker, started only by something done in or
+to a form that needs it (see [Captcha](#captcha)), never when a page is drawn. `app.js`
+renders the JSON API into
 routes that mirror it (`/`, `/{slug}/`, `/{slug}/catalog`, `/{slug}/archive`,
 `/{slug}/thread/{no}`), so every view is a shareable link and the back button works.
 `/{slug}/post/{no}` names a post by number alone: it asks the server which thread the
 post is in and replaces itself with that thread, scrolled to the post, so Back does not
 land on it twice. Institution boards are stored as `u-{name}` and live at `/u/{name}/`,
-with the same routes beneath. The top-level words kept for pages — `verify`, `mod`, `u`,
-`rules`, `faq`, `legal`, `terms`, `privacy`, `dmca`, `report`, `archive`, `safety`,
-`contact`, and the server's own `api`, `media`, `healthz`, and `lib` — are never read as
-boards. `/verify`, `/rules`, and `/faq` are pages of the app; `/privacy` and `/contact` are
-documents of their own, with no script; a word without a page yet shows the not-found
-view. `/mod` is a document of its own as well (`mod.html`, `mod.js` and `mod.css`), for the
-volunteer moderators, and nothing on the site links to it (see [The moderators'
-page](#the-moderators-page)).
+with the same routes beneath. The top-level words kept for pages — `post`, `verify`,
+`mod`, `u`, `rules`, `faq`, `legal`, `terms`, `privacy`, `dmca`, `report`, `archive`,
+`safety`, `contact`, and the server's own `api`, `media`, `healthz`, and `lib` — are never
+read as boards. `/post`, `/verify`, `/rules`, and `/faq` are pages of the app; `/privacy`
+and `/contact` are documents of their own, with no script; a word without a page yet shows
+the not-found view. `/mod` is a document of its own as well (`mod.html`, `mod.js` and
+`mod.css`), for the volunteer moderators, and nothing on the site links to it (see
+[The moderators' page](#the-moderators-page)).
 
 - **Age screen**: educhan is open to anyone aged 13 and over (`MIN_AGE` in `app.js`; below
   13, COPPA's verifiable parental consent applies, which an anonymous site cannot give).
@@ -1380,24 +1382,29 @@ page](#the-moderators-page)).
   once per visit. `/rules` and `/faq` are readable without answering it, and `MIN_AGE = 0`
   switches it off.
 - **Rules and FAQ**: `/rules` holds the global rules in plain words for readers as young
-  as 13. It lists what is not allowed for anyone, kind by kind (sexual content,
-  encouraging suicide, self-harm or eating disorders, "kys", bullying, hate, threats,
-  violence and gore, dangerous challenges, harmful substances, contact details and
-  moving to other apps, and posts about real people you know), says there are no private
+  as 13. It opens with what a post is never taken down for: an opinion, being wrong,
+  swearing or bad taste, being rude about an idea, a book or an institution, and being
+  short or basic. Then it lists what is not allowed for anyone, kind by kind (sexual
+  content, encouraging suicide, self-harm or eating disorders, "kys", bullying, hate,
+  threats, violence and gore, dangerous challenges, harmful substances, contact details
+  and moving to other apps, posts about real people you know, leaked exams, essays for
+  sale, and spam), and says where the ones about people, beliefs and effort stop: a rude
+  word in an argument is not bullying, for one. It says there are no private
   messages on purpose, says what the automatic checks do (send a post with contact
   details or an ID number back, keep a possible threat, self-harm encouragement or
   grooming cue for a moderator, and show where to get help before a post about wanting
   to hurt yourself, which can still be posted) and that they are word patterns that miss
   plenty, says how to report a post, and says what moderators can do: approve a held
   post, take down posts and threads, and lock a thread. Boards can add their own rules
-  under the header's **Rules** disclosure. `/faq` covers what educhan is, who it is for,
+  under the header's **Rules** disclosure; eight of the boards educhan opens with have
+  one or two, each with its reason. `/faq` covers what educhan is, who it is for,
   why it asks when you were born, why there are no accounts or private messages, whether
   posts are checked before they appear, how to report a post and what becomes of it,
   what anonymity here does and does not hide, the badge, the mutual reveal, the
-  anti-spam check, tripcodes, per-thread IDs, markup, and the bump limit, image cap, and
-  archive. Both end with the same fixed list of helplines (US, UK and Ireland, India,
-  Australia, and Find A Helpline for everyone else), which is static text: nothing works
-  out where the reader is. What either says of the mutual reveal goes when `/api/site`
+  anti-spam check, tripcodes, per-thread IDs, how to post, markup, and the bump limit,
+  image cap, and archive. Both end with the same fixed list of helplines (US, UK and
+  Ireland, India, Australia, and Find A Helpline for everyone else), which is static
+  text: nothing works out where the reader is. What either says of the mutual reveal goes when `/api/site`
   says the server has it off. The footer links to both on every view; its invitation to
   verify an address shows only on a server with verification switched on.
 - **Reading**: a subject heads its thread, with the poster's name, tripcode, per-thread ID,
@@ -1406,8 +1413,10 @@ page](#the-moderators-page)).
   newest first; an archived thread still opens, says when it was archived and how long it
   is kept, and shows why it takes no replies where the reply form would be. A board with
   rules shows them under a **Rules** disclosure in its header, as plain text with the line
-  breaks kept. On a fine pointer, hovering `>>123` floats a preview of the quoted post
-  when it is already on the page — a preview never costs a request.
+  breaks kept. A board with a reminder shows it above the button of the form that starts a
+  thread there: a tip, such as "Homework is welcome", and not a rule. On a fine pointer,
+  hovering `>>123` floats a preview of the quoted post when it is already on the page — a
+  preview never costs a request.
 - **Post markup**, rendered at display time from the text as typed:
   - `>text` is greentext; `>>123` links to a post on the same board and adds a backlink.
   - `>>>/math/` links to a board, `>>>/math/123` to a post on it, and `>>>/u/iitb/123` to
@@ -1434,6 +1443,21 @@ page](#the-moderators-page)).
   - A tag pairs with the first closing tag of its kind after it; one that never closes,
     an empty pair, or a `[spoiler]` opened inside another shows as the text that was
     typed.
+- **The Post button**: the header of every page has a **Post** button. It opens `/post`,
+  one form for every topic, with the cursor already in the message. The topics are a row of
+  buttons under the message; from a board, the button brings that board's topic already
+  chosen (`/post?to=math`). Typing `/` or `#` at the start of a word narrows the row to the
+  topics that match (`/ma`, `#comp`), and Enter, Tab, the arrow keys or a tap picks one
+  without leaving the sentence. A topic at the very start of the message is taken as its
+  address and comes out of the text; one inside a sentence stays in it, and chooses only
+  when nothing is chosen yet. A post is never sent to a topic its writer did not choose:
+  with none, the form asks. A board's own rules and its reminder show above the button once
+  it is chosen.
+  Subject, name and image are folded under one line, open when the browser remembers a
+  name. On `/post` the header's button sends what is written; on any other page with
+  something half written, the first press says it has not been posted yet and goes to it,
+  and the second leaves it. Nothing typed is kept in the browser, or sent before **Post**
+  is pressed.
 - **Posting**: labelled fields, an image picker that previews the chosen file with its
   name and size, and drag-and-drop anywhere on the form. On a server with uploads switched
   off, which the page learns from `GET /api/site`, the form has no image field at all and
@@ -1476,7 +1500,7 @@ page](#the-moderators-page)).
   which case a note takes its place on the page and nothing else is drawn again, so a
   half-written reply stays. After a report of child abuse, of self-harm, of bullying or
   of a post about the reader it shows the helplines, and after any other what to do if
-  somebody is in danger. Once the footer links a contact page it also says that a report
+  somebody is in danger. As the footer links a contact page, it also says that a report
   gets no reply, and links that page for a reader who wants one. Nothing about a report
   is kept in the browser.
 - **Image cap**: the index and catalog show how many images a thread has, and on a server
@@ -2190,7 +2214,7 @@ own](#the-moderators-page). Bans are still to come.
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `POST` | `/api/boards` | Create a board — `{"slug","name","description","rules","bump_limit","thread_limit","image_limit","archive_days"}` |
+| `POST` | `/api/boards` | Create a board — `{"slug","name","description","rules","reminder","bump_limit","thread_limit","image_limit","archive_days"}` |
 | `PATCH` | `/api/boards/{slug}` | Update a board's settings; every field is optional |
 | `POST` | `/api/boards/{slug}/threads/{no}/sticky` | Pin a thread to the top of its board |
 | `POST` | `/api/boards/{slug}/threads/{no}/unsticky` | Unpin it |
@@ -2277,8 +2301,8 @@ with `legal_hold_since`.
 
 The app tells no moderator when a post is held or reported, threats included;
 both lists have to be read. On Google Cloud, `ALERT_EMAILS` has an email sent
-when one is held, one in five minutes at most ([`deploy/README.md` section
-2.11](deploy/README.md#211-held-posts)).
+when one is held and another when a report is urgent, one of each in five minutes
+at most ([`deploy/README.md` section 2.11](deploy/README.md#211-held-posts)).
 
 #### The moderators' page
 
@@ -2374,8 +2398,8 @@ UI's pages (`verify`, `mod`, `rules`, `faq`, `legal`, `terms`, `privacy`,
 cannot both exist. An institution board is stored as `u-<name>` — `u-iitb` — and the UI
 shows it at `/u/iitb/`; the API always addresses it by the stored slug. Everything but the slug is optional: the name falls back to the
 slug, the limits to the schema defaults (a bump limit of 300, a thread limit of
-100, an image limit of 150, and 7 days in the archive), and the rules to none. A
-duplicate slug answers `409`.
+100, an image limit of 150, and 7 days in the archive), and the rules and the reminder to
+none. A duplicate slug answers `409`.
 
 | Setting | Range | Meaning |
 | --- | --- | --- |
@@ -2384,6 +2408,7 @@ duplicate slug answers `409`.
 | `image_limit` | 0–1000 | Posts with an image one thread may hold, the opening post included; `0` means replies can never carry one |
 | `archive_days` | 0–365 | Days an archived thread is kept before it is deleted; `0` means at the next sweep |
 | `rules` | up to 4000 characters | The board's own rules, multi-line, normalised like a post body |
+| `reminder` | up to 256 characters | A tip shown above the button of the form that starts a thread on the board, one line |
 | `reveals` | `true` or `false` | Whether the board's threads offer the [mutual reveal](#the-mutual-reveal), on a site that has it on; `false` for a new board |
 
 None of the numbers has an "unlimited" value: zero is refused for the two
