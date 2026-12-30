@@ -1,0 +1,470 @@
+# Sites a post may name without waiting for a moderator.
+#
+# A post with any other web address in it is held until a moderator has looked
+# at it (filterlinks.go), because a web address can lead anywhere, pictures of
+# child abuse included, and nobody has checked where this one does.
+#
+# Everything after a "#" is ignored. The rest is entries, any number to a line:
+#
+#   wikipedia.org     The site and every site under it: en.wikipedia.org too.
+#                     A namespace is written the same way: ac.in is every
+#                     university under it.
+#
+#   google.com/       Its front page alone, for a site that posts often name
+#                     ("is reddit.com down?") and that shows whatever anyone
+#                     puts on it. google.com/search?q=… waits, and so does
+#                     sites.google.com.
+#
+#   !paste.ubuntu.com Not this part of a site that is listed, because anyone can
+#                     put things on it.
+#
+# The universities of verify_domains.txt count as listed here as well.
+#
+# Before adding a site, check all three:
+#
+#   1. It is well known, and students use it to study, to follow the world, to
+#      apply somewhere, to find work or to choose what they study with.
+#   2. What a link there shows is put up or checked by the site itself; or the
+#      site is a large one that takes abuse down itself, as YouTube and GitHub
+#      do.
+#   3. It is not a site for adults.
+#
+# What a site thinks is no reason to leave it out, or to put it in: newspapers of
+# every side are here. A name that its owner gives up can be bought by anyone, so
+# take out a site that has closed.
+#
+# So these never belong here, however useful they are: anything a stranger can
+# put a file on and send a link to (cloud drives, file hosts, picture hosts,
+# paste sites, shared documents and notebooks), short links and redirects,
+# archives and translations of other people's pages, chat apps, and hosts of
+# free blogs, sites and apps. Their front page can be listed.
+
+# --- educhan ------------------------------------------------------------------
+
+educhan.org
+
+# --- Namespaces kept for universities, schools and governments ----------------
+#
+# Only where the registry checks who applies. Not edu.kg or edu.pl, for two,
+# which anyone can register under.
+
+edu gov mil int  !academia.edu
+ac.in edu.in res.in nic.in gov.in ernet.in
+ac.uk gov.uk police.uk nhs.uk sch.uk
+edu.au gov.au ac.nz govt.nz
+edu.sg gov.sg edu.hk gov.hk edu.cn gov.cn edu.tw gov.tw edu.my gov.my edu.ph gov.ph ac.th go.th
+ac.id go.id sch.id edu.vn gov.vn ac.jp go.jp ed.jp ac.kr go.kr
+edu.pk gov.pk ac.bd edu.bd gov.bd edu.np gov.np ac.lk edu.lk gov.lk
+ac.za gov.za ac.ke go.ke ac.ug go.ug ac.tz go.tz edu.ng gov.ng edu.gh gov.gh edu.eg gov.eg
+ac.il gov.il ac.ae gov.ae edu.sa gov.sa edu.tr gov.tr ac.at gv.at
+edu.br gov.br edu.mx gob.mx edu.co gov.co edu.ar gob.ar edu.pe gob.pe
+gc.ca canada.ca gouv.fr europa.eu admin.ch gov.ie
+
+# --- Universities outside those namespaces ------------------------------------
+
+mcgill.ca ubc.ca uwaterloo.ca ualberta.ca mcmaster.ca queensu.ca uwo.ca sfu.ca yorku.ca uottawa.ca
+ucalgary.ca concordia.ca umontreal.ca dal.ca carleton.ca torontomu.ca uvic.ca umanitoba.ca usask.ca
+tum.de lmu.de rwth-aachen.de uni-heidelberg.de tu-berlin.de hu-berlin.de fu-berlin.de uni-bonn.de
+uni-freiburg.de uni-goettingen.de epfl.ch uzh.ch tudelft.nl uva.nl uu.nl rug.nl utwente.nl tue.nl eur.nl
+wur.nl maastrichtuniversity.nl universiteitleiden.nl kuleuven.be ugent.be ens.fr sorbonne-universite.fr
+universite-paris-saclay.fr polimi.it unibo.it uniroma1.it unipd.it uc3m.es uam.es ucm.es
+kth.se lu.se uu.se chalmers.se gu.se ki.se su.se dtu.dk ku.dk au.dk uio.no ntnu.no helsinki.fi aalto.fi
+tcd.ie ucd.ie ucc.ie dcu.ie cuni.cz cvut.cz uj.edu.pl uw.edu.pl pw.edu.pl
+lpu.in christuniversity.in cuchd.in
+uni-koeln.de uni-frankfurt.de uni-hamburg.de uni-stuttgart.de uni-muenster.de uni-mannheim.de uni-tuebingen.de
+uni-wuerzburg.de uni-leipzig.de uni-jena.de uni-mainz.de uni-marburg.de uni-kiel.de uni-konstanz.de uni-ulm.de
+uni-passau.de uni-bremen.de uni-potsdam.de uni-due.de uni-hannover.de uni-saarland.de uni-augsburg.de
+tu-dresden.de tu-darmstadt.de tu-braunschweig.de tu-dortmund.de fau.de fau.eu ruhr-uni-bochum.de rub.de
+unibas.ch unige.ch unil.ch unibe.ch unisg.ch usi.ch vu.nl ru.nl leidenuniv.nl uclouvain.be ulb.be vub.be
+uantwerpen.be psl.eu sciencespo.fr centralesupelec.fr u-paris.fr insa-lyon.fr univ-lyon1.fr unimi.it polito.it
+unina.it unito.it unifi.it unipi.it uniroma3.it unive.it unibocconi.it luiss.it sns.it upm.es us.es ugr.es uv.es
+upv.es ehu.eus unizar.es ulisboa.pt up.pt uc.pt unl.pt uminho.pt umu.se liu.se ltu.se sdu.dk cbs.dk uib.no
+uit.no tuni.fi utu.fi oulu.fi jyu.fi agh.edu.pl pwr.edu.pl uam.edu.pl elte.hu bme.hu unibuc.ro upb.ro ubbcluj.ro
+uoa.gr ntua.gr auth.gr muni.cz vut.cz universityofgalway.ie ul.ie mu.ie maynoothuniversity.ie tudublin.ie
+uoguelph.ca ulaval.ca usherbrooke.ca unb.ca mun.ca brocku.ca trentu.ca wlu.ca ontariotechu.ca uregina.ca unbc.ca
+uleth.ca athabascau.ca hec.ca polymtl.ca uqam.ca bcit.ca senecapolytechnic.ca humber.ca georgebrown.ca
+sheridancollege.ca centennialcollege.ca conestogac.on.ca mohawkcollege.ca fanshawec.ca langara.ca kpu.ca sait.ca
+nait.ca usp.br unicamp.br ufrj.br ufmg.br ufrgs.br unb.br ufsc.br unesp.br ufpr.br ufba.br puc-rio.br fgv.br
+unam.mx ipn.mx tec.mx udg.mx uanl.mx itam.mx uba.ar uchile.cl uc.cl
+
+# --- Encyclopedias, dictionaries, books ---------------------------------------
+
+wikipedia.org wikimedia.org wiktionary.org wikibooks.org wikiversity.org wikisource.org wikiquote.org
+wikidata.org wikinews.org wikivoyage.org mediawiki.org
+!etherpad.wikimedia.org !phabricator.wikimedia.org
+britannica.com encyclopedia.com infoplease.com worldhistory.org history.com howstuffworks.com
+merriam-webster.com dictionary.com thesaurus.com vocabulary.com collinsdictionary.com oed.com
+oxfordlearnersdictionaries.com oxfordreference.com etymonline.com
+libretexts.org openstax.org gutenberg.org standardebooks.org ck12.org worldcat.org hathitrust.org
+goodreads.com sparknotes.com cliffsnotes.com litcharts.com shmoop.com gradesaver.com enotes.com
+poetryfoundation.org poets.org
+wikihow.com
+thefreedictionary.com librivox.org openlibrary.org oercommons.org openculture.com overdrive.com libbyapp.com
+waterstones.com blackwells.co.uk barnesandnoble.com oreilly.com nostarch.com manning.com packtpub.com
+poetryarchive.org poemanalysis.com shakespeare.org.uk mla.org chicagomanualofstyle.org apa.org
+
+# --- Papers and journals ------------------------------------------------------
+
+arxiv.org biorxiv.org medrxiv.org chemrxiv.org ssrn.com openreview.net doi.org crossref.org orcid.org
+jstor.org semanticscholar.org researchgate.net scholar.google.com books.google.com patents.google.com
+nature.com science.org sciencedirect.com elsevier.com scopus.com webofscience.com clarivate.com cell.com
+springer.com springernature.com springeropen.com biomedcentral.com wiley.com tandfonline.com taylorfrancis.com
+sagepub.com oup.com cambridge.org degruyter.com emerald.com mdpi.com frontiersin.org hindawi.com
+acs.org rsc.org aps.org aip.org iop.org ieee.org acm.org usenix.org asme.org asce.org
+plos.org pnas.org elifesciences.org royalsociety.org royalsocietypublishing.org annualreviews.org
+thelancet.com nejm.org bmj.com jamanetwork.com cochranelibrary.com europepmc.org
+aclanthology.org neurips.cc icml.cc jmlr.org mlr.press dblp.org distill.pub
+projecteuclid.org ams.org maa.org siam.org msp.org numdam.org zbmath.org inspirehep.net
+hal.science persee.fr scielo.org scielo.br redalyc.org doaj.org
+zotero.org mendeley.com connectedpapers.com latex-project.org ctan.org tug.org
+philpapers.org
+heinonline.org nationalacademies.org eurekalert.org plagiarism.org jove.com
+
+# --- Exams and admissions -----------------------------------------------------
+
+collegeboard.org act.org ets.org ielts.org pearsonpte.com cambridgeenglish.org britishcouncil.org
+mba.com gmac.com lsac.org aamc.org usmle.org nbme.org
+ucas.com commonapp.org ouac.on.ca daad.de uni-assist.de campusfrance.org studielink.nl wes.org
+aqa.org.uk ocr.org.uk pearson.com wjec.co.uk eduqas.co.uk sqa.org.uk ccea.org.uk
+cambridgeinternational.org ibo.org cisce.org ibps.in bitsadmission.com icai.org icmai.in
+barcouncilofindia.org nmc.org.in mahacet.org comedk.org tneaonline.org sarkariresult.com freejobalert.com
+shiksha.com collegedunia.com careers360.com collegedekho.com collegepravesh.com aglasem.com jagranjosh.com
+niche.com petersons.com princetonreview.com kaptest.com magoosh.com thegradcafe.com collegeconfidential.com
+thestudentroom.co.uk whatuni.com theuniguide.co.uk unifrog.org
+topuniversities.com timeshighereducation.com usnews.com mastersportal.com findaphd.com findamasters.com
+scholarships.com chevening.org gatescambridge.org schwarzmanscholars.org fulbrightonline.org
+slc.co.uk officeforstudents.org.uk ontariouniversitiesinfo.ca kmk.org hochschulkompass.de mygermanuniversity.com
+vfsglobal.com ukcisa.org.uk yocket.com leverageedu.com numbeo.com fastweb.com buddy4study.com savethestudent.org
+waecdirect.org waecnigeria.org myschool.ng nts.org.pk
+jcq.org.uk studyportals.com bachelorsportal.com phdportal.com idp.com applyboard.com prodigyfinance.com
+expatrio.com fintiba.com make-it-in-germany.com study-in-germany.de nuffic.nl duo.nl stipendiumhungaricum.hu
+britishcouncil.in usief.org.in inlaksfoundation.org jntataendowment.org aicte-india.org nirfindia.org nbaind.org
+wbjeeb.in gseb.org mahahsscboard.in xatonline.in snaptest.org cdac.in vidyalakshmi.co.in vidyasaarthi.co.in
+gmatclub.com gregmat.com manhattanprep.com 7sage.com jackwestin.com studentdoctor.net themedicportal.com
+medify.co.uk admissionstesting.org studentfinancewales.co.uk studentfinanceni.co.uk nsfas.org.za kuccps.net
+ilmkidunya.com nationalmerit.org questbridge.org ratemyprofessors.com
+
+# --- Courses, past papers, practice -------------------------------------------
+
+khanacademy.org coursera.org edx.org udemy.com udacity.com futurelearn.com brilliant.org alison.com
+classcentral.com saylor.org ted.com thecrashcourse.com 3blue1brown.com betterexplained.com
+byjus.com vedantu.com unacademy.com toppr.com pw.live allen.in fiitjee.com doubtnut.com examside.com
+mathongo.com mycbseguide.com topperlearning.com testbook.com adda247.com drishtiias.com
+visionias.in insightsonindia.com clearias.com iasbaba.com forumias.com learncbse.in tiwariacademy.com
+selfstudys.com shaalaa.com prepladder.com marrow.com
+physicsandmathstutor.com savemyexams.com savemyexams.co.uk senecalearning.com revisionworld.com
+corbettmaths.com drfrostmaths.com drfrost.org mathsgenie.co.uk examsolutions.net maths.org
+undergroundmathematics.org isaacphysics.org isaacscience.org tes.com revisionvillage.com thinkib.net
+fiveable.me albert.io varsitytutors.com ixl.com
+quizlet.com brainly.com brainly.in chegg.com coursehero.com studocu.com bartleby.com numerade.com
+socratic.org ankiweb.net knowt.com kahoot.com kahoot.it quizizz.com gimkit.com blooket.com
+turnitin.com grammarly.com quillbot.com scribbr.com citationmachine.net easybib.com mybib.com
+embibe.com esaral.com meritnation.com studyiq.com byjusexamprep.com gateoverflow.in madeeasy.in scaler.com
+mygreatlearning.com simplilearn.com upgrad.com znotes.org cognito.org papacambridge.com onmaths.com tutor2u.net
+thenational.academy stem.org.uk lumenlearning.com study.com studysmarter.co.uk skillshare.com
+10minuteschool.com masterclass.com thegreatcourses.com merlot.org commonlit.org newsela.com readworks.org
+noredink.com deltamath.com mathpapa.com wyzant.com cgpbooks.co.uk kerboodle.com mymaths.co.uk sparxmaths.com
+sparxmaths.uk hegartymaths.com mathsmadeeasy.co.uk getrevising.co.uk chemrevise.org alevelphysicsonline.com
+revisesociology.com simplypsychology.org bioninja.com.au biologycorner.com geographyrealm.com s-cool.co.uk
+learnohub.com magnetbrains.com etoosindia.com neetprep.com physicswallah.live quizrr.in cracku.in 2iim.com
+iquanta.in oliveboard.in affairscloud.com gktoday.in civilsdaily.com mrunal.org nextias.com vajiramandravi.com
+arihantbooks.com todoist.com pomofocus.io forestapp.cc
+
+# --- Maths --------------------------------------------------------------------
+
+wolframalpha.com wolfram.com desmos.com geogebra.org symbolab.com mathway.com matrixcalc.org
+integral-calculator.com derivative-calculator.net mathsisfun.com cuemath.com purplemath.com
+mathoverflow.net artofproblemsolving.com imo-official.org ukmt.org.uk projecteuler.net claymath.org
+oeis.org proofwiki.org encyclopediaofmath.org ncatlab.org planetmath.org mathgenealogy.org
+sagemath.org r-project.org posit.co mathworks.com
+photomath.com cymath.com detexify.kirelabs.org
+calculator.net omnicalculator.com calculatorsoup.com rapidtables.com mathinsight.org probabilitycourse.com
+statlearning.com onlinestatbook.com statquest.org stata.com sas.com minitab.com graphpad.com maplesoft.com
+octave.org scilab.org gnuplot.info gap-system.org lean-lang.org terrytao.wordpress.com
+
+# --- Science and engineering --------------------------------------------------
+
+cern.ch home.cern eso.org iau.org phys.org physicsworld.com physicsforums.com physicsclassroom.com
+particleadventure.org ptable.com webelements.com masterorganicchemistry.com chemguide.co.uk
+chemistrysteps.com organic-chemistry.org chemspider.com rcsb.org uniprot.org ensembl.org
+quantamagazine.org scientificamerican.com newscientist.com livescience.com sciencedaily.com space.com
+nationalgeographic.com smithsonianmag.com
+arduino.cc raspberrypi.org raspberrypi.com sparkfun.com adafruit.com allaboutcircuits.com
+electronics-tutorials.ws ti.com st.com analog.com microchip.com digikey.com mouser.com kicad.org
+autodesk.com tinkercad.com  !viewer.autodesk.com
+nobelprize.org iupac.org compoundchem.com webqc.org biologyonline.com addgene.org neb.com genome.jp kegg.jp
+engineeringtoolbox.com falstad.com hackaday.com
+skyciv.com matweb.com efunda.com engineersedge.com ansys.com solidworks.com 3ds.com ni.com altium.com amd.com
+xilinx.com arm.com nxp.com infineon.com onsemi.com vishay.com espressif.com micropython.org platformio.org
+ros.org riscv.org farnell.com rs-online.com circuitdigest.com electronicsforu.com iso.org ietf.org
+rfc-editor.org iana.org icann.org iec.ch ansi.org astm.org sae.org imeche.org ice.org.uk theiet.org istructe.org
+icheme.org embl.org expasy.org string-db.org biointeractive.org thermofisher.com sigmaaldrich.com bio-rad.com
+illumina.com snapgene.com molview.org physics.info skyandtelescope.org stellarium.org astronomy.com
+sciencenews.org discovermagazine.com popsci.com nautil.us undark.org ipcc.ch carbonbrief.org iucn.org
+iucnredlist.org worldwildlife.org nature.org
+circuitpython.org randomnerdtutorials.com lastminuteengineers.com circuitbasics.com howtomechatronics.com
+arduino.esp8266.com mouser.in robu.in docs.wokwi.com gazebosim.org
+
+# --- Medicine and health ------------------------------------------------------
+
+mayoclinic.org clevelandclinic.org hopkinsmedicine.org webmd.com medscape.com msdmanuals.com
+merckmanuals.com radiopaedia.org kenhub.com teachmeanatomy.info osmosis.org amboss.com uworld.com
+geekymedics.com patient.info drugs.com drugbank.com nice.org.uk kidshealth.org cancer.org heart.org
+gmc-uk.org mind.org.uk youngminds.org.uk nationaleatingdisorders.org beateatingdisorders.org.uk
+lecturio.com ninjanerd.org passmedicine.com quesmed.com zerotofinals.com nami.org studentminds.org.uk
+healthline.com medicalnewstoday.com verywellhealth.com verywellmind.com helpguide.org psychologytoday.com
+adaa.org headspace.com calm.com kooth.com togetherall.com uptodate.com statpearls.com pathologyoutlines.com
+dermnetnz.org litfl.com visiblebody.com bma.org.uk bps.org.uk bacp.co.uk plannedparenthood.org brook.org.uk
+diabetes.org diabetes.org.uk autism.org.uk bdadyslexia.org.uk chadd.org understood.org adhdfoundation.org.uk
+
+# --- Helplines, and where to report abuse -------------------------------------
+
+findahelpline.com befrienders.org iasp.info samaritans.org childline.org.uk giveusashout.org
+988lifeline.org crisistextline.org thetrevorproject.org rainn.org kidshelpphone.ca talksuicide.ca
+kidshelpline.com.au lifeline.org.au beyondblue.org.au headspace.org.au
+childlineindia.org vandrevalafoundation.com icallhelpline.org aasra.info
+iwf.org.uk inhope.org ncmec.org missingkids.org cybertip.org stopncii.org stopitnow.org stopitnow.org.uk
+ico.org.uk internetmatters.org ceopeducation.co.uk reportharmfulcontent.com
+childhelplineinternational.org suicidepreventionlifeline.org translifeline.org thehotline.org loveisrespect.org
+childhelp.org childhelphotline.org 988.ca papyrus-uk.org thecalmzone.net switchboard.lgbt
+nationaldahelpline.org.uk rapecrisis.org.uk victimsupport.org.uk karmanirvana.org.uk citizensadvice.org.uk
+crimestoppers-uk.org pieta.ie jigsaw.ie spunout.ie niteline.ie childline.ie suicidecallbackservice.org.au
+1800respect.org.au butterfly.org.au qlife.org.au 1737.org.nz lifeline.org.nz youthline.co.nz snehaindia.org
+sos.org.sg befrienders.org.my telljp.com sadag.org telefonseelsorge.de nummergegenkummer.de 3114.fr 113.nl
+revengepornhelpline.org.uk swgfl.org.uk luciefaithfull.org.uk thorn.org
+
+# --- Code ---------------------------------------------------------------------
+
+github.com github.blog raw.githubusercontent.com gitlab.com bitbucket.org sourceforge.net git-scm.com
+stackoverflow.com stackexchange.com superuser.com serverfault.com askubuntu.com
+w3schools.com geeksforgeeks.org tutorialspoint.com javatpoint.com programiz.com realpython.com
+freecodecamp.org codecademy.com datacamp.com dataquest.io pluralsight.com roadmap.sh code.org exercism.org
+leetcode.com neetcode.io interviewbit.com hackerrank.com hackerearth.com codeforces.com codechef.com
+atcoder.jp spoj.com topcoder.com cp-algorithms.com usaco.org usaco.guide codewars.com adventofcode.com
+rosettacode.org visualgo.net pythontutor.com regex101.com teachyourselfcs.com
+hackthebox.com tryhackme.com picoctf.org ctftime.org overthewire.org portswigger.net owasp.org
+python.org pypi.org jupyter.org anaconda.com conda.io numpy.org scipy.org  !nbviewer.jupyter.org
+pydata.org matplotlib.org scikit-learn.org pytorch.org tensorflow.org keras.io opencv.org sympy.org
+djangoproject.com palletsprojects.com tiangolo.com sqlalchemy.org kaggle.com fast.ai d2l.ai deeplearning.ai
+mozilla.org w3.org whatwg.org web.dev caniuse.com css-tricks.com developer.chrome.com schema.org json.org
+json-schema.org yaml.org swagger.io postman.com  !paste.mozilla.org !pastebin.mozilla.org
+npmjs.com npmjs.org yarnpkg.com nodejs.org deno.land deno.com bun.sh typescriptlang.org react.dev
+reactjs.org vuejs.org angular.io angular.dev svelte.dev nextjs.org jquery.com getbootstrap.com
+bootstrapcdn.com tailwindcss.com socket.io expressjs.com  !play.tailwindcss.com
+java.com oracle.com sun.com jcp.org openjdk.org apache.org maven.org mvnrepository.com gradle.org spring.io
+springframework.org hibernate.org eclipse.org jetbrains.com kotlinlang.org android.com scala-lang.org
+!apex.oracle.com !paste.apache.org !datalore.jetbrains.com
+microsoft.com code.visualstudio.com marketplace.visualstudio.com asp.net nuget.org xmlsoap.org
+!forms.microsoft.com !customervoice.microsoft.com !copilot.microsoft.com !teams.microsoft.com
+!loop.microsoft.com !whiteboard.microsoft.com !designer.microsoft.com
+apple.com swift.org  !testflight.apple.com
+go.dev golang.org rust-lang.org crates.io docs.rs cppreference.com cplusplus.com isocpp.org learncpp.com
+godbolt.org llvm.org cmake.org boost.org qt.io php.net laravel.com ruby-lang.org rubyonrails.org perl.org
+haskell.org julialang.org lua.org
+unity.com unity3d.com unrealengine.com godotengine.org blender.org  !play.unity.com
+postgresql.org mysql.com mariadb.org sqlite.org mongodb.com redis.io docker.com kubernetes.io
+gnu.org kernel.org ubuntu.com debian.org archlinux.org fedoraproject.org redhat.com man7.org tldp.org
+!paste.ubuntu.com !pastebin.ubuntu.com !paste.fedoraproject.org
+aws.amazon.com cloud.google.com developers.google.com firebase.google.com digitalocean.com
+!storage.cloud.google.com !console.cloud.google.com !shell.cloud.google.com
+cdn.jsdelivr.net unpkg.com cloudflare.com fonts.googleapis.com fonts.gstatic.com ajax.googleapis.com
+jsonplaceholder.typicode.com openweathermap.org reqres.in restcountries.com pokeapi.co
+javascript.info theodinproject.com fullstackopen.com learnopengl.com learngitbranching.js.org baeldung.com
+w3resource.com studytonight.com guru99.com codingninjas.com takeuforward.org bigocheatsheet.com
+towardsdatascience.com machinelearningmastery.com analyticsvidhya.com plotly.com nltk.org spacy.io selenium.dev
+pygame.org networkx.org ai.google.dev nvidia.com intel.com ibm.com cisco.com netacad.com comptia.org brew.sh
+haveibeenpwned.com xkcd.com !chart-studio.plotly.com
+files.pythonhosted.org pypa.io python-poetry.org pydantic.dev statsmodels.org scrapy.org crummy.com kivy.org
+pyinstaller.org dask.org pypy.org cython.org ray.io mlflow.org onnx.ai docs.streamlit.io farama.org
+platform.openai.com api.openai.com anthropic.com python.langchain.com docs.langchain.com
+webpack.js.org redux.js.org babeljs.io eslint.org prettier.io jestjs.io vitejs.dev vite.dev mochajs.org
+cypress.io playwright.dev pptr.dev threejs.org d3js.org chartjs.org processing.org leafletjs.com momentjs.com
+lodash.com axios-http.com mui.com sass-lang.com fontawesome.com reactrouter.com tanstack.com zod.dev nuxt.com
+astro.build nestjs.com fastify.dev mongoosejs.com prisma.io sequelize.org graphql.org electronjs.org
+reactnative.dev docs.expo.dev flutter.dev dart.dev pub.dev p5js.org !editor.p5js.org !preview.p5js.org
+junit.org testng.org cucumber.io projectlombok.org thymeleaf.org openxmlformats.org sitemaps.org
+supabase.com vercel.com docs.netlify.com devcenter.heroku.com docs.stripe.com atlassian.com nginx.org nginx.com
+rabbitmq.com elastic.co grafana.com prometheus.io terraform.io hashicorp.com ansible.com jenkins.io helm.sh
+virtualbox.org vmware.com wireshark.org nmap.org kali.org openssl.org letsencrypt.org curl.se cve.org
+exploit-db.com
+ffmpeg.org libreoffice.org launchpad.net sourceware.org vim.org neovim.io sublimetext.com notepad-plus-plus.org
+cygwin.com mingw-w64.org msys2.org khronos.org vulkan-tutorial.com opengl-tutorial.org libsdl.org sfml-dev.org
+raylib.com nasm.us felixcloutier.com
+semver.org conventionalcommits.org choosealicense.com opensource.org creativecommons.org 12factor.net
+crontab.guru explainshell.com regexr.com sqlzoo.net sqlbolt.com postgresqltutorial.com jsonlint.com
+www.gstatic.com maps.googleapis.com generativelanguage.googleapis.com placehold.co picsum.photos dummyjson.com
+fakestoreapi.com randomuser.me newsapi.org api.themoviedb.org omdbapi.com swapi.dev
+refactoring.guru craftinginterpreters.com nand2tetris.org deeplearningbook.org incompleteideas.net beej.us
+jvns.ca automatetheboringstuff.com eloquentjavascript.net gameprogrammingpatterns.com martinfowler.com
+paulgraham.com norvig.com joelonsoftware.com brendangregg.com danluu.com bartoszmilewski.com matt.might.net
+techinterviewhandbook.org educative.io interviewcake.com cses.fi kattis.com onlinejudge.org codingbat.com
+dmoj.ca icpc.global ioinformatics.org algorithm-visualizer.org
+jakarta.ee java.net javafx.com jboss.org qos.ch slf4j.org mockito.org mybatis.org adoptium.net sonatype.org
+sonatype.com nativescript.org opengis.net schemastore.org rubygems.org packagist.org getcomposer.org
+chocolatey.org nodesource.com rustup.rs docker.io dl.google.com dl-ssl.google.com maven.google.com chromium.org
+googlechromelabs.github.io valgrind.org codeblocks.org typescript-eslint.io testing-library.com shadcn.com
+pnpm.io trpc.io remix.run storybook.js.org chaijs.com rxjs.dev ngrx.io rollupjs.org esbuild.github.io
+parceljs.org ionicframework.com capacitorjs.com handlebarsjs.com redux-toolkit.js.org rust-lang.github.io
+drizzle.team typeorm.io knexjs.org jooq.org sqlalche.me celeryq.dev pytest.org tox.wiki astral.sh
+python-requests.org psycopg.org gunicorn.org uvicorn.org uvicorn.dev starlette.io starlette.dev
+django-rest-framework.org allauth.org lxml.de aiohttp.org python-httpx.org pyyaml.org mongoengine.org
+peewee-orm.com reportlab.com gspread.org tweepy.org python-telegram-bot.org paramiko.org h5py.org geopandas.org
+bokeh.org librosa.org imbalanced-learn.org radimrehurek.com igraph.org scikit-image.org cvxopt.org cvxpy.org
+gurobi.com pymunk.org arcade.academy ultralytics.com wandb.ai/ docs.wandb.ai www.gradio.app rstudio.com
+tidyverse.org hadley.nz had.co.nz bioconductor.org rdrr.io
+learnpython.org pythoncheatsheet.org pythonprogramming.net pbpython.com python-course.eu pythonchallenge.com
+pynative.com mkyong.com howtodoinjava.com vogella.com beginnersbook.com educba.com edureka.co
+softwaretestinghelp.com toolsqa.com demoqa.com saucedemo.com toscrape.com edabit.com sourcemaking.com
+c-sharpcorner.com dotnetperls.com newtonsoft.com entityframeworktutorial.net tutorialsteacher.com
+connectionstrings.com mysqltutorial.org sqlitetutorial.net oracletutorial.com sqlservertutorial.net
+use-the-index-luke.com keepachangelog.com kdnuggets.com neuralnetworksanddeeplearning.com yann.lecun.com
+image-net.org nips.cc deepmind.google deepmind.com smashingmagazine.com w3docs.com quackit.com htmldog.com
+learn.shayhowe.com cssreference.io htmlreference.io flexboxfroggy.com cssgridgarden.com cubic-bezier.com
+cssgradient.io tympanus.net awwwards.com uxdesign.cc nngroup.com lawsofux.com
+datatables.net ckeditor.com quilljs.com babylonjs.com gsap.com greensock.com animejs.com animate.style
+swiperjs.com kenwheeler.github.io particles.js.org daisyui.com flowbite.com ant.design chakra-ui.com
+radix-ui.com headlessui.com heroicons.com lucide.dev react-icons.github.io icons8.com flaticon.com
+feathericons.com undraw.co storyset.com colorhunt.co coolors.co necolas.github.io html5up.net material.io
+fonts.google.com cdn.plot.ly !live.datatables.net !playground.babylonjs.com support.google.com apis.google.com
+www.google-analytics.com connect.facebook.net developer.spotify.com api.spotify.com developer.paypal.com
+checkout.razorpay.com js.stripe.com api.stripe.com portal.azure.com dog.ceo catfact.ninja adviceslip.com
+icanhazdadjoke.com opentdb.com themealdb.com coingecko.com exchangerate-api.com frankfurter.app frankfurter.dev
+http.cat neo4j.com cockroachlabs.com planetscale.com neon.tech neon.com turso.tech duckdb.org clickhouse.com
+timescale.com influxdata.com phpmyadmin.net apachefriends.org wampserver.com pgadmin.org dbeaver.io bitnami.com
+k8s.io k3s.io istio.io artifacthub.io vagrantup.com nagios.org mongodb.org gitforwindows.org cmder.app
+ohmyposh.dev ohmyz.sh chiark.greenend.org.uk winscp.net filezilla-project.org 7-zip.org shellcheck.net ss64.com
+die.net lwn.net tecmint.com linuxize.com phoenixnap.com cyberciti.biz itsfoss.com linuxhint.com howtogeek.com
+linux.org linuxfoundation.org distrowatch.com fedoramagazine.org rpmfusion.org system76.com linuxmint.com
+manjaro.org getfedora.org flathub.org snapcraft.io
+ctflearn.com pwnable.kr pwn.college cryptohack.org root-me.org vulnhub.com metasploit.com rapid7.com offsec.com
+offensive-security.com hacktricks.xyz hacktricks.wiki gtfobins.github.io crackstation.net hashcat.net
+openwall.com mitre.org sans.org isc2.org eccouncil.org cybrary.it cloudskillsboost.google skills.google
+grow.google aws.training skillbuilder.aws kenney.nl freesound.org mixamo.com polyhaven.com ambientcg.com
+photonengine.com catlikecoding.com redblobgames.com thebookofshaders.com gamedeveloper.com docs.phaser.io
+pixijs.com love2d.org defold.com gamemaker.io
+
+# Anyone can have a site under readthedocs.io or github.io. These are well known.
+
+docs.readthedocs.io requests.readthedocs.io beautiful-soup-4.readthedocs.io selenium-python.readthedocs.io
+pillow.readthedocs.io openpyxl.readthedocs.io python-docx.readthedocs.io pyautogui.readthedocs.io
+discordpy.readthedocs.io flask-sqlalchemy.readthedocs.io cython.readthedocs.io numba.readthedocs.io
+xgboost.readthedocs.io lightgbm.readthedocs.io shap.readthedocs.io pytorch-geometric.readthedocs.io
+stable-baselines3.readthedocs.io
+cs231n.github.io jalammar.github.io karpathy.github.io colah.github.io lilianweng.github.io
+ipywidgets.readthedocs.io urllib3.readthedocs.io mypy.readthedocs.io black.readthedocs.io pylint.readthedocs.io
+jupyter-notebook.readthedocs.io ipython.readthedocs.io pymysql.readthedocs.io pdfminersix.readthedocs.io
+pypdf.readthedocs.io pymupdf.readthedocs.io imageio.readthedocs.io argo-cd.readthedocs.io altair-viz.github.io
+python-visualization.github.io tqdm.github.io coin-or.github.io
+
+# --- What students study with -------------------------------------------------
+
+notebookcheck.net rtings.com gsmarena.com dell.com lenovo.com hp.com asus.com acer.com msi.com samsung.com
+casio.com logitech.com wacom.com remarkable.com goodnotes.com
+
+# --- Languages ----------------------------------------------------------------
+
+duolingo.com memrise.com busuu.com babbel.com wordreference.com linguee.com deepl.com reverso.net forvo.com
+leo.org dict.cc spanishdict.com larousse.fr rae.es cervantes.es goethe.de dw.com tv5monde.com
+france-education-international.fr jisho.org tatoeba.org jlpt.jp wanikani.com guidetojapanese.org mdbg.net
+talktomeinkorean.com
+tofugu.com bunpro.jp conjuguemos.com
+pons.com italki.com lawlessfrench.com studyspanish.com howtostudykorean.com topikguide.com chinesetest.cn
+
+# --- Law, economics, history, the world ---------------------------------------
+
+indiankanoon.org livelaw.in barandbench.com scconline.com oyez.org justia.com findlaw.com courtlistener.com
+bailii.org canlii.org icj-cij.org un.org unesco.org unicef.org undp.org unhcr.org ohchr.org ilo.org wto.org
+icrc.org amnesty.org hrw.org imf.org worldbank.org oecd.org weforum.org bis.org rbi.org.in nseindia.com
+bseindia.com stlouisfed.org nber.org cepr.org ourworldindata.org gapminder.org statista.com
+tradingeconomics.com investopedia.com corporatefinanceinstitute.com economicshelp.org core-econ.org mru.org
+hbr.org ifrs.org fasb.org cfainstitute.org accaglobal.com cimaglobal.com cleartax.in
+prsindia.org cfr.org chathamhouse.org rand.org pewresearch.org gallup.com sipri.org
+lawctopus.com westlaw.com lexisnexis.com openstreetmap.org
+parliament.uk supremecourt.uk judiciary.uk gov.scot gov.wales sansad.in constitutioncenter.org casemine.com
+ipleaders.in legalserviceindia.com worldlii.org saflii.org nzlii.org aclu.org cato.org heritage.org eff.org
+carnegieendowment.org worldometers.info worldatlas.com rgs.org britishmuseum.org iwm.org.uk bl.uk metmuseum.org
+moma.org tate.org.uk nationalgallery.org.uk npg.org.uk rmg.co.uk sciencemuseum.org.uk louvre.fr rijksmuseum.nl
+europeana.eu artuk.org smarthistory.org ushmm.org yadvashem.org auschwitz.org annefrank.org gilderlehrman.org
+history.org.uk historyextra.com historytoday.com english-heritage.org.uk nationaltrust.org.uk redcross.org
+savethechildren.org msf.org oxfam.org philosophizethis.org philosophybasics.com dailynous.com
+1000wordphilosophy.com thesiswhisperer.com
+
+# --- News ---------------------------------------------------------------------
+
+bbc.com bbc.co.uk theguardian.com thetimes.com telegraph.co.uk independent.co.uk news.sky.com
+reuters.com apnews.com npr.org nytimes.com washingtonpost.com wsj.com usatoday.com latimes.com nbcnews.com
+cbsnews.com economist.com ft.com bloomberg.com aljazeera.com cnn.com cnbc.com time.com theatlantic.com vox.com
+theconversation.com wired.com arstechnica.com theverge.com techcrunch.com technologyreview.com
+thehindu.com indianexpress.com hindustantimes.com indiatimes.com indiatoday.in ndtv.com livemint.com
+business-standard.com moneycontrol.com scroll.in theprint.in thewire.in deccanherald.com telegraphindia.com
+dawn.com thedailystar.net straitstimes.com scmp.com abc.net.au
+cbc.ca france24.com lemonde.fr spiegel.de elpais.com
+newyorker.com lrb.co.uk nybooks.com aeon.co theparisreview.org foreignaffairs.com foreignpolicy.com
+newstatesman.com spectator.co.uk nationalreview.com reason.com thenation.com motherjones.com jacobin.com
+slate.com forbes.com businessinsider.com fortune.com newsweek.com politico.com politico.eu thehill.com axios.com
+foxnews.com nypost.com propublica.org theintercept.com euronews.com itv.com channel4.com snopes.com
+politifact.com factcheck.org fullfact.org altnews.in boomlive.in newslaundry.com outlookindia.com
+caravanmagazine.in thequint.com firstpost.com news18.com swarajyamag.com opindia.com tribuneindia.com
+amarujala.com bhaskar.com jagran.com aajtak.in tribune.com.pk geo.tv prothomalo.com bdnews24.com
+kathmandupost.com ekantipur.com channelnewsasia.com thestar.com.my rappler.com inquirer.net bangkokpost.com
+thejakartapost.com japantimes.co.jp koreaherald.com smh.com.au theage.com.au nzherald.co.nz rnz.co.nz
+theglobeandmail.com thestar.com irishtimes.com rte.ie premiumtimesng.com punchng.com nation.africa news24.com
+dailymaverick.co.za mg.co.za haaretz.com timesofisrael.com arabnews.com gulfnews.com khaleejtimes.com
+thenationalnews.com zeit.de faz.net sueddeutsche.de tagesschau.de nzz.ch lefigaro.fr liberation.fr rfi.fr
+corriere.it repubblica.it elmundo.es publico.pt nos.nl nrc.nl svt.se dr.dk nrk.no yle.fi folha.uol.com.br
+clarin.com
+
+# --- Work ---------------------------------------------------------------------
+
+glassdoor.com glassdoor.co.in indeed.com naukri.com internshala.com unstop.com ambitionbox.com levels.fyi
+joinhandshake.com devpost.com mlh.io ycombinator.com summerofcode.withgoogle.com linkedin.com
+tcs.com infosys.com wipro.com accenture.com deloitte.com
+wellfound.com targetjobs.co.uk brightnetwork.co.uk gradcracker.com wallstreetoasis.com
+careers.google.com amazon.jobs metacareers.com greenhouse.io lever.co myworkdayjobs.com ashbyhq.com reed.co.uk
+totaljobs.com milkround.com cv-library.co.uk ratemyapprenticeship.co.uk ratemyplacement.co.uk seek.com.au
+seek.co.nz monster.com foundit.in instahyre.com freshersworld.com jobstreet.com stepstone.de ziprecruiter.com
+idealist.org mckinsey.com bcg.com bain.com pwc.com ey.com kpmg.com goldmansachs.com jpmorganchase.com
+morganstanley.com capgemini.com cognizant.com hcltech.com siemens.com bosch.com licindia.in sbi.co.in nabard.org
+
+# --- Video --------------------------------------------------------------------
+
+youtube.com youtu.be youtube-nocookie.com
+
+# --- Calls --------------------------------------------------------------------
+#
+# A meeting is a contact detail and its post is sent back. Google puts up every
+# other page there.
+
+meet.google.com
+
+# --- Known for their front page alone -----------------------------------------
+
+google.com/ google.co.in/ google.co.uk/ drive.google.com/ docs.google.com/ sheets.google.com/ slides.google.com/
+forms.google.com/ classroom.google.com/ mail.google.com/ translate.google.com/
+colab.research.google.com/ photos.google.com/ maps.google.com/ gemini.google.com/ gmail.com/ googlemail.com/
+bing.com/ duckduckgo.com/ yahoo.com/ yahoo.co.in/ yahoo.co.uk/ ymail.com/ outlook.com/
+hotmail.com/ hotmail.co.uk/ live.com/ live.co.uk/ visualstudio.com/
+icloud.com/ me.com/ aol.com/ proton.me/ protonmail.com/ zoho.com/ rediffmail.com/ rediff.com/
+reddit.com/ old.reddit.com/ quora.com/ x.com/ twitter.com/ facebook.com/ fb.com/
+instagram.com/ threads.net/ tiktok.com/ snapchat.com/ pinterest.com/ discord.com/ telegram.org/
+whatsapp.com/ web.whatsapp.com/ signal.org/ skype.com/ slack.com/ zoom.us/ webex.com/
+amazon.com/ amazon.in/ amazon.co.uk/ flipkart.com/ ebay.com/ myntra.com/ meesho.com/ olx.in/ booking.com/
+irctc.co.in/ makemytrip.com/ airbnb.com/ uber.com/ zomato.com/ swiggy.com/ paytm.com/ paypal.com/
+netflix.com/ primevideo.com/ hotstar.com/ disneyplus.com/ spotify.com/ soundcloud.com/ twitch.tv/ vimeo.com/
+imdb.com/ steampowered.com/ roblox.com/ minecraft.net/ epicgames.com/ chess.com/ lichess.org/
+medium.com/ dev.to/ substack.com/ wordpress.com/ wordpress.org/ blogger.com/ github.io/ wix.com/
+readthedocs.io/ readthedocs.org/ overleaf.com/ httpbin.org/
+archive.org/ web.archive.org/ huggingface.co/ replit.com/ codepen.io/ jsfiddle.net/ colab.google/
+dropbox.com/ onedrive.com/ scribd.com/ slideshare.net/ issuu.com/
+notion.so/ evernote.com/ trello.com/ canva.com/ figma.com/ prezi.com/ draw.io/ diagrams.net/ miro.com/
+typeform.com/ surveymonkey.com/ change.org/
+openai.com/ chatgpt.com/ chat.openai.com/ claude.ai/ perplexity.ai/ x.ai/
+codesandbox.io/ stackblitz.com/ onlinegdb.com/ ideone.com/ ilovepdf.com/ smallpdf.com/ speedtest.net/
+downdetector.com/
+adobe.com/ behance.net/ dribbble.com/ musescore.com/ flickr.com/ imgur.com/ tumblr.com/ giphy.com/ box.com/
+wetransfer.com/ tinyurl.com/ bitly.com/ upwork.com/ fiverr.com/ freelancer.com/ etsy.com/ craigslist.org/
+spareroom.co.uk/ rightmove.co.uk/ zillow.com/ nobroker.in/ 99acres.com/ magicbricks.com/ netlify.com/
+heroku.com/ streamlit.io/ stripe.com/ grok.com/ mistral.ai/ deepseek.com/ office.com/
+jwt.io/ jitpack.io/ jsonformatter.org/ online-python.com/ wokwi.com/ multisim.com/ expo.dev/ snack.expo.dev/
+dotnetfiddle.net/ razorpay.com/ labs.play-with-docker.com/ killercoda.com/ db-fiddle.com/ dbfiddle.uk/
+sqlfiddle.com/ dbdiagram.io/ phaser.io/ gradio.app/

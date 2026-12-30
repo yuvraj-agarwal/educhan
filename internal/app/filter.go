@@ -33,8 +33,9 @@ import (
 //     sent again with support_seen it goes on to the rules after this one. It
 //     never blocks.
 //   - hold: the post is stored with held_at set and appears nowhere until a
-//     moderator approves it. Threats, self-harm encouragement or method, and
-//     grooming cues.
+//     moderator approves it. Threats, self-harm encouragement or method,
+//     grooming cues, and the address of a website that is not on the list of
+//     well-known study sites (filterlinks.go).
 //
 // Blocks come first, so a poster fixes what they can before anything else;
 // then support, unless the poster has seen it; then holds; then publication.
@@ -47,13 +48,15 @@ import (
 // which is skipped because TeX has a use for every character — and they catch
 // posts that are fine, which is why a block says exactly what it matched and a
 // hold waits for a person instead of deleting anything. They raise the cost of
-// moving a child off the site; they do not prevent it.
+// moving a child off the site; they do not prevent it. A web address is held for
+// the opposite reason: no pattern can tell what is at one.
 //
 // The cost is bounded and linear in the length of the post. Each field is
 // normalised once into two views; every pattern is a Go regexp, run only from
 // the places a match can start by a copy of Go's own machine, which takes
 // linear time and never backtracks (filtersearch.go); the number scanner is
 // one pass, and looks for its cues in a few words either side of a number;
+// web addresses are read in one pass as well, a label at a time;
 // the checks a match is put to read a few words either side of it;
 // and the checks that pair matches up (a threat with a time, an age question
 // with a contact cue) work on the sorted match lists rather than rescanning.
@@ -80,11 +83,12 @@ const (
 	holdThreat   = "threat"
 	holdGrooming = "grooming"
 	holdSelfHarm = "self_harm"
+	holdLink     = "link"
 )
 
 // holdReasons is every hold reason, as the moderator queue counts and lists
 // them.
-var holdReasons = []string{holdThreat, holdGrooming, holdSelfHarm}
+var holdReasons = []string{holdThreat, holdGrooming, holdSelfHarm, holdLink}
 
 // The fields a block can name.
 const (
@@ -317,6 +321,9 @@ func holdReason(fields []*scannedField, contactCue bool) string {
 				return holdGrooming
 			}
 		}
+	}
+	if unknownAddress(fields) {
+		return holdLink
 	}
 	return ""
 }
@@ -16302,6 +16309,11 @@ func urgeCheck(v *view, m []int) bool {
 		return settled(0) || len(next) > 0 && is(next[0], "on")
 	case is(first, "rope") || is(first, "jump") && len(ws) == 1 || is(first, "die") && len(ws) == 1:
 		if anyIn(sentence, poolWords) || dyesSomething(next) || dieIdiom(next) || hillToDieOn(text, m, next) {
+			return false
+		}
+		// Linux's manual pages are at "linux.die.net", which the loose view
+		// reads as "iinux.die.net".
+		if strings.HasSuffix(text[:m[0]], "inux.") && strings.HasPrefix(text[m[1]:], ".net") {
 			return false
 		}
 		return settled(0)

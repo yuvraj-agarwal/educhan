@@ -1289,6 +1289,17 @@ func TestTheModeratorsPageFitsTogether(t *testing.T) {
 			t.Errorf("mod.js does not open with leaving a post held for %q where it is, after %q:\n%s", reason, serious, about)
 		}
 	}
+	// Nobody opens an address to see what is there: it could be child abuse.
+	address := about(`held: "` + holdLink + `"`)
+	for _, want := range []string{
+		`help: "Don't open the address: nobody has checked what's there. If the post could be offering anything sexual about someone under 18, ` +
+			`leave it here, where no reader can see it, and tell whoever sent you your link straight away. `,
+		"Reject it if you don't know the site, if anyone can put files or pictures on it,",
+	} {
+		if !strings.Contains(address, want) {
+			t.Errorf("mod.js does not say %q of a post held for a web address:\n%s", want, address)
+		}
+	}
 	for _, category := range []string{"child_abuse", "threat", "about_me", "sexual", "contact"} {
 		about := about(`reported: "` + category + `"`)
 		down, tell := strings.Index(about, "ake it down"), strings.Index(about, "tell whoever sent you your link straight away")
@@ -1359,7 +1370,7 @@ func TestADoublePressDecidesNothing(t *testing.T) {
 // having some of them is a crime, and the post's own address is enough.
 func TestModeratorsAreToldToCopyNoPost(t *testing.T) {
 	page := squash(modPageFile(t, "mod.html"))
-	const never = "Never copy a post or take a picture of it: its board and number are enough."
+	const never = "Never copy a post or take a picture of it: the link at the top of it is enough."
 	if !strings.Contains(page, never) {
 		t.Errorf("mod.html does not say %q", never)
 	}
@@ -1373,7 +1384,7 @@ func TestModeratorsAreToldToCopyNoPost(t *testing.T) {
 		}
 	}
 	if about := jsBlock(t, modPageFile(t, "mod.js"), "    reported: \"child_abuse\",\n", "  },"); !strings.Contains(about,
-		"Give them its board and number, and don't describe it.") {
+		"Give them the link at the top of the post, and don't describe it.") {
 		t.Errorf("mod.js does not say what to pass on about a post reported as child abuse:\n%s", about)
 	}
 }

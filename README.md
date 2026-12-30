@@ -1080,6 +1080,7 @@ small validators. Each rule has one outcome:
 | Hold (`202`) | `threat` | An intent to hurt people or to attack a place, with a place or a time near it ("I'm bringing a knife to school tomorrow"), a place being nearly any building where people gather, a well-known university by its name, or "this place"; somebody armed at a place or on the way there to hurt people ("I'm outside the chapel with a knife"), and telling those who are in one that they will die; a few threats that nobody makes in fun, wherever and whenever they are for (rape, acid, poison, killing people for who they are, a bomb or a gunman said to be in a building, "I know where you live"), and an attack called for on a school, a place of worship or the people of a faith or an origin; a warning of an attack on a school; and a threat that names no act, when two kinds of hint at one come close together |
 | Hold (`202`) | `self_harm` | Telling someone to hurt or kill themselves, or pushing them towards it ("kys"), and asking for a method or giving one, for an eating disorder too |
 | Hold (`202`) | `grooming` | A question that places the reader (their age, school year, school, or where exactly they live or study), a remark on how young they seem, or someone looked for by age, by school year or as "young", in the same post as a cue to talk privately, meet, keep a secret, send a photo, take a gift or start a video call, or as contact details the `contact` rule would send back; someone young looked for just to talk to ("any class 8 girls wanna chat"), or by an age under 18 for company or for nothing said ("looking for a 14 year old girlfriend"); and sexual talk, nude pictures or paid meetings asked for or offered beside an age under 18 or a question that places the reader, a question about the reader's body beside such a question, and courting ("do you like older guys") beside a question about their age |
+| Hold (`202`) | `link` | The address of a website, as it is typed ("madeupnotes.club/unit4") or so that a reader could put it together ("madeupnotes [.] club"), unless the site is on a list of well-known study sites: Wikipedia, YouTube, GitHub, universities, governments, dictionaries, journals, exam boards, newspapers and the like. A well-known site that shows whatever anyone puts on it, such as Reddit, is let through for its front page alone |
 
 The same words about something else are meant to pass: a number in a date, a
 price or a maths answer, an exam someone will "kill", a film shoot, a school
@@ -1101,7 +1102,7 @@ the poster gives themselves are theirs however they are wrapped ("I told him
 'kys'"), and so is a quotation that no one is named as saying. A report that
 makes the poster the subject of crisis language ("my therapist says I'm
 suicidal") is still the poster's. Contact details are blocked whoever the post
-says they belong to.
+says they belong to, and a web address is held whoever it says sent it.
 
 Blocks come first, then support (unless `support_seen`), then holds, with one
 exception: contact details in a post that also asks the reader's age, year,
@@ -1117,14 +1118,34 @@ call or a message beside it. So do the numbers regulators set aside for drama,
 UK freephone numbers, and the crisis lines whose numbers look like phone
 numbers.
 
-**Be clear about what this is.** These are keyword and number patterns. They are
-easy to get round, they miss plenty, and they stop some posts that are fine:
-gaming trash talk, or a question about a medicine's dose. Someone who says they
-want to die as a joke is often shown the support message all the same. That is
-why a block says exactly what it matched, and why a hold waits for a person
-rather than deleting anything. The filter raises the cost of moving a
-conversation off educhan; it does not prevent it, and nothing about it makes
-educhan safe for anyone.
+**Web addresses** are held for the opposite reason to everything else: nothing
+in a post can say what is at one. It may be a page of pictures of child abuse, a
+fraud, or something that was harmless on the day it was posted. So a post waits
+unless every address in it is of a site on `internal/app/known_sites.txt`, or of
+a university whose addresses can earn a [badge](#domain-allowlist), in whatever
+language the post is written. The top of that file says what a site has to be to
+go on the list, and what never does, however useful it is: anything a stranger
+can put a file on and send a link to, short links, and hosts of free sites. What
+a site thinks has no part in it. The server opens no address and asks nobody
+about one.
+
+Addresses show as plain text, which a reader has to copy, so one that has to be
+put together first ("hxxps://", "madeupnotes dot club") counts like one that
+works as it stands. One is known by its scheme or its "www.", or by an ending
+that nothing else has (".com"). Most other endings are words as well, and
+ordinary posts miss a space ("we have a test.today i slept"), name files
+("main.py") and hold code ("df.info()"). After those endings something else has
+to say that it is an address: a path, a line of its own, "check out" before it.
+
+**Be clear about what this is.** These are keyword and number patterns, and a
+list of sites. They are easy to get round ("hotpics (at) top" goes up), they
+miss plenty, and they stop some posts that are fine: gaming trash talk, a
+question about a medicine's dose, a link to a good site that the list doesn't
+have. Someone who says they want to die as a joke is often shown the support
+message all the same. That is why a block says exactly what it matched, and why
+a hold waits for a person rather than deleting anything. The filter raises the
+cost of moving a conversation off educhan; it does not prevent it, and nothing
+about it makes educhan safe for anyone.
 
 What it does with posts like the ones it is written for is pinned by a corpus of
 4,942 made-up posts in `internal/app/testdata/filter_corpus`: academic posts
@@ -1149,6 +1170,18 @@ version stopped 18 of their 667 ordinary posts (3%), and it caught 146 of their
 risky ones (49%). The rules have been widened since, those posts among the ones
 they were fitted to, and have not been measured again on posts new to them.
 
+The check of web addresses was measured in the same way, on 343 posts written
+before any of it was built and run through it once when it was done. It stopped
+94 of the 97 with an address it was meant to stop, many of them disguised. It
+held 27 of 132 ordinary posts (20%), nearly all of which had an address in them:
+12 for a site that is left off the list on purpose, such as a cloud drive, and
+15 for one that the list did not have yet. And it held 3 of 114 ordinary posts
+that only look as if they had an address in them, two of those being lines of
+code. Those three have been let through since and about 1,150 sites added, and
+that has not been measured on posts new to it. How many would wait on a real
+board depends on how many have an address in them. Of the corpus's 2,823
+ordinary posts 8 did, and one of those is now held.
+
 Nothing the filter reads or matches is logged, and nothing of a post it sends
 back is stored: not the text, not what matched, and not which rule. A refused
 post leaves what any request leaves, the request log's line of method, path,
@@ -1157,15 +1190,15 @@ that board or thread was refused or held, though not what it said or why; and a
 count against the client address in the refusal budget, kept in memory only and
 forgotten within a minute of its window ending. A held post is stored as any
 post is, with two additions: `held_at`, when it was held, and `held_reason`,
-which names the rule (`threat`, `grooming` or `self_harm`); a held opening post
-also sets its thread's `held_at`. Nothing else the filter matched is kept. A
-moderator's approval is logged with the board, thread and post number, as every
-moderation action is.
+which names the rule (`threat`, `grooming`, `self_harm` or `link`); a held
+opening post also sets its thread's `held_at`. Nothing else the filter matched
+is kept. A moderator's approval is logged with the board, thread and post
+number, as every moderation action is.
 
 The filter runs in the server's own process and sends nothing anywhere, and what
 it costs grows in step with the length of the post. On one core of an Intel Xeon
 at 2.1 GHz, an ordinary post of 500 characters takes about 1.2 ms, one of the
-maximum length about 12 ms, and the slowest of the 173 bodies built to be slow,
+maximum length about 12 ms, and the slowest of the 184 bodies built to be slow,
 which `TestFilterCostIsBounded` holds to a bound, about 40 ms
 (`go test -run - -bench CheckContent ./internal/app` times maximum-length
 posts). A server prepares the rules once, in the background as it starts, which
@@ -1231,7 +1264,9 @@ to. Code from before `0011` does not know `expired_at` either, and shows again
 every archived thread a held reply kept. `deploy/README.md` warns of both. Code
 from before `0020` shows readers no post that was removed or that a report hid,
 since those are held too, but `/mod` lists them with the ones that wait, and
-what is rejected there it deletes for good.
+what is rejected there it deletes for good. Code from before `0024` lists the
+posts held for a web address, but no moderator can approve or reject one until
+newer code runs again.
 
 ### Reports
 
@@ -1462,7 +1497,7 @@ The JSON API (`-d '{"body":"…"}'`) still works for text-only posts.
 | Attachments | One image per post and a per-board cap per thread, validated by magic bytes, thumbnailed at upload, served from `/media/…`; off unless switched on, and `GET /api/site` says which |
 | Verification | Optional institutional badge from a six-digit code handed to a mail sender. No mail is sent yet: the only sender in the repository is the development one, which prints the code and the address to the server's stdout and needs `EDUCHAN_MAIL_DEV=1`, and the deploy script leaves verification switched off. The address is never written to the database, only a keyed hash of it, and nothing stored with a post points to its verification record, though timing can tie the two: until the nightly sweep, in backups taken before it or in the write-ahead log, and afterwards on a day no other credential its institution issued that day is still stored; and where an institution has only one stored credential, its label alone ties that credential's posts to it; where it has more, a post made on a day only one of them was valid is still tied to that one, unless it was made under a credential since replaced or deleted ([The privacy property, exactly](#the-privacy-property-exactly)) |
 | Captcha | A self-hosted proof-of-work puzzle in ALTCHA's protocol on every unbadged post, report and code request, solved by the browser while the post is written; off unless `EDUCHAN_CAPTCHA_SECRET` is set, and `GET /api/site` says which |
-| Content rules | Posts with contact details or ID numbers are sent back with what to take out; possible threats, self-harm encouragement and grooming cues are held for a moderator; crisis language is answered once with a support message. Keyword patterns, with the gaps that implies |
+| Content rules | Posts with contact details or ID numbers are sent back with what to take out; possible threats, self-harm encouragement, grooming cues and the addresses of websites that aren't on a list of well-known study sites are held for a moderator; crisis language is answered once with a support message. Keyword patterns, with the gaps that implies |
 | Reports | A **Report** button on every post, with ten reasons, nothing to type, and nothing kept about who used it. The post waits on the moderators' page and stays up meanwhile, except that a reader's first report of it as being about them hides it |
 | University communities | A board for one university, open to anyone's posts, with a notice on every page that the university doesn't run it. Ten on a checked list, each and all of them open, closed to new posts, or off, with no release needed; off until opened, and left out of search engines unless told otherwise |
 | Moderation | Sticky, lock, remove, put back and delete a post or a whole thread, approve held posts, place legal holds, and create and reconfigure boards, behind a shared moderation key; volunteers sign in at `/mod` with a one-time link instead, and can approve or reject held posts, leave up or take down reported ones, put back what was removed in the last 14 days, and nothing else |
@@ -1517,22 +1552,23 @@ the not-found view. `/mod` is a document of its own as well (`mod.html`, `mod.js
   sale, and spam), and says where the ones about people, beliefs and effort stop: a rude
   word in an argument is not bullying, for one. It says there are no private
   messages on purpose, says what the automatic checks do (send a post with contact
-  details or an ID number back, keep a possible threat, self-harm encouragement or
-  grooming cue for a moderator, and show where to get help before a post about wanting
-  to hurt yourself, which can still be posted) and that they are word patterns that miss
-  plenty, says how to report a post, and says what moderators can do: approve a held
-  post, take down posts and threads, and lock a thread. Boards can add their own rules
-  under the header's **Rules** disclosure; eight of the boards educhan opens with have
-  one or two, each with its reason. `/faq` covers what educhan is, who it is for,
-  why it asks when you were born, why there are no accounts or private messages, whether
-  posts are checked before they appear, how to report a post and what becomes of it,
-  what anonymity here does and does not hide, the badge, the mutual reveal, the
-  anti-spam check, tripcodes, per-thread IDs, how to post, markup, and the bump limit,
-  image cap, and archive. Both end with the same fixed list of helplines (US, UK and
-  Ireland, India, Australia, and Find A Helpline for everyone else), which is static
-  text: nothing works out where the reader is. What either says of the mutual reveal goes when `/api/site`
-  says the server has it off. The footer links to both on every view; its invitation to
-  verify an address shows only on a server with verification switched on.
+  details or an ID number back, keep a possible threat, self-harm encouragement, a
+  grooming cue or the address of a website that isn't well known for a moderator, and
+  show where to get help before a post about wanting to hurt yourself, which can still
+  be posted) and that they are word patterns that miss plenty, says how to report a
+  post, and says what moderators can do: approve a held post, take down posts and
+  threads, and lock a thread. Boards can add their own rules under the header's **Rules**
+  disclosure; eight of the boards educhan opens with have one or two, each with its
+  reason. `/faq` covers what educhan is, who it is for, why it asks when you were born,
+  why there are no accounts or private messages, whether posts are checked before they
+  appear, how to report a post and what becomes of it, what anonymity here does and does
+  not hide, the badge, the mutual reveal, the anti-spam check, tripcodes, per-thread
+  IDs, how to post, markup, and the bump limit, image cap, and archive. Both end with
+  the same fixed list of helplines (US, UK and Ireland, India, Australia, and Find A
+  Helpline for everyone else), which is static text: nothing works out where the reader
+  is. What either says of the mutual reveal goes when `/api/site` says the server has it
+  off. The footer links to both on every view; its invitation to verify an address shows
+  only on a server with verification switched on.
 - **Reading**: a subject heads its thread, with the poster's name, tripcode, per-thread ID,
   time, and post number as secondary metadata; sticky, locked, archived, and bump-limit
   badges are tinted chips. Each board's archive lists the threads that have left it,
@@ -2386,7 +2422,7 @@ own](#the-moderators-page). Bans are still to come.
 | `DELETE` | `/api/boards/{slug}/threads/{no}/posts/{post}` | Delete one post and its attachment, at once and for good |
 | `POST` | `/api/boards/{slug}/threads/{no}/posts/{post}/remove` | [Remove](#removed-posts) a post, published or held, with its thread if it opened one; `409` once it is removed |
 | `POST` | `/api/boards/{slug}/threads/{no}/posts/{post}/put-back` | Put a removed post back; `409` if it is not removed |
-| `GET` | `/api/held` | The held-post queue, threats first and then oldest first, at most 500, with how many are held; `?reason=` lists one kind, and `?reason=removed` the removed posts |
+| `GET` | `/api/held` | The held-post queue, threats first, web addresses last, and otherwise the oldest first, at most 500, with how many are held; `?reason=` lists one kind, and `?reason=removed` the removed posts |
 | `POST` | `/api/boards/{slug}/threads/{no}/posts/{post}/approve` | Publish a held post |
 | `POST` | `/api/boards/{slug}/threads/{no}/posts/{post}/legal-hold` | Put a post under a [legal hold](#legal-holds) |
 | `DELETE` | `/api/boards/{slug}/threads/{no}/posts/{post}/legal-hold` | Lift it |
@@ -2406,27 +2442,28 @@ nothing.
 
 `GET /api/held` answers `{"posts":[…],"total":N,"by_reason":{…},"removed":N}`,
 each post with `board`, `thread_no`, `no`, `is_op`, `held_reason` (`threat`,
-`grooming` or `self_harm`), `created_at`, `subject` (the thread's, for an
-opening post; empty for a reply), `name`, `tripcode`, `poster_id`, `body`,
+`grooming`, `self_harm` or `link`), `created_at`, `subject` (the thread's, for
+an opening post; empty for a reply), `name`, `tripcode`, `poster_id`, `body`,
 `badge` and `attachment` — everything a reader would see, so a moderator can
 decide from the queue alone and tell which of a thread's posters sent it. Beside
 them are `replies`, how many published replies go with an opening post;
 `thread_hidden` and `thread_expired`, whether its thread is out of public view;
 and `reports`, what readers reported it for and how often. Threats come first,
-oldest first among them, and then every other held post oldest first: a threat
-may be meant for today, while every other held post is already harmless where it
-is, so a backlog of other holds can never push a threat off the first 500.
-`total` counts every held post, so a moderator can see how far behind the queue
-is, `by_reason` how many are held for each reason, and `removed` the removed
-posts still kept. None of those are in the queue, and nor is a post that a
-report hides, which is on the moderators' page, or one under a legal hold, which
-`GET /api/legal-holds` lists. `?reason=grooming` (or `threat`, or `self_harm`)
-lists and totals those alone, so that a backlog of threats keeps nothing else
-out of reach. `?reason=removed` lists the removed posts, the last one removed
-first, each with `removed_at`, `undo_until`, when a moderator can no longer put
-it back, and `deleted_after`, when it stops being kept. Any other reason answers
-`400`. A held post's image is served to a request with the moderation key, as in
-[Held posts](#held-posts). Approving answers
+those held for a web address last, and the rest between them, the oldest first
+in each: a threat may be meant for today, while every other held post is already
+harmless where it is, and anybody can write any number of posts with an address.
+So a backlog of other holds can never push a threat off the first 500, nor one
+of addresses anything else. `total` counts every held post, so a moderator can
+see how far behind the queue is, `by_reason` how many are held for each reason,
+and `removed` the removed posts still kept. None of those are in the queue, and
+nor is a post that a report hides, which is on the moderators' page, or one
+under a legal hold, which `GET /api/legal-holds` lists. `?reason=grooming` (or
+`threat`, `self_harm` or `link`) lists and totals those alone, so that a backlog
+of threats keeps nothing else out of reach. `?reason=removed` lists the removed
+posts, the last one removed first, each with `removed_at`, `undo_until`, when a
+moderator can no longer put it back, and `deleted_after`, when it stops being
+kept. Any other reason answers `400`. A held post's image is served to a request
+with the moderation key, as in [Held posts](#held-posts). Approving answers
 `{"board","thread_no","post_no","approved":true}`, `409` with
 `{"error":"post is not held"}` for a published post, and `404` for one that is
 not in that thread. An approved reply takes its place in the thread by number
@@ -2527,15 +2564,17 @@ that is not signed in.
 The page shows held and reported posts in one list, those that can least wait
 first, each as plain text with why it is there and what the rules say to do
 about that. A post from a [university's community](#university-communities) also
-has the number of that university's campus security (`"campus"` in the lists). It asks once more before anything is decided. Where a threat could
-be real, or somebody may really be after a child, a held post is left where it
-is, since no reader can see it there, and one that readers can see is taken down
-first; either way the moderator tells whoever sent the link straight away, with
-the post's board and number. The page says never to copy a post or take a
-picture of it. It shows no pictures yet: one on a post that readers can see is
-in its thread, and any other post with one can be put up only with the key.
-While it is on screen it asks every minute what is waiting, and what is on the
-screen stays where it is until it is decided.
+has the number of that university's campus security (`"campus"` in the lists).
+It asks once more before anything is decided. Where a threat could be real, or
+somebody may really be after a child, a held post is left where it is, since no
+reader can see it there, and one that readers can see is taken down first;
+either way the moderator straight away tells whoever sent them their own link,
+and gives them the one at the top of the post. An address in a post is plain
+text there as well, and the page says not to open it. The page says never to
+copy a post or take a picture of it. It shows no pictures yet: one on a post
+that readers can see is in its thread, and any other post with one can be put up
+only with the key. While it is on screen it asks every minute what is waiting,
+and what is on the screen stays where it is until it is decided.
 
 Three tables hold all of this. `mods` has the name whoever holds the key chose,
 and when the moderator was added and removed. `mod_sessions` has the SHA-256 of

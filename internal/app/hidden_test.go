@@ -120,7 +120,7 @@ func TestTheFirstReportThatAPostIsAboutItsReaderHidesIt(t *testing.T) {
 	}
 	for name, ask := range h.bothQueues(asha) {
 		if status, q := ask(""); status != http.StatusOK || q.Total != 0 || len(q.Posts) != 0 || q.Removed == nil || *q.Removed != 0 ||
-			!maps.Equal(q.ByReason, map[string]int{holdThreat: 0, holdGrooming: 0, holdSelfHarm: 0}) {
+			!maps.Equal(q.ByReason, map[string]int{holdThreat: 0, holdGrooming: 0, holdSelfHarm: 0, holdLink: 0}) {
 			t.Errorf("%s: status %d, %+v; want none of them among what the content filter holds", name, status, q)
 		}
 	}

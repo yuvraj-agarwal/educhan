@@ -1141,16 +1141,17 @@ const heldQueueLimit = 500
 // number of them in all. Threats come first, oldest first among them, and then
 // everything else oldest first: a threat may be meant for today, while every
 // other held post is already harmless where it is, kept from every reader until
-// someone reads it.
+// someone reads it. The posts held for a web address come last, being the ones
+// anybody can write any number of.
 // Without that order a backlog of other holds would push the threat past the
-// end of the list. A reason, unless it is empty, lists and counts the posts held
-// for that alone, so that a backlog of threats keeps nothing else past the end
-// either.
+// end of the list, or one of addresses a post by somebody who needs help. A
+// reason, unless it is empty, lists and counts the posts held for that alone, so
+// that a backlog of threats keeps nothing else past the end either.
 func (s *Store) HeldPosts(ctx context.Context, reason string, limit int) (held []HeldPost, total int, err error) {
 	return s.queuedPosts(ctx, `
 		WHERE p.held_at IS NOT NULL AND p.removed_at IS NULL AND ($3 = '' OR p.held_reason = $3)
 		  AND p.held_reason <> $4 AND l.post_id IS NULL
-		ORDER BY p.held_reason = 'threat' DESC, p.held_at, p.id
+		ORDER BY p.held_reason = 'threat' DESC, p.held_reason = 'link', p.held_at, p.id
 		LIMIT $2`, limit, reason, heldReported)
 }
 

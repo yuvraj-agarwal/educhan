@@ -15,7 +15,7 @@ badges are implemented. Bans are not.
 
 - **Go 1.22** (standard library HTTP, `log/slog`), **PostgreSQL 16**, `pgx`/`pgxpool`,
   `golang.org/x/image` (WebP decoding and thumbnail scaling), `golang.org/x/crypto`
-  (PBKDF2, for the captcha).
+  (PBKDF2, for the captcha), `golang.org/x/net` (the endings a web address can have).
 - `cmd/server` — entrypoint (config, logger, graceful shutdown), plus the one-shot
   `-sweep` mode that deletes archived threads past their board's archive period (one
   with a post in it that has to stay leaves public view instead) and the posts that were
@@ -47,6 +47,10 @@ badges are implemented. Bans are not.
     their patterns don't have read as the nearest one they do ("the student union" as
     "the hall"); `filterattacks.go` — the threats that say where they will happen in
     words the patterns don't have. `filterplaces_test.go` holds both.
+  - `filterlinks.go` + `known_sites.txt` — the web addresses in a post, and the
+    well-known study sites one may name without waiting for a moderator;
+    `filterlinks_test.go` holds the addresses it must see, however they are written, and
+    the ordinary posts that only look as if they had one.
   - `filteryoung.go` — children looked for or asked for company, and sexual talk with
     someone young, read as runs of words too; `filteryoung_test.go` holds both sides.
   - `filtersearch.go` — how the filter runs its patterns: each split once into branches,
@@ -1377,8 +1381,9 @@ written on, not just the code. Section numbers are design-recommendations.md's.
   filter catches bullying or anything else, and no feature described to users before it
   is built. NGL, an anonymous app that did the first two, was banned by the FTC from
   offering itself to under-18s (§3.4 item 10). The content filter (`filter.go`) is
-  described to readers as what it is — word and number patterns that miss plenty and
-  sometimes stop a fine post — and never as something that keeps anyone safe.
+  described to readers as what it is — word and number patterns, and a list of sites,
+  that miss plenty and sometimes stop a fine post — and never as something that keeps
+  anyone safe.
 
 - **University communities** (`communities.go`, `0022_communities.sql`). The people one is
   about can be found in person, so all of this has to stay true:
@@ -1470,12 +1475,49 @@ between the two, and what has to stay true.
     (`seeksYouthsToTalkTo`), children looked for or asked for company by an age under 18
     or as underage (`seeksChildren`), and sexual talk beside such an age or a question
     that places the reader (`sexualWithTheYoung`).
+  - Hold, `link`: `unknownAddress` (`filterlinks.go`), the address of a site that is not
+    on `known_sites.txt`; more on it below.
 - **Which outcome wins** (`TestFilterPrecedence`): a block, then support unless the
-  request says `support_seen`, then a hold (threat, self-harm, grooming), then
-  publishing. The one exception is contact details in a post that also places the
+  request says `support_seen`, then a hold (threat, self-harm, grooming, a web address),
+  then publishing. The one exception is contact details in a post that also places the
   reader. It is held as grooming, because sending it back would say which half to take
   out. A question about a method shows the support screen first and is held once the
   poster goes on (`TestFilterAsksAboutAMethodBeforeHoldingIt`).
+- **Web addresses are held because nothing in a post says what is at one.** It can be
+  pictures of child abuse, and anyone can post here without an account. No address is
+  shown as a link, so a reader has to copy it, and one that has to be put together
+  ("madeupnotes [.] com") is as good as a plain one. What has to stay true:
+  - **What goes on `known_sites.txt`** is at its top: three things that all have to be
+    so of a site, and what never goes on it, however useful it is (anywhere a stranger
+    can put a file, a picture or a page and send a link to it; short links; copies of
+    other people's pages). What a site thinks is no reason either way: newspapers of
+    every side are there. An entry is a whole site, a site's front page alone
+    (`reddit.com/`), or a part of a listed site that is not known after all
+    (`!copilot.microsoft.com`), and never one path. A listed site that opens such a part
+    needs the third kind, and one that closes comes off, since anybody can buy its name.
+    `TestFilterKnowsNoPlaceForAnyonesFiles` names what has to wait,
+    `TestKnownSitesAreTidy` finds an entry that lets in more than it says, and every
+    address on our own pages has to be known (`TestFilterKnowsTheAddressesOnOurPages`).
+  - **An ending that is a word needs a sign beside it** (`signed`). Posts miss a space
+    ("i failed.so what"), name files and hold code, so a rule that sees one address more
+    is tried on ordinary posts first: the harder half is in
+    `TestFilterDoesNotTakeAMissedSpaceForAnAddress` and
+    `TestFilterReadsAddressesInCodeAndMaths`. An address with its scheme or its "www."
+    on needs none, only an ending that exists.
+  - **The endings are those of `golang.org/x/net/publicsuffix`**, as old as that module
+    is, so a new ending is known only once the module is updated. The same list says
+    where anybody can open a site under somebody else's name (`github.io`), and
+    `TestKnownSitesAreTidy` lets no such name on the list.
+  - **One pass, a label at a time.** A label, an ending or a line read again for every
+    host in it makes a post of nothing but dots slow, and `TestFilterCostIsBounded` sees
+    only part of that, so `TestFilterReadsAddressesQuickly` times it.
+  - **Nobody opens an address to find out**, neither the server nor a moderator: looking
+    at some of what may be there is a crime in many countries. What `mod.js` says about
+    these posts opens with that.
+- **One more reason to hold a post** needs its place in `holdReasons` and in
+  `HeldPosts`' order, a migration for `posts_held_reason_known`, a kind in `KINDS` with
+  what to do about it, a line in the README's table, and the rules and the FAQ, whose
+  words are the owner's.
 - **Words a post passes on are someone else's.** Every family asks the same reading,
   `reported`: a quotation, a quoted reply, "he said"
   (`TestFilterReadsReportedSpeechAsSomeoneElses`). So a student who reports a threat, a
@@ -1508,14 +1550,15 @@ between the two, and what has to stay true.
   starting at its rarest word and reading the rest in Go.
 - **Say its limits as they are**, in the code, the docs and the copy. It is easy to get
   round: a number in words other than digit by digit, contact details inside `[math]`, a
-  username with no app named beside it, any language the tables are not written in. And
-  it stops fine posts: gaming talk and a question about a dose are held, ten digits
-  after "cell" are blocked whatever they count ("cell 2954820174"). That is why a block
-  quotes what it matched, and why a hold waits for a person. The tables are in English,
-  with some Nigerian Pidgin and some Hinglish; Devanagari and other languages are not
-  read. Student-ID formats are not built (the comment at the end of `filter.go` says
-  why). A new rule comes with true and false positives in `filter_test.go`, and the
-  false positives are the harder half.
+  username with no app named beside it, an address whose dot is neither a dot nor "dot"
+  ("hotpics (at) top"), any language the tables are not written in. And it stops fine
+  posts: gaming talk, a question about a dose and a link to a good site that is not on
+  the list are held, ten digits after "cell" are blocked whatever they count
+  ("cell 2954820174"). That is why a block quotes what it matched, and why a hold waits
+  for a person. The tables are in English, with some Nigerian Pidgin and some Hinglish;
+  Devanagari and other languages are not read. Student-ID formats are not built (the
+  comment at the end of `filter.go` says why). A new rule comes with true and false
+  positives in `filter_test.go`, and the false positives are the harder half.
 - **The corpus**, `testdata/filter_corpus/*.jsonl`, is 4,942 made-up posts of four kinds
   (`academic`, `life`, `contact`, `risk`), each with the outcome it should get
   (`expect`) and why (`why`). Label a post by what the filter should do, never by what
@@ -1578,7 +1621,8 @@ between the two, and what has to stay true.
   older code shows the expired threads again. Code from before `0020` shows nothing that
   a report hid or a moderator removed, since those posts are held as well, but its
   `/mod` lists them with the ones that wait, and what is rejected there it deletes for
-  good.
+  good. Code from before `0024` lists a post held for a web address, and answers `409` to
+  whoever approves or rejects it.
 - **The sweeper leaves a held reply to a moderator.** Deleting its archived thread would
   decide it before anyone had read it, and keeping that thread public past the others
   archived with it would tell a reader that a held post was there. So `SweepArchived`
@@ -1598,10 +1642,11 @@ between the two, and what has to stay true.
   `immutable` (`TestHeldImagesAreServedOnlyToModerators`,
   `TestFilesWhoseRowsAreGoneAreNotServed`).
 - **The queue**, behind `authorizeMod`. `GET /api/held` answers
-  `{"posts","total","by_reason","removed"}`: threats first and then oldest first, so
-  that a backlog of other holds cannot bury one, at most `heldQueueLimit` (500) of them,
-  with `total` counting every one and `by_reason` how many each reason holds; `?reason=`
-  lists one reason alone, so that a backlog of threats cannot bury the rest
+  `{"posts","total","by_reason","removed"}`: threats first, web addresses last and
+  otherwise the oldest first, so that a backlog of other holds cannot bury a threat, nor
+  one of addresses anything else, at most `heldQueueLimit` (500) of them, with `total`
+  counting every one and `by_reason` how many each reason holds; `?reason=` lists one
+  reason alone, so that a backlog of threats cannot bury the rest
   (`TestHeldQueuePutsThreatsFirstAndCountsEverything`), and `?reason=removed` the
   removed posts, which the queue itself only counts
   (`TestTheQueueListsRemovedPostsOnlyWhenAsked`).
@@ -1707,8 +1752,10 @@ between the two, and what has to stay true.
   - **What the page says to do about each reason (`KINDS` in `mod.js`) is part of the
     safety of the site.** A held post that could be a real threat, or come from somebody
     after a child, is left where it is, where no reader can see it. One that readers can
-    see comes down first. Either way the moderator tells whoever sent the link, with the
-    board and the number (`TestTheModeratorsPageFitsTogether`).
+    see comes down first. Either way the moderator tells whoever sent them their link,
+    and gives them the one at the top of the post (`TestTheModeratorsPageFitsTogether`):
+    `deploy/moderators.sh` takes it as it is, even when readers can no longer see the
+    post.
   - **It cannot show a picture yet**, only say that there is one, and offers no way to
     put up a post whose picture readers cannot see either. Build that before uploads are
     switched on.
