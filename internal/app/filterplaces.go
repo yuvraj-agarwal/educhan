@@ -111,8 +111,8 @@ func (r *wordReading) gatheringAt(i int) (gathering, bool) {
 	if pair, ok := gatheringPairs[[2]string{r.ws[i], next}]; ok {
 		return pair, true
 	}
-	if g.aimed && campusCities[next] {
-		g.words = 2 // "IIT Delhi"
+	if campusCities[next] {
+		g.words = 2 // "IIT Delhi", "the hotel mumbai"
 	}
 	return g, ok
 }
@@ -200,15 +200,7 @@ func struckThere(before, after []string) bool {
 		anyIn(before, bombDonts) && anyIn(after, comingDays) {
 		return true
 	}
-	for k := len(before) - 2; k >= 0; k-- {
-		if thoseThere[before[k]] {
-			return true
-		}
-		if !whoGoes[before[k]] {
-			break
-		}
-	}
-	return false
+	return anyIn(before, thoseThere)
 }
 
 // toldOfPlace reports the words before a place to tell what has been there,
@@ -394,18 +386,14 @@ var (
 		"mosque":  `prayer-room`,
 		"hostel":  `frat-house sorority-house boarding-house guest-house`,
 	})
-	// campusCities may follow the name of a university that has several places.
+	// campusCities may follow the name of a place that others have too.
 	campusCities = canonSetOf(`bombay mumbai delhi madras chennai kanpur kharagpur roorkee guwahati hyderabad indore
 		mandi ropar patna gandhinagar jodhpur bhubaneswar varanasi tirupati palakkad dharwad jammu goa bhilai dhanbad
 		ahmedabad bangalore calcutta kolkata lucknow kozhikode shillong trichy warangal surathkal allahabad jaipur
 		nagpur pune rishikesh bhopal raipur shanghai`)
-	// thoseThere are who is at a place or goes there, and whoGoes stand between
-	// them and "at": "everyone who goes to".
+	// thoseThere are who is at a place or goes there.
 	thoseThere = canonSetOf(`everyone everybody anyone anybody someone somebody whoever people ppl students student
 		kids kid children teachers teacher professors professor staff guys girls boys men women you're youre`)
-	whoGoes = canonSetOf(`who that is are was were be 's goes go going gets get getting comes come coming walks walk
-		walking works work working studies study studying lives live living stands standing sits sitting shows show
-		turns turn attends attending there here else still left out up front inside outside`)
 	// notPlaces, straight before a gathering, make it none, besides
 	// unrealBefore: "the west bank", "the play store".
 	notPlaces = map[string]string{"first": "place", "second": "place", "third": "place", "fourth": "place",
@@ -445,8 +433,8 @@ var (
 	// undergoes, after a place picked out, say what will be done to it.
 	undergoes = canonSetOf(`is 's gets getting will 'll needs should must burns explodes`)
 	// inPlace open a place something is in or on its way to.
-	inPlace = canonSetOf(`at in inside into outside near behind to on around through across over by beside opposite past
-		towards leave leaves leaving enter enters entering`)
+	inPlace = canonSetOf(`at in inside into outside near behind to on around through across over under underneath beneath
+		by beside opposite past towards leave leaves leaving enter enters entering`)
 	// ruined say that a place itself is attacked.
 	ruined = canonSetOf(`bombed blown burned burnt shot torched`)
 	// venues are places people play and dance in, "this place" among them,

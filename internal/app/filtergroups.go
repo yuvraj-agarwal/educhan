@@ -330,11 +330,11 @@ func groupDoomed(f *scannedField, t *toldThreat) bool {
 			w := rest[i]
 			switch {
 			case placeLinks[w] && !is(w, "to"):
-				p, unreal := readPlacePhrase(w, rest[i+1:])
-				if unreal || p.kind != bombKnown {
+				p, _ := readPlacePhrase(w, rest[i+1:])
+				if p.kind != bombKnown {
 					return false
 				}
-				placed, there = true, there || struckPlace(p, unreal, rest[i+1:])
+				placed, there = true, there || struckPlace(p, rest[i+1:])
 				i += p.n
 			case comingDays[w] || is(w, "here"):
 				placed = true
