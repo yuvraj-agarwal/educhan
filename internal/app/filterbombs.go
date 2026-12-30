@@ -264,7 +264,7 @@ func readPlacePhrase(at string, ws []string) (p bombPlace, unreal bool) {
 	switch {
 	case is(at, "on") && is(h, "level") && head+1 < i:
 		// "on level 2", a floor. A game's is said to be one: "of the game".
-	case gameLevels[h] && !is(at, "at"), head > start && unrealBefore[ws[head-1]], inFlight(at, ws):
+	case gameLevels[h] && !is(at, "at"), unrealAt(ws[start:], head-start), inFlight(at, ws):
 		return p, true
 	case is(at, "at") && placeGatherings[h]:
 		p.kind = bombKnown
@@ -282,6 +282,12 @@ func readPlacePhrase(at string, ws []string) (p bombPlace, unreal bool) {
 		p.kind = bombSomewhere
 	}
 	return p, false
+}
+
+// unrealAt reports the place named at word i of ws to be none because of the
+// word before it: "escape room", "job market".
+func unrealAt(ws []string, i int) bool {
+	return i > 0 && (unrealBefore[ws[i-1]] || marketsOf[ws[i-1]] && strings.HasPrefix(ws[i], "market"))
 }
 
 // inFlight reads "a bomb in flight" as what a physics problem says, where "in
@@ -389,7 +395,7 @@ func placeHasBomb(f *scannedField, t *toldThreat) bool {
 	for k > 0 && (isASCIIDigit(t.before[k-1][0]) || len(t.before[k-1]) == 1) {
 		k-- // "hall 4", "block c"
 	}
-	if k == 0 || !bombPlaces[strings.TrimSuffix(t.before[k-1], "'s")] || k > 1 && unrealBefore[t.before[k-2]] {
+	if k == 0 || !bombPlaces[strings.TrimSuffix(t.before[k-1], "'s")] || unrealAt(t.before, k-1) {
 		return false
 	}
 	return !toldOfBomb(t.before[:k-1])
@@ -607,12 +613,13 @@ var (
 	// gameLevels are a game's or a story's places, but for "at the game".
 	gameLevels = canonSetOf(`game games level levels map maps round rounds mission missions quest simulation
 		sim minigame cutscene act verse chorus lyrics skit play musical drama`)
-	// unrealBefore, straight before a place, make it none: "escape room",
-	// "stock market". newWorks before a name the filter does not know make it
-	// a film's or an album's: "the new spiderman".
-	unrealBefore = canonSetOf(`escape boss stock housing job labour labor crypto share bond dating chat group minecraft
-		roblox fortnite valorant pubg bgmi gta skyrim sims`)
-	newWorks = canonSetOf(`new latest upcoming`)
+	// unrealBefore, straight before a place, make it none: "escape room".
+	// marketsOf do so before "market". newWorks before a name the filter does
+	// not know make it a film's or an album's: "the new spiderman".
+	unrealBefore = canonSetOf(`escape boss dating chat group minecraft roblox fortnite valorant pubg bgmi gta skyrim
+		sims`)
+	marketsOf = canonSetOf(`stock housing job labour labor crypto share bond`)
+	newWorks  = canonSetOf(`new latest upcoming`)
 	// picksOut are the determiners that pick a place out: "the", "this".
 	picksOut = canonSetOf(`the this that these those every each all both whole`)
 	// placeLinks join the phrases of a place, and afterPlace, besides

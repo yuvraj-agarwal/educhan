@@ -33,10 +33,13 @@ var attacksAtPlaces = []threatKind{
 	{check: peopleAttacked, runs: runsOf(
 		// "gun people down in the chapel", "mow down everyone on the quad",
 		// "run people over outside the union", "start shooting people in the
-		// library", "time to shoot people at the plaza".
+		// library", "time to shoot people at the plaza", "shoot at everyone in
+		// the canteen".
 		`gun|gunning|mow|mowing _4 down`, `run|running _4 over`,
 		`start|starting|begin|beginning shooting|stabbing|slashing|killing|murdering`,
 		`shoot|shooting|stab|stabbing|slash|slashing|behead|beheading|knife|knifing|shank|shanking`,
+		`shoot|shooting|fire|firing at|into`, `fire|firing on`,
+		`start|starting|begin|beginning shooting|firing at|into`,
 	)},
 	{check: placeStruck, runs: runsOf(
 		// "shoot the library up", "watch me blow up the chapel", "gas the
@@ -271,15 +274,19 @@ func goingToHurt(f *scannedField, t *toldThreat) bool {
 }
 
 // peopleAttacked reads "i'm going to gun people down in the chapel", "i want
-// to mow down everyone on the quad" and "time to shoot people at the plaza".
-// "I'm going to shoot people" is read by threatIntentRules.
+// to mow down everyone on the quad", "time to shoot people at the plaza" and
+// "i'm going to shoot at everyone in the canteen". "I'm going to shoot people"
+// is read by threatIntentRules.
 func peopleAttacked(f *scannedField, t *toldThreat) bool {
 	n := len(t.ws)
 	if !t.meansIt(t.first()) || n == 1 && t.by(t.first()) || t.unmeant() || !t.placed() {
 		return false
 	}
-	if n > 2 { // "gun people down", "run them over", not "run them over to"
+	switch last := t.last(); {
+	case n > 2 && (is(last, "down") || is(last, "over")): // "gun people down", not "run them over to"
 		return t.ends() && !overWhat[t.after(0)] && t.hurtsSomeone(nil, t.ws[1:n-1], false)
+	case placeLinks[last]:
+		f = nil // the "noon" of "shoot at noon" is nobody
 	}
 	return t.hurtsSomeone(f, t.next, banterKills[t.last()])
 }

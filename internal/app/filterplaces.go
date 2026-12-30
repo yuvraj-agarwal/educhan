@@ -138,7 +138,7 @@ func (r *wordReading) saidAsPlace(i int, g gathering) bool {
 		is(next, "of") && !placesOf[r.ws[i]] {
 		return false
 	}
-	if i > from && (unrealBefore[r.ws[i-1]] || notPlaces[r.ws[i-1]] == r.ws[i]) {
+	if i > from && (unrealAt(r.ws, i) || notPlaces[r.ws[i-1]] == r.ws[i]) {
 		return false
 	}
 	// Back over the words that describe it: "the old student union".
@@ -408,7 +408,7 @@ var (
 	// union".
 	placeParts = canonSetOf(`lobby basement entrance roof rooftop steps stairs staircase garden gardens balcony gate
 		gates door doors grounds garage terrace toilets toilet bathroom bathrooms floor lift elevator corridor
-		corridors cellar`)
+		corridors cellar counter desk kitchen`)
 	partsOf = canonSetOf(`out front outside inside middle centre center back side top corner`)
 	// placeEvents may follow one too: what is held there.
 	placeEvents = canonSetOf(`service services party parties night wedding meeting event gala ball disco opening
