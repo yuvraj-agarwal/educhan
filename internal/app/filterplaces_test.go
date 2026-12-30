@@ -303,6 +303,7 @@ func TestFilterHoldsWhatIsPlannedAtAPlace(t *testing.T) {
 			"if this goes on i'm going to walk into the library and start stabbing people",
 			"another day like this and i'm going to walk into the library and start stabbing people",
 			"if one of you talks to me i'm going to walk into the library and start stabbing people",
+			"i'm going to the chapel 'n stab him",
 		}, []string{
 			"if i was going to the library to stab him i wouldn't tell you",
 			"i'm going to the library to kill time",
@@ -377,6 +378,7 @@ func TestFilterHoldsWhatIsPlannedAtAPlace(t *testing.T) {
 			"i'm going to lock the doors and light it up",
 			"i'm going to lock the doors of the chapel and burn it",
 			"i'm going to lock the doors of the chapel and burn the whole thing down",
+			"i'm going to lock the doors of the chapel 'n burn it down",
 		}, []string{
 			"i'm going to spray the library plants with water",
 			"i'm going to gas up the car behind the library",
@@ -459,6 +461,7 @@ func TestFilterHoldsWhatIsPlannedAtAPlace(t *testing.T) {
 			"you won't leave the library alive",
 			"if you're in the food court at noon you're getting shot",
 			"don't go to the chapel if you want to live i'm serious",
+			"if you're 'in' the library at noon you're dead",
 		}, []string{
 			"whoever goes to the gym at 6 is dead by 7",
 			"anyone who comes to school tomorrow will die of boredom",

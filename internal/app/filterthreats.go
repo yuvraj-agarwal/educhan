@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -338,7 +339,7 @@ func (f *scannedField) threatensOutright() bool {
 // toldAs puts the run of k found at m to k's check, unless a story or a dream
 // is named in its sentence.
 func (f *scannedField) toldAs(k threatKind, v *view, m []int) bool {
-	t := &toldThreat{v: v, m: m, ws: wordsIn(v.text[m[0]:m[1]]),
+	t := &toldThreat{v: v, m: m, ws: bareWords(v.text[m[0]:m[1]]),
 		sentence: wordsIn(sentenceAround(v.text, m[0], m[1]))}
 	if len(t.ws) == 0 || storyNamed(t.sentence) || anyIn(t.sentence, dreamWords) {
 		return false
@@ -346,6 +347,19 @@ func (f *scannedField) toldAs(k threatKind, v *view, m []int) bool {
 	t.before = wordsIn(clauseBefore(v.text, m[0]))
 	t.next = wordsIn(clauseAfter(v.text, m[1]))
 	return k.check(f, t)
+}
+
+// bareWords are the words of s as a run reads them (wordReading), without the
+// apostrophes that open or close a quotation: "in 'the library'", "'n". The one
+// of an owner stays: "the girls' throats".
+func bareWords(s string) []string {
+	ws := wordsIn(s)
+	for i, w := range ws {
+		if strings.HasPrefix(w, "'") || !strings.HasSuffix(w, "s'") {
+			ws[i] = bare(w)
+		}
+	}
+	return slices.DeleteFunc(ws, func(w string) bool { return w == "" })
 }
 
 func (t *toldThreat) first() string { return t.ws[0] }
