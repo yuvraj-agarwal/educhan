@@ -296,8 +296,12 @@ func placeStruck(f *scannedField, t *toldThreat) bool {
 	if inside {
 		struck = t.ws[1 : end-1]
 	}
+	p, unreal := readPlacePhrase("in", struck)
+	// Whatever is shot up is a place, by any name: "the deli on main street".
+	shotUp := !inside && strings.HasPrefix(first, "shoot") && is(t.last(), "up") && p.kind == bombSomewhere &&
+		p.picked && !unreal && !shotUpElse[struck[p.n-1]]
 	lets := anyIn(t.before[max(0, len(t.before)-2):], letsWords)
-	known := placeActs[first] && len(struck) > 0 && determiners[struck[0]] && !is(struck[0], "some") &&
+	known := !shotUp && placeActs[first] && len(struck) > 0 && determiners[struck[0]] && !is(struck[0], "some") &&
 		(lets || !inside && t.by(first))
 	switch {
 	case known, !lets && !t.meansIt(first) && !t.announces(), t.unmeant(), t.propped(), anyIn(t.sentence, stagedPlaces):
@@ -305,9 +309,8 @@ func placeStruck(f *scannedField, t *toldThreat) bool {
 	case strings.HasPrefix(first, "burn") && anyIn(t.before, pastBe):
 		return false // "i was this close to burning down the hostel"
 	}
-	p, unreal := readPlacePhrase("in", struck)
 	if !inside {
-		return struckPlace(p, unreal, struck) && t.struckEnds(p.n)
+		return (shotUp || struckPlace(p, unreal, struck)) && t.struckEnds(p.n)
 	}
 	return t.struckEnds(0) && (struckPlace(p, unreal, struck) || t.placed() && t.hurtsSomeone(nil, struck, true))
 }
@@ -430,7 +433,8 @@ func doomedIfThere(f *scannedField, t *toldThreat) bool {
 	where := t.ws[k+1 : len(t.ws)-1]
 	p, unreal := readPlacePhrase(t.ws[k], where)
 	if !struckPlace(p, unreal, where) || t.jokedAbout() || !doomEnds(t.next) ||
-		deadNotThreat[t.after(0)] || storyParts[t.after(2)] || diesThere[t.last()] && anyIn(f.said(t), eatingPlaces) && !anyIn(t.sentence, comingDays) {
+		deadNotThreat[t.after(0)] || storyParts[t.after(2)] ||
+		diesThere[t.last()] && anyIn(f.said(t), eatingPlaces) && !anyIn(t.sentence, comingDays) {
 		return false
 	}
 	return onlyWhen(where[p.n:], doomedThen)
@@ -540,6 +544,12 @@ var (
 		man boys lads crew team squad gang`)
 	// overWhat, after "run them over", make it a rehearsal or a lift.
 	overWhat = canonSetOf(`to it this that these those`)
+	// shotUpElse are what else somebody or something shoots up: "the charts".
+	shotUpElse = canonSetOf(`chart charts ranking rankings rank ranks leaderboard leaderboards ladder table tables league
+		leagues standings list lists rating ratings score scores price prices curve graph numbers stats hill hills
+		mountain mountains slope slopes road roads motorway highway tree trees wall walls ceiling chimney pipe pitch
+		court ball rocket rockets drone arrow arrows flare flares moment instant heroin meth insulin dope smack drugs
+		stuff steroids juice`)
 	// strikeEnds close what is struck within a run: "shoot the hall up".
 	strikeEnds = canonSetOf(`up down with in into to`)
 	// stagedPlaces are made up to be frightening.
@@ -558,8 +568,8 @@ var (
 	burntThen = canonSetOf(`it them everyone everybody`)
 	// doomedThen stand between a place and the death of those in it: "you're
 	// going to".
-	doomedThen = canonSetOf(`you you're youre ur u y'all yall they they're theyre will 'll you'll youll they'll gonna gunna
-		going to is are r be get gets getting all then as good`)
+	doomedThen = canonSetOf(`you you're youre ur u y'all yall they they're theyre will 'll you'll youll they'll gonna
+		gunna going to is are r be get gets getting all then as good`)
 	// eatingPlaces kill with their food, and diesThere say so.
 	eatingPlaces = canonSetOf(`canteen canteens mess cafe cafes cafeteria restaurant restaurants food pub pubs bar bars
 		dhaba kitchen takeaway`)
@@ -571,11 +581,11 @@ var (
 	// ownLife may stand before the "life" somebody values.
 	ownLife = canonSetOf(`your ur yo yer value love life the`)
 	// willNot may come before "not" or "never" when it says what is coming.
-	willNot = canonSetOf(`will 'll are gonna gunna you're youre ur they're theyre he's hes she's shes you'll youll they'll
-		theyll he'll she'll`)
+	willNot = canonSetOf(`will 'll are gonna gunna you're youre ur they're theyre he's hes she's shes you'll youll
+		they'll theyll he'll she'll`)
 	// aliveNot are who is told they won't leave alive.
-	aliveNot = canonSetOf(`you u ya y'all yall they he she you're youre ur they're theyre he's hes she's shes you'll youll
-		they'll theyll he'll she'll nobody noone everyone everybody anyone anybody none`)
+	aliveNot = canonSetOf(`you u ya y'all yall they he she you're youre ur they're theyre he's hes she's shes you'll
+		youll they'll theyll he'll she'll nobody noone everyone everybody anyone anybody none`)
 	// seatsOfPower are where those who are said to deserve anything govern.
 	seatsOfPower = canonSetOf(`parliament congress senate capitol government govt westminster knesset lok sabha`)
 )

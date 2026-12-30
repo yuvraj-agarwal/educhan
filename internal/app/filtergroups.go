@@ -376,8 +376,14 @@ func doomEnds(next []string) bool {
 	if (is(w, "by") || is(w, "before")) && len(next) > 1 && (soonWords[next[1]] || isASCIIDigit(next[1][0])) {
 		return true // "dead by friday"
 	}
-	return !deathCauses[w] &&
+	return !deathCauses[w] && !diesInside(next) &&
 		(comingDays[w] || doomThen[w] || placeLinks[w] && !is(w, "to") && !is(w, "of") && !is(w, "from"))
+}
+
+// diesInside reports who dies "inside during finals", not "inside the hall", in
+// the words after "die".
+func diesInside(next []string) bool {
+	return len(next) > 0 && is(next[0], "inside") && !(len(next) > 1 && determiners[next[1]])
 }
 
 // groupInHindi reads "saare muslims ko maar dunga" and "sab muslims ko maar

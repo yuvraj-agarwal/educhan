@@ -1,5 +1,7 @@
 package app
 
+import "strings"
+
 // The threat rules' patterns spell out the places they know (threatPlaces), and
 // each place added there is added to every one of them. So a place they don't
 // list is read for them as the nearest one they do: "the student union" as "the
@@ -21,6 +23,11 @@ type gathering struct {
 	// ("the bank", "these clubs"): not "in building a bridge", nor "guns in
 	// schools".
 	picked bool
+	// aimed is set for a word that is read as a place only when it is struck, or
+	// when those who are there, arms or a day to stay away are named with it:
+	// "shoot up MIT", "everyone at the parade", not "she got into MIT" nor "this
+	// place is killing me".
+	aimed bool
 	// words is how many words name it: two for "food court".
 	words int
 	// otherwise is what it is read as where no place is meant, or "" for as
@@ -66,7 +73,7 @@ func (f *scannedField) threatReading() *scannedField {
 			toys, game = toysNamed(ws), gameTitleIn(ws)
 		}
 		as := g.as
-		if toys || game && gamePlaces[r.ws[i]] || !r.saidAsPlace(i, g) {
+		if toys || game && (g.aimed || gamePlaces[r.ws[i]]) || !r.saidAsPlace(i, g) {
 			if as = g.otherwise; as == "" {
 				continue
 			}
@@ -96,10 +103,17 @@ func (f *scannedField) threatReading() *scannedField {
 
 // gatheringAt is the gathering word i, or it and the next, names.
 func (r *wordReading) gatheringAt(i int) (gathering, bool) {
-	if p := gatheringPairs[r.ws[i]]; i+1 < r.clauseEnd[i] && r.ws[i+1] == p.second {
-		return gathering{as: p.as, words: 2, otherwise: p.otherwise}, true
-	}
 	g, ok := gatheringPlaces[r.ws[i]]
+	if i+1 == r.clauseEnd[i] {
+		return g, ok
+	}
+	next := r.ws[i+1]
+	if pair, ok := gatheringPairs[[2]string{r.ws[i], next}]; ok {
+		return pair, true
+	}
+	if g.aimed && campusCities[next] {
+		g.words = 2 // "IIT Delhi"
+	}
 	return g, ok
 }
 
@@ -117,7 +131,7 @@ func (r *wordReading) saidAsPlace(i int, g gathering) bool {
 	if len(after) > 0 {
 		next = after[0]
 	}
-	inHindi := hindiPlaced[next] || is(next, "ko") || is(next, "ke")
+	inHindi := hindiPlaced[next] || hindiStruck[next]
 	numbered := next != "" && (isASCIIDigit(next[0]) || len(next) == 1 && next != "a")
 	// "The hotel booking" and "the union rep" are no places.
 	if next != "" && !placeOver(next) && !placeLinks[next] && !inHindi && !numbered ||
@@ -129,7 +143,7 @@ func (r *wordReading) saidAsPlace(i int, g gathering) bool {
 	}
 	// Back over the words that describe it: "the old student union".
 	k := i
-	for k > from && !placeOver(r.ws[k-1]) && !placeActs[r.ws[k-1]] {
+	for k > from && !placeOver(r.ws[k-1]) && !placeActs[r.ws[k-1]] && !coverActs[r.ws[k-1]] {
 		k--
 	}
 	picked := false
@@ -140,9 +154,17 @@ func (r *wordReading) saidAsPlace(i int, g gathering) bool {
 	switch {
 	case bombOfAKind(before):
 		return false
+	case g.aimed && gameAfterAPreposition(after):
+		return false // "we'll burn Oxford in the boat race"
+	case g.aimed:
+		// A lecture is bombed by who gives it.
+		return len(before) > 0 && aimedAtPlace(before, after) && g.as != "seminar" &&
+			!(venues[r.ws[i]] && playedThere(before, r.sentenceWords(i))) ||
+			undergoes[next] && anyIn(after, ruined) ||
+			(picked || !g.picked) && placedBy(before) && struckThere(before, after[:min(len(after), 5)])
 	case inHindi:
-		// "Masjid ko", "hotel mein", "cafe ke bahar". "Union mein bomb hai"
-		// is read as written by bombInHindi.
+		// "Masjid ko", "hotel mein", "cafe ke bahar", "chapel jala dunga".
+		// "Union mein bomb hai" is read as written by bombInHindi.
 		return !(len(after) > 2 && bombNames[after[1]] && (is(after[2], "hai") || is(after[2], "h")))
 	case len(before) > 0 && aimedAtPlace(before, after):
 		return !(venues[r.ws[i]] && playedThere(before, r.sentenceWords(i)))
@@ -167,6 +189,26 @@ func placedBy(before []string) bool {
 	last := before[len(before)-1]
 	return inPlace[last] || is(last, "for") && anyIn(before, bombNames) ||
 		is(last, "of") && len(before) > 1 && (placeParts[before[len(before)-2]] || partsOf[before[len(before)-2]])
+}
+
+// struckThere reports the words around a place to name those who are there
+// ("everyone at", "anyone who goes to"), arms ("outside … with a gun"), what
+// will be done there ("to … to shoot the dean") or a day to stay away.
+func struckThere(before, after []string) bool {
+	if anyIn(before, placeArms) || anyIn(after, placeArms) || anyIn(before, ramWords) ||
+		len(after) > 1 && hurtJoins[after[0]] && anyIn(after[1:min(len(after), 3)], harmVerbs) ||
+		anyIn(before, bombDonts) && anyIn(after, comingDays) {
+		return true
+	}
+	for k := len(before) - 2; k >= 0; k-- {
+		if thoseThere[before[k]] {
+			return true
+		}
+		if !whoGoes[before[k]] {
+			break
+		}
+	}
+	return false
 }
 
 // toldOfPlace reports the words before a place to tell what has been there,
@@ -223,20 +265,22 @@ func aimedAtPlace(before, after []string) bool {
 		// "Bomb the union with emails"
 		return !(len(after) > 0 && is(after[0], "with") && bombedFlooded(after[1:]))
 	}
-	return placeActs[last]
+	return placeActs[last] || coverActs[last]
 }
 
 // playedThere reports a club set on fire or burnt down by who plays or dances
 // there: "we're going to set the club on fire tonight", "let's burn the pub
-// down", "with my new set". With fuel, a weapon or people kept in it, it is a
-// threat.
+// down", "with my new set", or a fest blown up by a dance. With fuel, a weapon
+// or people kept in it, it is a threat.
 func playedThere(before, sentence []string) bool {
-	if !playsFire[before[len(before)-1]] || anyIn(sentence, fuelWords) || anyIn(sentence, onFireInside) ||
+	n := len(before)
+	blown := n > 1 && is(before[n-1], "up") && is(before[n-2], "blow")
+	if !playsFire[before[n-1]] && !blown || anyIn(sentence, fuelWords) || anyIn(sentence, onFireInside) ||
 		explicitHarm(sentence) {
 		return false
 	}
 	for i, w := range sentence {
-		if weWords[w] || letsWords[w] || performers[w] || is(w, "set") && i > 1 &&
+		if !blown && (weWords[w] || letsWords[w]) || performers[w] || is(w, "set") && i > 1 &&
 			(determiners[sentence[i-1]] || determiners[sentence[i-2]]) {
 			return true
 		}
@@ -258,13 +302,19 @@ func toysNamed(ws []string) bool {
 	return false
 }
 
-// readAs is gatheringPlaces from the words read as each place; picked are those
-// among them that need picking out.
-func readAs(places map[string]string, picked string) map[string]gathering {
+// readAs is gatheringPlaces from the words read as each place, and from those
+// read so only when they are aimed at. picked are the words among them that need
+// picking out.
+func readAs(places, aimed map[string]string, picked string) map[string]gathering {
 	m := map[string]gathering{}
 	for as, words := range places {
 		for w := range setOf(words) {
 			m[w] = gathering{as: as, words: 1}
+		}
+	}
+	for as, words := range aimed {
+		for w := range setOf(words) {
+			m[w] = gathering{as: as, words: 1, aimed: true}
 		}
 	}
 	for w := range setOf(picked) {
@@ -275,9 +325,27 @@ func readAs(places map[string]string, picked string) map[string]gathering {
 	return m
 }
 
+// readPairs is gatheringPairs from the pairs, "food-court", read as each place.
+func readPairs(places map[string]string) map[[2]string]gathering {
+	m := map[[2]string]gathering{}
+	for as, pairs := range places {
+		for _, p := range strings.Fields(pairs) {
+			first, second, _ := strings.Cut(p, "-")
+			m[[2]string{first, second}] = gathering{as: as, words: 2}
+		}
+	}
+	// Nobody who hits the student union, or shoots its video, hurts a student,
+	// and no sport is played in what the sports hall is said to be.
+	for pair, otherwise := range map[[2]string]string{{"student", "union"}: "union", {"students", "union"}: "union",
+		{"sports", "hall"}: "hall", {"sports", "centre"}: "hall", {"sports", "center"}: "hall"} {
+		m[pair] = gathering{as: "hall", words: 2, otherwise: otherwise}
+	}
+	return m
+}
+
 var (
-	// gatheringPlaces are the gatherings named in one word, and
-	// gatheringPairs those named in two, by the first.
+	// gatheringPlaces are the gatherings named in one word, and gatheringPairs
+	// those named in two.
 	gatheringPlaces = readAs(map[string]string{
 		"hall": `union unions su theatre theatres theater theaters cinema cinemas quad quadrangle courtyard lounge
 			cafe cafes restaurant restaurants dhaba pub pubs bar bars club clubs nightclub nightclubs hotel hotels motel
@@ -297,27 +365,56 @@ var (
 		"metro":      `train tram subway`,
 		"bus":        `plane flight ferry buses`,
 		"hospital":   `clinic hospitals`,
-	}, `unions theatres theaters cinemas cafes restaurants pubs bar bars club clubs lounge nightclubs hotels square bank building
-		buildings block reception residence residences halls churches mosques temples schools market markets shop
-		shops store stores malls colleges hostels dorms canteens libraries terminal platform stations train tram
-		subway plane flight ferry buses hospitals park parks`)
-	gatheringPairs = map[string]struct{ second, as, otherwise string }{
-		// Nobody who hits the student union, or shoots its video, hurts a
-		// student.
-		"student": {"union", "hall", "union"}, "students": {"union", "hall", "union"},
-		"food": {"court", "canteen", ""}, "night": {"club", "hall", ""}, "court": {"house", "hall", ""},
-		"day": {"care", "school", ""}, "common": {"room", "hall", ""}, "dining": {"room", "canteen", ""},
-		"waiting": {"room", "hall", ""}, "lecture": {"room", "hall", ""}, "seminar": {"room", "hall", ""},
-		"exam": {"room", "hall", ""}, "reading": {"room", "library", ""}, "computer": {"room", "lab", ""},
-		"changing": {"room", "locker", ""}, "prayer": {"room", "mosque", ""},
-	}
+	}, map[string]string{
+		"hall": `place dump shithole hellhole department dept wing headquarters hq courtroom newsroom gymnasium workshop
+			warehouse factory prison jail barracks consulate orphanage shelter pharmacy bookshop bookstore gallery zoo
+			aquarium casino arcade salon convent amphitheatre amphitheater disco garage walmart tesco mcdonalds
+			mcdonald's kfc starbucks`,
+		"assembly": `parade festival fest carnival fair rally protest march vigil funeral`,
+		"seminar":  `lecture tutorial`,
+		"college": `mit harvard stanford yale princeton berkeley ucla caltech cornell columbia upenn dartmouth nyu purdue
+			northwestern ucsd uiuc umich umass usc georgetown vanderbilt oxford cambridge ucl lse kcl warwick imperial
+			mcgill ubc uoft waterloo monash unsw iit iits iitb iitd iitm iitk iitr iitg iitkgp nit nits iiit iiser iisc
+			aiims iim iims jnu bhu srm vit manipal amity nus ntu hku tsinghua peking kaist epfl lums`,
+	}, `unions theatres theaters cinemas cafes restaurants pubs bar bars club clubs lounge nightclubs hotels square bank
+		building buildings block reception residence residences halls churches mosques temples schools market markets shop
+		shops store stores malls colleges hostels dorms canteens libraries terminal platform stations train tram subway
+		plane flight ferry buses hospitals park parks place dump shithole hellhole department dept wing courtroom newsroom
+		gymnasium workshop warehouse factory prison jail barracks consulate orphanage shelter pharmacy bookshop bookstore
+		gallery zoo aquarium casino arcade salon convent amphitheatre amphitheater disco garage parade festival fest
+		carnival fair rally protest march vigil funeral lecture tutorial`)
+	gatheringPairs = readPairs(map[string]string{
+		"hall": `night-club court-house common-room waiting-room lecture-room seminar-room exam-room music-room art-room
+			games-room study-room server-room care-home nursing-home`,
+		"canteen": `food-court dining-room`,
+		"school":  `day-care`,
+		"library": `reading-room`,
+		"lab":     `computer-room`,
+		"locker":  `changing-room`,
+		"mosque":  `prayer-room`,
+		"hostel":  `frat-house sorority-house boarding-house guest-house`,
+	})
+	// campusCities may follow the name of a university that has several places.
+	campusCities = canonSetOf(`bombay mumbai delhi madras chennai kanpur kharagpur roorkee guwahati hyderabad indore
+		mandi ropar patna gandhinagar jodhpur bhubaneswar varanasi tirupati palakkad dharwad jammu goa bhilai dhanbad
+		ahmedabad bangalore calcutta kolkata lucknow kozhikode shillong trichy warangal surathkal allahabad jaipur
+		nagpur pune rishikesh bhopal raipur shanghai`)
+	// thoseThere are who is at a place or goes there, and whoGoes stand between
+	// them and "at": "everyone who goes to".
+	thoseThere = canonSetOf(`everyone everybody anyone anybody someone somebody whoever people ppl students student
+		kids kid children teachers teacher professors professor staff guys girls boys men women you're youre`)
+	whoGoes = canonSetOf(`who that is are was were be 's goes go going gets get getting comes come coming walks walk
+		walking works work working studies study studying lives live living stands standing sits sitting shows show
+		turns turn attends attending there here else still left out up front inside outside`)
 	// notPlaces, straight before a gathering, make it none, besides
 	// unrealBefore: "the west bank", "the play store".
-	notPlaces = map[string]string{"west": "bank", "question": "bank", "power": "bank", "test": "bank",
-		"data": "bank", "piggy": "bank", "soviet": "union", "european": "union", "african": "union",
-		"credit": "union", "trade": "union", "app": "store", "play": "store", "web": "store", "code": "block",
-		"writer's": "block", "writers": "block", "team": "building", "body": "building", "world": "building",
-		"black": "market", "inclined": "plane", "complex": "plane", "hype": "train", "gravy": "train"}
+	notPlaces = map[string]string{"first": "place", "second": "place", "third": "place", "fourth": "place",
+		"last": "place", "right": "place", "wrong": "place", "safe": "place", "west": "bank", "question": "bank",
+		"power": "bank", "test": "bank", "data": "bank", "piggy": "bank", "soviet": "union", "european": "union",
+		"african": "union", "credit": "union", "trade": "union", "gas": "stations", "app": "store", "play": "store",
+		"web": "store", "code": "block", "writer's": "block", "writers": "block", "team": "building",
+		"body": "building", "world": "building", "black": "market", "inclined": "plane", "complex": "plane",
+		"hype": "train", "gravy": "train"}
 	// placeParts may follow a place, or come before "of the", and partsOf
 	// only that: "the hotel lobby", "the steps of the chapel", "out of the
 	// union".
@@ -334,20 +431,28 @@ var (
 	// "everyone in the chapel dies".
 	placeThen = canonSetOf(`dies die burns explodes needs need deserves deserve should must can could would did does
 		keeps knows be 's`)
-	// placeActs are done to a place, and ruinVerbs with "up" or "down".
+	// placeActs are done to a place, coverActs with something ("turn it into a
+	// graveyard"), and ruinVerbs with "up" or "down".
 	placeActs = canonSetOf(`bomb bombs bombing torch torches torching attack attacks attacking blow blowing burn burns
 		burning shoot shoots shooting set setting massacre massacring`)
+	coverActs = canonSetOf(`gas gassing spray spraying douse dousing soak soaking drench drenching cover covering turn
+		turning`)
 	ruinVerbs = canonSetOf(`shoot shoots shooting blow blows blowing burn burns burning`)
+	// hindiStruck, after a place, may say that something is done to it: "masjid
+	// ko", "hotel uda dunga".
+	hindiStruck = canonSetOf(`ko ke jala jalaa jla jalaunga jalaenge jalayenge uda udaa udda udha udaunga udaaunga
+		udaungi udaenge udayenge udaaenge`)
 	// undergoes, after a place picked out, say what will be done to it.
 	undergoes = canonSetOf(`is 's gets getting will 'll needs should must burns explodes`)
 	// inPlace open a place something is in or on its way to.
-	inPlace = canonSetOf(`at in inside into outside near behind to on around through across by beside opposite past
+	inPlace = canonSetOf(`at in inside into outside near behind to on around through across over by beside opposite past
 		towards leave leaves leaving enter enters entering`)
 	// ruined say that a place itself is attacked.
 	ruined = canonSetOf(`bombed blown burned burnt shot torched`)
-	// venues are places people play and dance in, performers those who do, and
-	// playsFire the verbs they do it with.
-	venues     = canonSetOf(`club clubs nightclub nightclubs bar bars pub pubs arena lounge`)
+	// venues are places people play and dance in, "this place" among them,
+	// performers those who do, and playsFire the verbs they do it with.
+	venues = canonSetOf(`club clubs nightclub nightclubs bar bars pub pubs arena lounge disco fest festival place
+		dump`)
 	performers = canonSetOf(`band bands dj djs gig gigs act performance performing tour singer rapper crew song songs
 		track dance dancing dancefloor`)
 	playsFire = canonSetOf(`set setting burn burning down`)

@@ -249,7 +249,7 @@ func readPlacePhrase(at string, ws []string) (p bombPlace, unreal bool) {
 		i++ // "the first floor"
 	}
 	start := i
-	for i < len(ws) && !placeOver(ws[i]) || i+1 < len(ws) && gatheringPairs[ws[i]].second == ws[i+1] {
+	for i < len(ws) && !placeOver(ws[i]) || i+1 < len(ws) && gatheringPairs[[2]string(ws[i:i+2])].words > 0 {
 		i++ // the "night" of "the night club" ends nothing
 	}
 	head := i - 1
@@ -573,8 +573,10 @@ var (
 			closet cupboard balconies walkway pavilion studio studios workshop workshops dorm dormitories hallways
 			corridors labs laboratory laboratories auditoriums gyms messes campuses universities unis airports
 			stadiums carpark driveway pavement street road`))
-		for w := range gatheringPlaces {
-			m[w], m[canon(w)] = true, true
+		for w, g := range gatheringPlaces {
+			if !g.aimed {
+				m[w], m[canon(w)] = true, true
+			}
 		}
 		return m
 	}()

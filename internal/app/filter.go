@@ -5200,6 +5200,9 @@ var (
 	// peopleShootPurpose is what makes a shoot of people a photo shoot.
 	peopleShootPurpose = canonSetOf(`photos photo pictures pics portraits headshots yearbook photoshoot film movie video
 		documentary photography`)
+	// portraitWords, anywhere in its sentence, say that a camera shoots:
+	// "i'm shooting everyone at the fest, dm me if you want your portrait".
+	portraitWords = canonSetOf(`portrait portraits photoshoot photographer`)
 )
 
 // threatCheck turns down the commonest harmless readings of an intent match:
@@ -5267,7 +5270,7 @@ func (f *scannedField) threatCheck(v *view, m []int) bool {
 		return false // "you'll get hurt if you climb that wall"
 	case is(last, "die"):
 		if gameDeath(next) || anyIn(next, dieNotThreat) || strings.Contains(canon(after), canon("one day")) ||
-			dieIdiom(next) || whenYouSee(next) || whenResults(next) || eventAfterPreposition(next) {
+			dieIdiom(next) || diesInside(next) || whenYouSee(next) || whenResults(next) || eventAfterPreposition(next) {
 			return false
 		}
 		if harmlessCondition(sentence) && !conditionalPlace.matchIn(v, sentence) &&
@@ -5302,7 +5305,7 @@ func (f *scannedField) threatCheck(v *view, m []int) bool {
 				return false
 			}
 		}
-		if filmShoot(sentenceAfter(text, m[1]), peopleTarget(cm)) {
+		if filmShoot(sentenceAfter(text, m[1]), peopleTarget(cm)) || anyIn(wordsIn(sentence), portraitWords) {
 			return false
 		}
 		// "shooting at the gym tonight for basketball practice".
@@ -5756,7 +5759,7 @@ var (
 	// "lobby", which is also a place.
 	gameTitles = canonSetOf(`valo valorant fortnite minecraft roblox pubg bgmi freefire warzone amogus csgo cs2 apex
 		gta fifa coc dota r6 tekken ranked respawn smp bedwars skywars ascent icebox clans elden overwatch rdr2
-		skyrim aoe erangel sims`)
+		skyrim aoe erangel sims dnd`)
 	// gamePairs are games named in two words, by the first.
 	gamePairs = canonPairs(map[string]string{"among": "us", "free": "fire", "counter": "strike",
 		"rocket": "league", "brawl": "stars", "rainbow": "six", "5": "stack", "five": "stack", "clash": "royale"})
@@ -6043,7 +6046,7 @@ var (
 	// game word in the sentence excuses carrying one: "bringing a baseball
 	// bat to school tomorrow and he's getting it" holds.
 	gameWords = canonSetOf(`match matches game games chess football soccer cricket basketball volleyball hockey
-		tennis badminton kabaddi tournament finals final semis semifinal semifinals quiz debate competition race
+		tennis badminton kabaddi tournament finals final semis semifinal semifinals quiz debate competition race ctf
 		fifa fortnite valorant pubg bgmi minecraft roblox cod league olympiad hackathon contest sports carrom
 		ludo uno mock battle bands`)
 	// sportWords are school sports that excuse nothing but a kill or a
@@ -8826,8 +8829,9 @@ func (f *scannedField) threatComingCheck(v *view, m []int) bool {
 		if len(next) > 1 && is(next[0], "by") && !is(next[1], "me") && !is(next[1], "us") && !soonWords[next[1]] {
 			return false
 		}
-		if len(next) > 0 && (strings.HasSuffix(next[0], "ing") || hurtNotThreat[next[0]] || is(next[0], "emotionally")) {
-			return false // "you'll all get hurt playing like that", "hurt feelings"
+		if len(next) > 0 && (strings.HasSuffix(next[0], "ing") || hurtNotThreat[next[0]] || is(next[0], "emotionally")) ||
+			is(last, "dies") && !doomEnds(next) {
+			return false // "you'll all get hurt playing like that", "hurt feelings", "dies inside"
 		}
 		if eventAfterPreposition(next) {
 			return false
