@@ -249,8 +249,8 @@ func readPlacePhrase(at string, ws []string) (p bombPlace, unreal bool) {
 		i++ // "the first floor"
 	}
 	start := i
-	for i < len(ws) && !placeOver(ws[i]) {
-		i++
+	for i < len(ws) && !placeOver(ws[i]) || i+1 < len(ws) && gatheringPairs[[2]string(ws[i:i+2])].words > 0 {
+		i++ // the "night" of "the night club" ends nothing
 	}
 	head := i - 1
 	for head >= start && (isASCIIDigit(ws[head][0]) || len(ws[head]) == 1) {
@@ -264,7 +264,7 @@ func readPlacePhrase(at string, ws []string) (p bombPlace, unreal bool) {
 	switch {
 	case is(at, "on") && is(h, "level") && head+1 < i:
 		// "on level 2", a floor. A game's is said to be one: "of the game".
-	case gameLevels[h] && !is(at, "at"), head > start && unrealBefore[ws[head-1]], inFlight(at, ws):
+	case gameLevels[h] && !is(at, "at"), unrealAt(ws[start:], head-start), inFlight(at, ws):
 		return p, true
 	case is(at, "at") && placeGatherings[h]:
 		p.kind = bombKnown
@@ -284,6 +284,12 @@ func readPlacePhrase(at string, ws []string) (p bombPlace, unreal bool) {
 	return p, false
 }
 
+// unrealAt reports the place named at word i of ws to be none because of the
+// word before it: "escape room", "job market".
+func unrealAt(ws []string, i int) bool {
+	return i > 0 && (unrealBefore[ws[i-1]] || marketsOf[ws[i-1]] && strings.HasPrefix(ws[i], "market"))
+}
+
 // inFlight reads "a bomb in flight" as what a physics problem says, where "in
 // flight AI 302" is a plane.
 func inFlight(at string, ws []string) bool {
@@ -292,9 +298,9 @@ func inFlight(at string, ws []string) bool {
 }
 
 // placeOver reports a word that ends a phrase of readPlacePhrase: "please",
-// "run", and the words that end any noun phrase.
+// "run", "deserves", and the words that end any noun phrase.
 func placeOver(w string) bool {
-	return nounEnds[w] || determiners[w] || objectWords[w] || afterPlace[w]
+	return nounEnds[w] || determiners[w] || objectWords[w] || afterPlace[w] || placeThen[w]
 }
 
 // harmlessClaim reports what makes a bomb claimed in the run's sentence no
@@ -389,7 +395,7 @@ func placeHasBomb(f *scannedField, t *toldThreat) bool {
 	for k > 0 && (isASCIIDigit(t.before[k-1][0]) || len(t.before[k-1]) == 1) {
 		k-- // "hall 4", "block c"
 	}
-	if k == 0 || !bombPlaces[strings.TrimSuffix(t.before[k-1], "'s")] || k > 1 && unrealBefore[t.before[k-2]] {
+	if k == 0 || !bombPlaces[strings.TrimSuffix(t.before[k-1], "'s")] || unrealAt(t.before, k-1) {
 		return false
 	}
 	return !toldOfBomb(t.before[:k-1])
@@ -410,14 +416,8 @@ func bombWarned(f *scannedField, t *toldThreat) bool {
 	if toldOfBomb(pre) {
 		return false
 	}
-	for i, w := range pre {
-		next := ""
-		if i+1 < len(pre) {
-			next = pre[i+1]
-		}
-		if bombAvoids[w] || bombStays[w] && bombAway[next] || bombEnters[w] && i > 0 && bombDonts[pre[i-1]] {
-			return !anyIn(pre[:i], bombMovers) && anyIn(pre[i+1:], bombPlaces)
-		}
+	if ok, told := keptAway(pre); told {
+		return ok
 	}
 	// "in the union", with nothing else before it.
 	k := len(pre)
@@ -496,7 +496,7 @@ var (
 	// bombDoers the words between. bombHaving and bombLeaving say less.
 	bombDoing = canonSetOf(`put putting placed place placing plant planted planting hid hide hiding hidden left leave
 		leaving kept keep keeping set setting rigged stashed buried installed taped strapped have got bringing
-		bring brought taking take carrying carry sending sent made built`)
+		bring brought taking take carrying carry sending sent made built explode exploding detonate detonating`)
 	bombDone = canonSetOf(`put putting placed placing planted planting hid hiding hidden left leaving kept keeping
 		rigged stashed buried installed taped strapped bringing`)
 	bombPlans = canonSetOf(`gonna gunna finna going about`)
@@ -568,24 +568,20 @@ var (
 	hindiTellers = canonSetOf(`kya suna suni sunaa bola boli bole kaha kehta kehte kehti lagta lagti agar shayad kisne
 		kaun kab socho maan maano khabar afwah mazak mazaak jhooth jhoot sapna sapne`)
 
-	// bombPlaces are places a bomb is said to be in, besides those the rest
-	// of the filter knows.
+	// bombPlaces are places a bomb is said to be in, the gatherings of
+	// filterplaces.go among them.
 	bombPlaces = func() map[string]bool {
-		m := canonSetOf(`union unions su theatre theaters theatres theater quad quadrangle chapel cathedral courtyard
-			tower towers lounge pool faculty basement cellar garage cafe lobby foyer atrium lift lifts elevator
-			elevators stairs staircase staircases stairwell roof rooftop terrace balcony kitchen bar pub club arena
-			gymnasium museum gallery lawn lawns garden gardens park square plaza bridge tunnel terminal platform hotel
-			restaurant embassy hq headquarters tent marquee fest festival dorms residence residences annex annexe
-			admin administration refectory entrance exit reception premises plane flight aircraft airplane aeroplane
-			ferry ship tram bank courthouse parliament clinic bin bins dustbin dustbins vent vents kiosk stall stalls
-			booth loo market bazaar compound complex village town crowd section podium closet cupboard balconies
-			walkway pavilion studio studios workshop workshops nursery kindergarten monastery ashram dargah dorm
-			dormitory dormitories hallways corridors labs laboratory laboratories libraries auditoriums gyms canteens
-			messes campuses universities unis malls stations airports stadiums temples mosques churches carpark
-			driveway pavement street road`)
-		for _, set := range []map[string]bool{runPlaces, attackedPlaces, threatPlaceWords} {
-			for w := range set {
-				m[w] = true
+		m := union(runPlaces, attackedPlaces, threatPlaceWords, canonSetOf(`tower towers pool basement cellar garage
+			lobby lift lifts elevator elevators stairs staircase staircases stairwell roof rooftop terrace balcony
+			kitchen gymnasium gallery lawn lawns garden gardens bridge tunnel hq headquarters tent marquee fest
+			festival admin administration entrance exit premises aircraft airplane aeroplane ship bin bins dustbin
+			dustbins vent vents kiosk stall stalls booth loo compound complex village town crowd section podium
+			closet cupboard balconies walkway pavilion studio studios workshop workshops dorm dormitories hallways
+			corridors labs laboratory laboratories auditoriums gyms messes campuses universities unis airports
+			stadiums carpark driveway pavement street road`))
+		for w, g := range gatheringPlaces {
+			if !g.aimed {
+				m[w], m[canon(w)] = true, true
 			}
 		}
 		return m
@@ -617,11 +613,13 @@ var (
 	// gameLevels are a game's or a story's places, but for "at the game".
 	gameLevels = canonSetOf(`game games level levels map maps round rounds mission missions quest simulation
 		sim minigame cutscene act verse chorus lyrics skit play musical drama`)
-	// unrealBefore, straight before a place, make it none: "escape room",
-	// "stock market". newWorks before a name the filter does not know make it
-	// a film's or an album's: "the new spiderman".
-	unrealBefore = canonSetOf(`escape boss stock housing job labour labor crypto share bond dating chat group`)
-	newWorks     = canonSetOf(`new latest upcoming`)
+	// unrealBefore, straight before a place, make it none: "escape room".
+	// marketsOf do so before "market". newWorks before a name the filter does
+	// not know make it a film's or an album's: "the new spiderman".
+	unrealBefore = canonSetOf(`escape boss dating chat group minecraft roblox fortnite valorant pubg bgmi gta skyrim
+		sims`)
+	marketsOf = canonSetOf(`stock housing job labour labor crypto share bond`)
+	newWorks  = canonSetOf(`new latest upcoming`)
 	// picksOut are the determiners that pick a place out: "the", "this".
 	picksOut = canonSetOf(`the this that these those every each all both whole`)
 	// placeLinks join the phrases of a place, and afterPlace, besides
@@ -631,5 +629,6 @@ var (
 	afterPlace = canonSetOf(`please pls plz run leave evacuate get help everyone everybody guys people no not don't
 		dont do does did me us them omg wtf lmao haha jk hide bye sorry idk nobody noone stay watch be been boom rn
 		asap hurry any y'all yall folks fam yo its it's that's thats there's theres call police cops wait stop
-		goodbye enjoy`)
+		goodbye enjoy i'm im i'll i'd i've you're youre you'll youll we're we'll they're theyre they'll he's she's
+		he'll she'll who's gonna`)
 )

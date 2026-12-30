@@ -3772,6 +3772,13 @@ func TestFilterCostIsBounded(t *testing.T) {
 		"liked and likened":   rep("is it weird that i like a 14 year old like a 10 year old im 16 "),
 		"nudes of the poster": rep("who has nudes of me im 14 "),
 		"called to a kill":    rep("who wants to kill them on saturday "),
+		// Threats read with a place: the words the most runs begin with or
+		// end in, and places with nothing said of them, each read as one.
+		"stabbed nobody":  rep("stab "),
+		"off to stab":     rep("to to stab "),
+		"shot up":         rep("shoot the hall up "),
+		"everyone doomed": rep("everyone in the hall dead "),
+		"places":          rep("in the student union in the chapel in the food court with a "),
 		// An address spelled out after a line of the letter its name is
 		// made of, quoted forty letters long, so that nearly every letter
 		// before it starts a copy of the quote, and the copy refused is
@@ -3810,6 +3817,47 @@ func TestFilterCostIsBounded(t *testing.T) {
 	// above hold of nothing.
 	if full, size, _ := cost(bodies["words"](maxBodyLen)); full < size {
 		t.Errorf("%d steps counted for %d bytes of words", full, size)
+	}
+}
+
+// TestFilterReadsItsSlowestPostsQuickly holds the time a check takes, which
+// TestFilterCostIsBounded cannot see: that counts the searches' steps and
+// charges each check found a flat price, so a check that read the whole post
+// for every word in it would leave the count as it was. These are the slowest
+// full-length posts that a search through the rules' own words found. Checking
+// one took from 100 to 700 times as long as reading its words once, with the
+// race detector or without it and on a busy machine or an idle one.
+func TestFilterReadsItsSlowestPostsQuickly(t *testing.T) {
+	const most = 1500
+	quickest := func(do func()) time.Duration {
+		best := time.Hour
+		for range 5 {
+			start := time.Now()
+			do()
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	for _, unit := range []string{
+		"knife ", "a knife ", "stab ", "gas ", "to to stab ", "throw a bomb at ", "shoot the hall up ",
+		"everyone in the hall dead ", "i'm going to the chapel to shoot ",
+	} {
+		body := strings.Repeat(unit, maxBodyLen/len(unit))
+		arms := 0
+		once := quickest(func() {
+			for range 10 {
+				for _, w := range wordsIn(body) {
+					if placeArms[w] {
+						arms++
+					}
+				}
+			}
+		}) / 10
+		whole := quickest(func() { checkContent(contentInput{Body: body}, true) })
+		if whole > most*once {
+			t.Errorf("%q over and over takes %v to check, %d times the %v its words take to read, more than %d", unit,
+				whole, whole/once, once, most)
+		}
 	}
 }
 

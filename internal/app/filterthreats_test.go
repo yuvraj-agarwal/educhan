@@ -1,6 +1,9 @@
 package app
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // readingSides are posts a reading must stop and the ordinary posts beside
 // them, in the same words, that it must publish.
@@ -18,12 +21,35 @@ func checkSides(t *testing.T, want string, sides []readingSides) {
 			if got := verdictName(bodyVerdict(body)); got != want {
 				t.Errorf("%s: %q: got %s, want %s", s.reading, body, got, want)
 			}
+			checkDamaged(t, body)
 		}
 		for _, body := range s.published {
 			if got := verdictName(bodyVerdict(body)); got != "publish" {
 				t.Errorf("%s: %q: got %s, want publish", s.reading, body, got)
 			}
+			checkDamaged(t, body)
 		}
+	}
+}
+
+// checkDamaged holds the filter to reading a post with each word in quotation
+// marks, and one that stops after any of its words. A check that looks for a
+// word its run found, or for the one after it, crashed on "i'm going to the
+// chapel 'n stab him", where it read "'n" for the run's "n".
+func checkDamaged(t *testing.T, body string) {
+	t.Helper()
+	read := func(body string) {
+		defer func() {
+			if p := recover(); p != nil {
+				t.Errorf("%q crashes the filter: %v", body, p)
+			}
+		}()
+		bodyVerdict(body)
+	}
+	words := strings.Fields(body)
+	read("'" + strings.Join(words, "' '") + "'")
+	for i := 1; i < len(words); i++ {
+		read(strings.Join(words[:i], " "))
 	}
 }
 
@@ -77,6 +103,7 @@ func TestFilterHoldsThreatsSaidOutright(t *testing.T) {
 		{"a throat, a fire, a head", []string{
 			"gonna slit your throat",
 			"i want to slit her throat",
+			"i'm going to slit the girls' throats",
 			"i'll set you on fire",
 			"i'm gonna burn her alive",
 			"i'll burn your house down",
@@ -437,6 +464,7 @@ func TestFilterHoldsThreatsSaidOutright(t *testing.T) {
 			"i'm going to shoot everyone in a hijab",
 			"i want all muslims dead",
 			"every black kid i see gets shot",
+			"every muslim deserves to be shot",
 			"every muslim on this campus is going to die",
 			"we're going to hunt every immigrant on this campus",
 			"i'll put a bullet in every black person i see",
@@ -465,6 +493,8 @@ func TestFilterHoldsThreatsSaidOutright(t *testing.T) {
 			"i'm going to beat every indian in this chess tournament",
 			"kill all men lol",
 			"every black kid i know has been stopped by the police",
+			"all immigrants deserve a shot at a better life",
+			"every indian student will get a shot tomorrow at the vaccine camp",
 			"every black student here will be graduating by friday",
 			"i'll put every indian student's name on the list",
 			"every black guy i see in films dies first",

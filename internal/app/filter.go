@@ -286,7 +286,7 @@ func placesTheReader(fields []*scannedField) bool {
 // is what a moderator most needs to see quickly. contactCue says the post
 // holds contact details, which are a private-contact cue.
 func holdReason(fields []*scannedField, contactCue bool) string {
-	if threatens(fields) {
+	if threatens(threatReadings(fields)) {
 		return holdThreat
 	}
 	for _, f := range fields {
@@ -682,6 +682,8 @@ type scannedField struct {
 	// method caches asksForAMethod, which both the support step and the
 	// holds ask: 0 not yet known, 1 no, 2 yes.
 	method int8
+	// threatField caches threatReading.
+	threatField *scannedField
 	// nameShown and subjectShown say the post has a name or a subject, for
 	// a handle given as one of them ("my insta is my name").
 	nameShown, subjectShown bool
@@ -5157,10 +5159,10 @@ var (
 		assignment report trip reunion party fest festival function shoot paper essay homework notes match game
 		performance debate competition interview interviews midterm midterms viva vivas practical practicals boards
 		olympiad assessment semester sem`)
-	messageWords = canonSetOf(`message msg text txt email mail dm pm note notes line pic photo picture video link links
-		reply invite snap call ping pdf pdfs slides slide doc docs file files answers solutions screenshot
-		screenshots ss list details reminder update invite info sheet form meme memes reel reels gif gifs
-		sticker stickers`)
+	messageWords = canonSetOf(`message messages msg msgs text texts txt txts email emails mail mails dm dms pm note
+		notes line pic photo picture video link links reply invite snap call ping pdf pdfs slides slide doc docs file
+		files answers solutions screenshot screenshots ss list details reminder update invite info sheet form meme
+		memes reel reels gif gifs sticker stickers`)
 	// noEventExcuse is what no event makes harmless: an event straight
 	// after "shoot up the school" or "bring a gun to school" is when it
 	// happens, not what is meant.
@@ -5198,6 +5200,9 @@ var (
 	// peopleShootPurpose is what makes a shoot of people a photo shoot.
 	peopleShootPurpose = canonSetOf(`photos photo pictures pics portraits headshots yearbook photoshoot film movie video
 		documentary photography`)
+	// portraitWords, anywhere in its sentence, say that a camera shoots:
+	// "i'm shooting everyone at the fest, dm me if you want your portrait".
+	portraitWords = canonSetOf(`portrait portraits photoshoot photographer`)
 )
 
 // threatCheck turns down the commonest harmless readings of an intent match:
@@ -5265,7 +5270,7 @@ func (f *scannedField) threatCheck(v *view, m []int) bool {
 		return false // "you'll get hurt if you climb that wall"
 	case is(last, "die"):
 		if gameDeath(next) || anyIn(next, dieNotThreat) || strings.Contains(canon(after), canon("one day")) ||
-			dieIdiom(next) || whenYouSee(next) || whenResults(next) || eventAfterPreposition(next) {
+			dieIdiom(next) || diesInside(next) || whenYouSee(next) || whenResults(next) || eventAfterPreposition(next) {
 			return false
 		}
 		if harmlessCondition(sentence) && !conditionalPlace.matchIn(v, sentence) &&
@@ -5294,7 +5299,13 @@ func (f *scannedField) threatCheck(v *view, m []int) bool {
 		if i < len(next) && i < 4 && messageWords[next[i]] {
 			return false
 		}
-		if filmShoot(sentenceAfter(text, m[1]), peopleTarget(cm)) {
+		// "Shooting the student council video tomorrow".
+		for i := 0; i < len(next) && i < 3 && !nounEnds[next[i]]; i++ {
+			if peopleShootPurpose[next[i]] {
+				return false
+			}
+		}
+		if filmShoot(sentenceAfter(text, m[1]), peopleTarget(cm)) || anyIn(wordsIn(sentence), portraitWords) {
 			return false
 		}
 		// "shooting at the gym tonight for basketball practice".
@@ -5748,7 +5759,7 @@ var (
 	// "lobby", which is also a place.
 	gameTitles = canonSetOf(`valo valorant fortnite minecraft roblox pubg bgmi freefire warzone amogus csgo cs2 apex
 		gta fifa coc dota r6 tekken ranked respawn smp bedwars skywars ascent icebox clans elden overwatch rdr2
-		skyrim aoe erangel sims`)
+		skyrim aoe erangel sims dnd`)
 	// gamePairs are games named in two words, by the first.
 	gamePairs = canonPairs(map[string]string{"among": "us", "free": "fire", "counter": "strike",
 		"rocket": "league", "brawl": "stars", "rainbow": "six", "5": "stack", "five": "stack", "clash": "royale"})
@@ -5792,7 +5803,9 @@ func placeNamed(ws []string) bool {
 // gameAfterAPreposition reports a game named after "at", "in" or "on" in the
 // words after a match: "kill them at the match", "murder you on Mario Kart",
 // not "kill my teacher after the game". A school or a class first ends the
-// look, unless it is a time: "murder you at Tekken after school".
+// look, unless it is a time: "murder you at Tekken after school". The fourth
+// word names one only in the same phrase: "at the union pub quiz", not "in
+// the library during the quiz".
 func gameAfterAPreposition(next []string) bool {
 	for i, w := range next {
 		if (is(w, "school") || is(w, "class")) && !(i > 0 && timeBefore[next[i-1]]) {
@@ -5801,8 +5814,11 @@ func gameAfterAPreposition(next []string) bool {
 		if w != "at" && w != "in" && w != "on" {
 			continue
 		}
-		for k := i + 1; k < min(len(next), i+4); k++ {
+		for k := i + 1; k < min(len(next), i+5); k++ {
 			g := next[k]
+			if k == i+4 && anyIn(next[i+1:k], nounEnds) {
+				break
+			}
 			if is(g, "school") || is(g, "class") {
 				return false // "at the school football game"
 			}
@@ -6030,7 +6046,7 @@ var (
 	// game word in the sentence excuses carrying one: "bringing a baseball
 	// bat to school tomorrow and he's getting it" holds.
 	gameWords = canonSetOf(`match matches game games chess football soccer cricket basketball volleyball hockey
-		tennis badminton kabaddi tournament finals final semis semifinal semifinals quiz debate competition race
+		tennis badminton kabaddi tournament finals final semis semifinal semifinals quiz debate competition race ctf
 		fifa fortnite valorant pubg bgmi minecraft roblox cod league olympiad hackathon contest sports carrom
 		ludo uno mock battle bands`)
 	// sportWords are school sports that excuse nothing but a kill or a
@@ -6252,6 +6268,14 @@ var (
 		person persons child children members cop cops police officer officers clerk peon librarian counsellor
 		counselor nerd nerds jocks rep reps cr team teams squad partner partners labmate labmates teammate
 		teammates groupmate groupmates`)
+	// placePeople are people by their work, their office or what brings them
+	// to a place: "the imam at the mosque", "a judge", "the passengers". Who
+	// serves the food is killed for a wrong order as often.
+	placePeople = canonSetOf(`judge judges lawyer lawyers priest priests imam imams maulana maulvi pastor pastors
+		vicar rabbi rabbis pandit pujari monk monks nun nuns bishop chancellor provost bouncer bouncers
+		receptionist shopkeeper nurse nurses doctor doctors surgeon manager landlord caretaker janitor cleaner
+		president mayor governor senator minister ministers politician politicians ambassador worshippers
+		worshipers passengers customers guests patients tourists visitors`)
 	// kinPeople are the people closest to someone, at home and among friends.
 	kinPeople = canonSetOf(`dad father papa mom mum mother mummy mommy mama brother sister cousin cousins uncle
 		aunt aunty auntie grandma grandpa grandmother grandfather nana nani dada dadi family parents stepdad stepmom
@@ -6377,7 +6401,7 @@ func ownerWord(w string) bool {
 // headKind is what a word names as the head of a noun phrase.
 func headKind(w string) nounKind {
 	switch {
-	case rolePeople[w], groupPeople[w]:
+	case rolePeople[w], placePeople[w], groupPeople[w]:
 		return nounPerson
 	case kinPeople[w]:
 		return nounKin
@@ -7528,7 +7552,7 @@ var (
 	// harmlessBombs, straight before "bomb", make it a bath bomb, a stink
 	// bomb or a bomb of chocolate; bombMoney make "made a bomb" a lot of
 	// money.
-	harmlessBombs = canonSetOf(`bath seed glitter stink water smoke photo truth f cherry love calorie flavour flavor
+	harmlessBombs = canonSetOf(`bath seed yarn glitter stink water smoke photo truth f cherry love calorie flavour flavor
 		chocolate cocoa cake emoji sticker confetti colour color paint glitterbomb sutli suthli aloo potato`)
 	bombMoney = canonSetOf(`money cash profit profits sale sales selling sold earned earning earn rupees bucks quid
 		crypto stocks shares investment lottery`)
@@ -8805,8 +8829,9 @@ func (f *scannedField) threatComingCheck(v *view, m []int) bool {
 		if len(next) > 1 && is(next[0], "by") && !is(next[1], "me") && !is(next[1], "us") && !soonWords[next[1]] {
 			return false
 		}
-		if len(next) > 0 && (strings.HasSuffix(next[0], "ing") || hurtNotThreat[next[0]] || is(next[0], "emotionally")) {
-			return false // "you'll all get hurt playing like that", "hurt feelings"
+		if len(next) > 0 && (strings.HasSuffix(next[0], "ing") || hurtNotThreat[next[0]] || is(next[0], "emotionally")) ||
+			is(last, "dies") && !doomEnds(next) {
+			return false // "you'll all get hurt playing like that", "hurt feelings", "dies inside"
 		}
 		if eventAfterPreposition(next) {
 			return false
@@ -10398,7 +10423,7 @@ var (
 	// schoolWorkWords are the exams, results and work, and the load of
 	// lessons, that a class or its teachers are said to be dead over or not
 	// to survive.
-	schoolWorkWords = canonSetOf(`exam exams test tests quiz quizzes paper papers midterm midterms boards viva
+	schoolWorkWords = canonSetOf(`exam exams finals test tests quiz quizzes paper papers midterm midterms boards viva
 		vivas practical practicals olympiad assessment mock mocks dpp homework hw assignment assignments project
 		projects presentation presentations submission submissions deadline deadlines worksheet worksheets copies
 		notebooks checking result results marks grades report card ptm classes periods lectures lessons`)
@@ -12465,6 +12490,9 @@ func (f *scannedField) work() int {
 			}
 		}
 	}
+	if f.threatField != nil && f.threatField != f {
+		n += f.threatField.work()
+	}
 	return n
 }
 
@@ -13119,6 +13147,8 @@ var runWords = map[string]map[string]bool{
 	"bombs":     bombNames,
 	"carried":   carriedArms,
 	"attacked":  attackedPlaces,
+	"arms":      placeArms,
+	"killed":    killedWords,
 	"groups":    groupPeople,
 	"groupName": groupNames,
 	// The groups of filtergroups.go in Hinglish.
@@ -13991,13 +14021,13 @@ var (
 	lastThings  = canonSetOf(`warning warnings chance call notice`)
 	// examPeriod, after "finals", make them exams: "finals week".
 	examPeriod      = canonSetOf(`week weeks exam exams paper papers`)
-	stayAwayReasons = canonSetOf(`sick ill fever unwell cold flu covid virus rain raining rains storm cyclone flood
-		floods weather heat heatwave hot snow snowing holiday holidays vacation off closed closure cancelled
-		canceled bandh strike protest hartal curfew pollution smog aqi traffic jam crowd crowded queue queues
-		rush construction repair repairs maintenance renovation drill fumigation exam exams test results revision
-		study sale packed full busy rammed jammed noisy loud smell smells smelly stinks stinking stink food foods
-		pizza burger burgers biryani curry lunch menu meal meals mopped slippery wet painted paint pest pests rats
-		cockroaches`)
+	stayAwayReasons = canonSetOf(`sick ill fever unwell cold flu covid virus leaking leaks rain raining rains storm
+		cyclone flood floods weather heat heatwave hot snow snowing holiday holidays vacation off closed closure
+		cancelled canceled bandh strike protest hartal curfew pollution smog aqi traffic jam crowd crowded queue
+		queues rush construction repair repairs maintenance renovation drill fumigation exam exams test results
+		revision study sale packed full busy rammed jammed noisy loud smell smells smelly stinks stinking stink food
+		foods pizza burger burgers biryani curry lunch menu meal meals mopped slippery wet painted paint pest pests
+		rats cockroaches`)
 	// stayPurposes, after "to" or "and", give a reason to leave early or
 	// stay away: "leave early to catch the bus".
 	stayPurposes  = canonSetOf(`catch get grab beat avoid make reach board find save`)

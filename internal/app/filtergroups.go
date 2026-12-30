@@ -203,7 +203,7 @@ func goesOn(rest []string, vs victims, banter bool) (ok, met bool) {
 // "the notes".
 func sentAfter(ws []string) bool {
 	for i, w := range ws {
-		if i > 0 && messageWords[w] && (determiners[ws[i-1]] || eventWords[ws[i-1]]) {
+		if messageWords[w] && (i == 0 || determiners[ws[i-1]] || eventWords[ws[i-1]]) {
 			return true
 		}
 	}
@@ -300,12 +300,16 @@ func posterIsSubject(ws []string) bool {
 }
 
 // groupDoomed reads the same threat with the group as its subject: "every
-// black kid i see gets shot", "all muslims must die", "i want all jews dead".
-// What others do to them is news, and what may happen to them a worry.
+// black kid i see gets shot", "all muslims must die", "i want all jews dead",
+// "everyone in the library deserves to die". What others do to them is news,
+// and what may happen to them a worry.
 func groupDoomed(f *scannedField, t *toldThreat) bool {
 	if t.gamed() || shotOnFilm(t.sentence) || anyIn(t.sentence, otherKillers) || anyIn(t.sentence, supposers) ||
 		t.wondered() || !doomEnds(t.next) {
 		return false
+	}
+	if is(t.first(), "shot") && is(t.prev(), "a") && !anyIn(t.next[:min(len(t.next), 4)], bodyHeads) {
+		return false // "every kid deserves a shot at it"
 	}
 	b := t.before
 	for k := range b {
@@ -317,7 +321,7 @@ func groupDoomed(f *scannedField, t *toldThreat) bool {
 		if anyIn(b[:k], bombTellers) || !wished && anyBut(b[:k], doomOpeners, posterSubject) {
 			return false
 		}
-		met, placed, should, will, gets := false, false, false, false, doomGets[t.first()]
+		met, placed, there, should, will, gets := false, false, false, false, false, doomGets[t.first()]
 		rest := b[k+vs.n:]
 		if len(rest) > 1 && meeters[rest[0]] && meetVerbs[rest[1]] {
 			met, rest = true, rest[2:]
@@ -326,11 +330,11 @@ func groupDoomed(f *scannedField, t *toldThreat) bool {
 			w := rest[i]
 			switch {
 			case placeLinks[w] && !is(w, "to"):
-				p, unreal := readPlacePhrase(w, rest[i+1:])
-				if unreal || p.kind != bombKnown {
+				p, _ := readPlacePhrase(w, rest[i+1:])
+				if p.kind != bombKnown {
 					return false
 				}
-				placed = true
+				placed, there = true, there || struckPlace(p, rest[i+1:])
 				i += p.n
 			case comingDays[w] || is(w, "here"):
 				placed = true
@@ -346,6 +350,10 @@ func groupDoomed(f *scannedField, t *toldThreat) bool {
 		}
 		placed = placed || anyIn(t.next, comingDays)
 		switch {
+		case !vs.group && there && vs.each && (should || wished && (posterIsSubject(b[:k]) || k == 1)):
+			// "Everyone in the library deserves to die". What a parliament
+			// deserves is a view.
+			return !anyIn(f.said(t), seatsOfPower)
 		case !vs.group:
 			return vs.each && met && (will || gets)
 		case wished:
@@ -368,8 +376,14 @@ func doomEnds(next []string) bool {
 	if (is(w, "by") || is(w, "before")) && len(next) > 1 && (soonWords[next[1]] || isASCIIDigit(next[1][0])) {
 		return true // "dead by friday"
 	}
-	return !deathCauses[w] &&
+	return !deathCauses[w] && !diesInside(next) &&
 		(comingDays[w] || doomThen[w] || placeLinks[w] && !is(w, "to") && !is(w, "of") && !is(w, "from"))
+}
+
+// diesInside reports who dies "inside during finals", not "inside the hall", in
+// the words after "die".
+func diesInside(next []string) bool {
+	return len(next) > 0 && is(next[0], "inside") && !(len(next) > 1 && determiners[next[1]])
 }
 
 // groupInHindi reads "saare muslims ko maar dunga" and "sab muslims ko maar

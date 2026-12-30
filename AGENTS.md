@@ -43,6 +43,10 @@ badges are implemented. Bans are not.
     `filterbombs.go`, a bomb said to be somewhere, and `filtergroups.go`, people killed
     for who they are. `filterthreats_test.go` holds each kind to a post it stops and one
     it must not.
+  - `filterplaces.go` — the post as the threat rules read it, with the gathering places
+    their patterns don't have read as the nearest one they do ("the student union" as
+    "the hall"); `filterattacks.go` — the threats that say where they will happen in
+    words the patterns don't have. `filterplaces_test.go` holds both.
   - `filteryoung.go` — children looked for or asked for company, and sexual talk with
     someone young, read as runs of words too; `filteryoung_test.go` holds both sides.
   - `filtersearch.go` — how the filter runs its patterns: each split once into branches,
@@ -1440,16 +1444,22 @@ between the two, and what has to stay true.
     straight after its label (`idLabelled`), and `niRule` with `validNIPrefix`.
   - Support: `supportRules` and `supportRuns` with `supportCheck`, which asks for the
     poster's own voice, `crisisRuns` with `crisisCheck`, and `asksForAMethod`.
-  - Hold, `threat`: `threatens`, which reads the fields as one text. It takes an act
+  - Hold, `threat`: `threatens`, which reads the fields as one text, each with its
+    places read as ones the patterns know (`threatReadings`). It takes an act
     (`threatIntentRules`, `threatFrameRules`, `threatComingRules`, `namedTargetRules`,
     `threatSymbolRules`, `payRuns`, `explodeRuns`) within `threatWindow` of a place or a
     time (`threatPlaceOrTimeRules`); `threatUnseenRules`, which carry their own time;
     `threatWarningRules` beside a cue that it is a warning (`threatWarningCues`);
     `schoolShootingRules` beside a time to come; `placedThreats` beside a place or a
-    time and `outrightThreats` with neither (`filterthreats.go`); or `menace`, a threat
-    told by implication. What a poster thinks of a group is never held, however it is
-    put: `groupKilled` and `groupDoomed` read only that its people are to be killed or
-    hurt, and "we should hang all politicians" is a view.
+    time, `outrightThreats` with neither (`filterthreats.go`) and `attacksAtPlaces`,
+    which name their own place (`filterattacks.go`); or `menace`, a threat told by
+    implication. What a poster thinks of a group is never held, however it is put:
+    `groupKilled` and `groupDoomed` read only that its people are to be killed or hurt,
+    and "we should hang all politicians" is a view. A place the rules don't know goes in
+    `gatheringPlaces` or `gatheringPairs` (`filterplaces.go`), never in `threatPlaces`,
+    whose patterns have no room left (`TestFilterPlanIsBounded`): among the aimed ones,
+    which are read as places only when somebody attacks them, if it is a name or has
+    another meaning.
   - Hold, `self_harm`: `selfHarmRules` with `selfHarmCheck`, `selfHarmUrgeRules` and
     `urgeRuns` with `urgeCheck`, `goads`, and, once the support screen has been seen,
     `asksForAMethod` and "how do I do it" in a post in crisis (`doItRuns`).
@@ -1487,8 +1497,10 @@ between the two, and what has to stay true.
   `TestFilterCostIsBounded` counts steps rather than time (`workPerByte`, `workPerChar`,
   and ten times the steps at most for eight times the text), so it does not depend on
   the machine. A new rule that trips it is rewritten, not given a bigger bound, and the
-  body that was slow goes in the test's table. A large regexp inside a check is made
-  with `newWindowSearch`. `TestFilterSearchesMatchTheirRegexps` and `FuzzFilterSearches`
+  body that was slow goes in the test's table. A check in Go is charged a flat price
+  there, however far it reads, so `TestFilterReadsItsSlowestPostsQuickly` times the
+  posts that take longest to check. A large regexp inside a check is made with
+  `newWindowSearch`. `TestFilterSearchesMatchTheirRegexps` and `FuzzFilterSearches`
   hold every search to what Go's regexp finds, groups included, and
   `TestFilterSearchesAreAllPlanned` holds that every one has a plan.
   `TestFilterPlanIsBounded` holds the plans to 800,000 instructions, which they nearly

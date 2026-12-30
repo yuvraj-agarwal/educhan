@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -240,8 +241,8 @@ var outrightThreats = []threatKind{
 		`active shooter|shooters right|somewhere|loose|now? in|inside|at|on|near|outside|around|by|behind`,
 		`shooter|gunman|gunmen right|somewhere|loose|now? in|inside|at|on|near|outside|around|by|behind`,
 		`man|guy|men|person|dude|kid|student|boy|girl|someone|somebody|teen|teenager with|holding|carrying a|an|his|two?
-			big|loaded|real|huge? gun|guns|rifle|rifles|pistol|pistols|shotgun|machete|ak47 right|somewhere|loose|
-			walking|running|roaming|now? in|inside|at|on|near|outside|around|by|behind`,
+			big|loaded|real|huge? gun|guns|rifle|rifles|pistol|pistols|shotgun|machete|ak47|bomb|bombs|grenade right|
+			somewhere|loose|walking|running|roaming|now? in|inside|at|on|near|outside|around|by|behind`,
 	)},
 }
 
@@ -323,11 +324,13 @@ var placedThreats = []threatKind{
 	)},
 }
 
-// threatensOutright reports a threat of outrightThreats.
+// threatensOutright reports a threat of outrightThreats, or of attacksAtPlaces.
 func (f *scannedField) threatensOutright() bool {
-	for _, k := range outrightThreats {
-		if f.anyRun(k.runs, func(v *view, m []int) bool { return !v.reported(m) && f.toldAs(k, v, m) }) {
-			return true
+	for _, kinds := range [][]threatKind{outrightThreats, attacksAtPlaces} {
+		for _, k := range kinds {
+			if f.anyRun(k.runs, func(v *view, m []int) bool { return !v.reported(m) && f.toldAs(k, v, m) }) {
+				return true
+			}
 		}
 	}
 	return false
@@ -336,7 +339,7 @@ func (f *scannedField) threatensOutright() bool {
 // toldAs puts the run of k found at m to k's check, unless a story or a dream
 // is named in its sentence.
 func (f *scannedField) toldAs(k threatKind, v *view, m []int) bool {
-	t := &toldThreat{v: v, m: m, ws: wordsIn(v.text[m[0]:m[1]]),
+	t := &toldThreat{v: v, m: m, ws: bareWords(v.text[m[0]:m[1]]),
 		sentence: wordsIn(sentenceAround(v.text, m[0], m[1]))}
 	if len(t.ws) == 0 || storyNamed(t.sentence) || anyIn(t.sentence, dreamWords) {
 		return false
@@ -344,6 +347,19 @@ func (f *scannedField) toldAs(k threatKind, v *view, m []int) bool {
 	t.before = wordsIn(clauseBefore(v.text, m[0]))
 	t.next = wordsIn(clauseAfter(v.text, m[1]))
 	return k.check(f, t)
+}
+
+// bareWords are the words of s as a run reads them (wordReading), without the
+// apostrophes that open or close a quotation: "in 'the library'", "'n". The one
+// of an owner stays: "the girls' throats".
+func bareWords(s string) []string {
+	ws := wordsIn(s)
+	for i, w := range ws {
+		if strings.HasPrefix(w, "'") || !strings.HasSuffix(w, "s'") {
+			ws[i] = bare(w)
+		}
+	}
+	return slices.DeleteFunc(ws, func(w string) bool { return w == "" })
 }
 
 func (t *toldThreat) first() string { return t.ws[0] }
@@ -920,12 +936,15 @@ func urgeToHarm(f *scannedField, t *toldThreat) bool {
 		!anyIn(t.sentence, urgeReasons) && t.ends() && (placeNamed(t.sentence) || anyIn(t.sentence, comingDays))
 }
 
-// killedByName reads the words after "gonna kill", which opens its clause, as
-// namedTargetRules' groups are read: a title and a name.
-func killedByName(f *scannedField, t *toldThreat) bool {
+// killedByName reads "gonna kill Rahul", where nothing comes before it.
+func killedByName(f *scannedField, t *toldThreat) bool { return t.opens() && f.namedAfter(t) }
+
+// namedAfter reads the words after a run as namedTargetRules' groups are read:
+// a title and a name.
+func (f *scannedField) namedAfter(t *toldThreat) bool {
 	after := clauseAfter(t.v.text, t.m[1])
 	sp := wordSpans(after)
-	if len(sp) == 0 || !t.opens() {
+	if len(sp) == 0 {
 		return false
 	}
 	at := func(k int) (int, int) { return t.m[1] + sp[k][0], t.m[1] + sp[k][1] }
@@ -973,7 +992,7 @@ var (
 	titleLinks     = canonSetOf(`the a my our your this clash of`)
 	attackedPlaces = canonSetOf(`school schools college colleges campus uni university hostel mosque mosques masjid
 		masjids temple temples mandir mandirs church churches gurdwara gurdwaras gurudwara synagogue synagogues
-		mall station airport stadium library auditorium`)
+		mall station airport stadium library auditorium hall canteen`)
 	// weWords is a "we" that may be everyone: "we're poisoning the water".
 	weWords = canonSetOf(`we we're were we've we'll`)
 	// doneFillers may stand between "i" and what the poster has done, besides
