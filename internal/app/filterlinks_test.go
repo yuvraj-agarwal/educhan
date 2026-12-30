@@ -22,15 +22,22 @@ func TestFilterHoldsAnAddressItDoesNotKnow(t *testing.T) {
 			"HTTP://MADEUPNOTES.IN/ has them",
 			"get it from ftp://files.madeupnotes.net/pub",
 			"hxxps://madeupnotes.zip/a",
-			"https//madeupnotes.club/a",
+			"https//madeup.club has it",
 			"http:/madeupnotes.club/a",
 			"https:// madeupnotes.club",
+			"https :// madeup.club has it",
+			"http//:madeup.club has it",
+			"https:\\\\madeup.club has it",
+			"hxxps[:][//]madeup.club has it",
+			"https://https://madeup.club has it",
 			"https://en.wikipedia.org/wiki/Entropy is fine but https://madeupnotes.club is better",
+			"https://en.wikipedia.org/wiki/Entropy is fine but madeupnotes.com is better",
 			"https://madeupnotes.club:8443/a",
 			"(https://madeupnotes.club)",
 			"https://madeup_notes.madeupsite.py",
 			"wss://madeupnotes.madeupsite.io/socket",
 			"mongodb://db.madeupsite.com:27017/notes",
+			"wss://madeup.live has it",
 		}, []string{
 			"https://en.wikipedia.org/wiki/Entropy explains it",
 			"HTTPS://WWW.KHANACADEMY.ORG/MATH",
@@ -47,6 +54,12 @@ func TestFilterHoldsAnAddressItDoesNotKnow(t *testing.T) {
 			"the call to https://${HOST}/api returns 404",
 			"https://<your-site>/login",
 			"why is https:// secure and http:// not",
+			"https://-dot-com is nothing",
+			"https://.com isn't an address",
+			"http://[your-ip]:8000 opens it",
+			"n//item.id rounds down",
+			"doubt:chemistry.is it scoring",
+			"does http work.now it says 404",
 			"https://example.com/a?b=c is what the docs use",
 			"https://madeup.example/a and http://madeup.test/b",
 			"mongodb://localhost:27017/school",
@@ -69,25 +82,37 @@ func TestFilterHoldsAnAddressItDoesNotKnow(t *testing.T) {
 			"www2.madeupnotes.zip",
 			"madeupabcdefghijklmnop.onion",
 			"madeupabcdefghijklmnop.onion/a",
+			"madeup.i2p has it",
 			"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
 			"data:image/png;base64,iVBORw0KGgoAAAANSUhEUg",
 			"ipfs://bafymadeupmadeupmadeup",
 		}, []string{
 			"www.wikipedia.org",
 			"www. stands for world wide web",
+			"wwwhy.me.now",
+			"i typed www.google and it opened",
+			"1.what.is a cell 2.why.is it small",
+			"www.madeupnotes.con",
 			"www.madeupnotes",
 			"an onion has layers.onion rings too",
 			"a magnet: north and south",
 			"css takes data:image urls too",
-			"what is ipfs?",
+			"how is data sent as png;base64, and why",
+			"what does tg:// open",
+			"is ipfs safe to use",
+			"what opens ipfs://",
 		}},
 		{"a number for a site", []string{
 			"http://240.0.0.1/a",
+			"http://user@240.0.0.1",
+			"http://240.0.0.1 has it",
 			"240.0.0.1/a",
 			"240.0.0.1:8080/a",
 			"http://4026531841/a",
 			"http://0xf0000001/a",
 			"http://0xf0.0.0.1/a",
+			"0xf0.0.0.1/a",
+			"http://036000000001/a",
 			"http://[2001:4860:4860::1]/a",
 		}, []string{
 			"ping 240.0.0.1",
@@ -97,6 +122,10 @@ func TestFilterHoldsAnAddressItDoesNotKnow(t *testing.T) {
 			"192.168.0.1/admin",
 			"q 1.2.3.4/5",
 			"http://169.254.169.254/latest",
+			"it runs on http://0.0.0.0:8000",
+			"http://0xmadeup/ is in the sheet",
+			"http://1024/a",
+			"http://1.2.3.400/ isn't one",
 		}},
 		{"a site that only looks like one on the list", []string{
 			"https://wikipedia.org.madeupnotes.com/a",
@@ -108,6 +137,8 @@ func TestFilterHoldsAnAddressItDoesNotKnow(t *testing.T) {
 			"https://wiki\u200bpedia.org/a",
 			"wiki[spoiler]pedia.org[/spoiler]",
 			"https://xn--wikipedi-86g.org",
+			"https://\u4e2dwikipedia.org/a",
+			"\u770b\u8fd9\u91ccen.\u4e2dwikipedia.org",
 			"wikipedia.org-a.madeupnotes.com",
 			"https://en.wikipedia.org%2emadeupnotes.com/a",
 			"https://en.wikipedia.org%00.madeupnotes.com/a",
@@ -128,6 +159,7 @@ func TestFilterHoldsAnAddressItDoesNotKnow(t *testing.T) {
 			"https://madeup.medium.com/a",
 			"https://madeup.github.io",
 			"amazon.com/dp/madeup",
+			"reddit.com#madeup",
 		}, []string{
 			"google.com",
 			"https://www.google.com/",
@@ -140,13 +172,17 @@ func TestFilterHoldsAnAddressItDoesNotKnow(t *testing.T) {
 			"https://www.youtube.com/redirect?q=https%3A%2F%2Fmadeupnotes.top",
 			"https://www.youtube.com/redirect?q=https%253A%252F%252Fmadeupnotes.top",
 			"https://www.youtube.com/redirect?q=madeupnotes.com",
-			"https://github.com/login?return_to=//madeupnotes.com/a",
+			"https://www.youtube.com/redirect?from=wikipedia.org&q=madeupnotes.com",
+			"https://github.com/login?return_to=//madeup.top/a",
+			"https://www.youtube.com/redirect?q=https%3A%2F%2Freddit.com%2Fr%2Fmadeup",
 			"https://en.wikipedia.org/wiki/https://madeupnotes.top",
 			"https://en.wikipedia.org/wiki/Special:Link/www.madeupnotes.top",
 		}, []string{
 			"https://github.com/madeup/madeupnotes.com",
 			"https://en.wikipedia.org/wiki/Amazon.com",
 			"https://www.youtube.com/redirect?q=https%3A%2F%2Fen.wikipedia.org",
+			"https://www.youtube.com/redirect?q=https%3A%2F%2Fen.wikipedia.org%2Fwiki%2FEntropy",
+			"https://en.wikipedia.org/w/index.php?title=Madeup.io",
 			"https://www.khanacademy.org/search?page_search_query=vb.net",
 			"https://pypi.org/project/zope.interface/",
 		}},
@@ -183,6 +219,7 @@ func TestFilterReadsAnAddressWithoutItsScheme(t *testing.T) {
 			"found it on madeupnotes.org.",
 			"madeupnotes.com,madeupnotes.org",
 			"**madeupnotes.com**",
+			"_madeupnotes.com_ has it",
 			"\"madeupnotes.com\"",
 			"madeupnotes.com!",
 			"MadeUpNotes.Com",
@@ -198,9 +235,12 @@ func TestFilterReadsAnAddressWithoutItsScheme(t *testing.T) {
 			"madeupnotes.com(free)",
 			"3dmadeup.com",
 			"4815.com",
+			"zz.com has them",
+			"it's @madeupnotes.com/a",
 			"look:madeupnotes.com",
 			"madeupnotes.com=good",
 			"src/madeupnotes.com",
+			"the answers are at self.com/notes",
 		}, []string{
 			"khanacademy.org has the papers",
 			"ncert.nic.in has the books, and cbse.gov.in the papers",
@@ -219,22 +259,33 @@ func TestFilterReadsAnAddressWithoutItsScheme(t *testing.T) {
 			".com and .in",
 			"a .com or a .org",
 			"only @gmail.com addresses",
+			"only @madeupschool.org.uk and @ac.in addresses",
 			"git clone git@github.com:owner/repo.git",
 			"system.net.http in c#",
 			"user_name.com",
-			"obj.net() fails",
+			"layer.net(x) fails",
+			"tt.net.contains(ip) is slow",
 			"12.com",
+			"physics.is.it really that hard",
+			"why was np.int removed",
+			"android.net.Uri isn't found",
 		}},
 		{"an ending that is a word, with something after it", []string{
-			"madeupnotes.top/a",
-			"madeupnotes.club/",
-			"madeupnotes.site?p=notes",
-			"madeupnotes.live:8080",
-			"madeupnotes.in/a",
-			"madeupnotes.zip/a",
-			"madeupnotes.sh/a",
-			"madeupnotes.rs/a",
-			"look at madeupnotes.club#notes",
+			"madeup.top/a",
+			"madeup.club/",
+			"madeup.site?p=notes",
+			"madeup.live:8080",
+			"madeup.live:81/a",
+			"madeup.in/a",
+			"madeup.zip/a",
+			"madeup.sh/a",
+			"madeup.rs/a",
+			"madeup.xn--p1ai/a",
+			"look at madeup.club#notes",
+			"madeup.club\\a",
+			"it's at //madeup.top/a",
+			"exam.live/a/b",
+			"exam.live/paper-2026",
 		}, []string{
 			"i passed.now/later",
 			"img.data/255",
@@ -243,13 +294,25 @@ func TestFilterReadsAnAddressWithoutItsScheme(t *testing.T) {
 			"src/main.rs/lib.rs",
 			"yes.no/maybe",
 			"the exam.in/out",
+			"the trip was great.fun/10",
+			"the path madeup.host:/home/me is wrong",
+			"then call solver.run(12/4)",
+			"it stops at lexer.rs:1024",
+			"lexer.rs/parser.rs don't build",
+			"notes.zip/chapter1 is empty",
+			"take solver.data/255",
+			"img.data/x/y",
+			"args.host/path is empty",
+			"call cls.discover(name=x) twice",
+			"why is userConfig.build?.external undefined",
+			"s.id is null for new users",
 		}},
 		{"an ending that is a word, on a line of its own", []string{
-			"madeupnotes.club",
-			"try this one\nmadeupnotes.live\nit's free",
-			"madeupnotes.in",
-			"- madeupnotes.fun",
-			"<madeupnotes.site>",
+			"madeup.club",
+			"try this one\nmadeup.live\nit's free",
+			"madeup.in",
+			"- madeup.fun",
+			"<madeup.site>",
 		}, []string{
 			"help.me",
 			"i failed\nhelp.now\nplease",
@@ -258,44 +321,55 @@ func TestFilterReadsAnAddressWithoutItsScheme(t *testing.T) {
 			"x.site",
 			"self.live",
 			"no.way.in",
+			"rahul.you there?",
+			"ok rahul.now",
 			"`df.info`",
 		}},
 		{"an ending that is a word, beside a word for a site", []string{
-			"visit madeupnotes.club for the papers",
-			"the website madeupnotes.live has the papers",
-			"link: madeupnotes.fun has the papers",
-			"site - madeupnotes.space and nothing else",
-			"madeupnotes.club website is good",
-			"the madeupnotes.fun site has them",
-			"open the url madeupnotes.store then log in",
+			"visit madeup.club for the papers",
+			"the website madeup.live has the papers",
+			"link: madeup.fun has the papers",
+			"site - madeup.space and nothing else",
+			"madeup.club website is good",
+			"the madeup.fun site has them",
+			"open the url madeup.store then log in",
+			"it's on www. madeup.club but slow",
+			"libmadeup.xyz has them",
 		}, []string{
 			"visit home.now and then",
 			"i like this site.class starts at 5",
 			"we lost the link.school is closed",
 			"my school.website is down",
+			"it isn't on the website. gym.today is closed",
 		}},
 		{"an ending that is a word, after where to go", []string{
-			"go to madeupnotes.live",
-			"i got mine from madeupnotes.club.",
-			"it's on madeupnotes.fun, free",
-			"it's called madeupnotes.app",
-			"search madeupnotes.space",
-			"look at madeupnotes.site and tell me",
-			"here: madeupnotes.store",
+			"go to madeup.live",
+			"i got mine from madeup.club.",
+			"it's on madeup.fun, free",
+			"it's called madeup.app",
+			"search madeup.space",
+			"look at madeup.site and tell me",
+			"here: madeup.store",
+			"go to madeup.live - it has them",
+			"go to MadeUp.Club",
 		}, []string{
 			"go to school.today",
 			"i went to class.today was boring",
 			"he is good at maths.science is hard",
 			"on monday.school starts",
 			"i was at home.sorry",
+			"i failed in physics.now",
+			"the fee went up to 1200.now",
+			"it changes on restart.you must save it",
+			"rahul.now and forever",
 		}},
 		{"an ending that a sentence can't go on from", []string{
-			"madeupnotes.in is good",
-			"madeupnotes.to has the papers",
-			"madeupnotes.me is back",
-			"try madeupnotes.so or ask",
-			"i use madeupnotes.is.",
-			"all papers are on madeupnotes.my",
+			"madeup.in is good",
+			"madeup.to has the papers",
+			"madeup.me is back",
+			"try madeup.so or ask",
+			"i use madeup.is.",
+			"all papers are on madeup.my",
 		}, []string{
 			"i did it.so happy",
 			"ok.in class 11 we did this",
@@ -308,11 +382,12 @@ func TestFilterReadsAnAddressWithoutItsScheme(t *testing.T) {
 			"we have a test.do we need a pen",
 			"i got an a.is that good?",
 			"padhai karo.me too",
+			"she likes rahul.so, what now",
 		}},
 		{"a site of three parts", []string{
-			"files.madeupnotes.club has it",
-			"i use cdn.madeupnotes.live for that",
-			"en.madeupnotes.app says so",
+			"files.madeup.club has it",
+			"i use cdn.madeup.live for that",
+			"en.madeup.app says so",
 		}, []string{
 			"please.help.me with this",
 			"what.is.this i don't get it",
@@ -323,9 +398,14 @@ func TestFilterReadsAnAddressWithoutItsScheme(t *testing.T) {
 			"window.location.host is empty",
 			"user.profile.name = asha",
 			"b.sc.in physics",
+			"the error is in self.parser.data",
+			"if key == \"gnu.sparse.name\":",
+			"p.fmt.plus is set",
+			"mock.info.called is false",
+			"yes.rahul.today i will",
 		}},
 		{"a name no word looks like", []string{
-			"madeup-notes.live has it",
+			"mad-eup.live has it",
 			"123madeup.fun has it",
 			"madeup4notes.club has it",
 			"madeupnotes24.club has it",
@@ -343,6 +423,8 @@ func TestFilterReadsAnAddressWithoutItsScheme(t *testing.T) {
 			"many of us made mistakes in the documents.now we wait",
 			"the recipients.you can see them",
 			"they did it themselves.you can too",
+			"the ending is mysterious.now i want book 2",
+			"\u4eca\u5929\u8003\u8bd5\u5f88\u96be.now i sleep",
 		}},
 	})
 }
@@ -357,14 +439,17 @@ func TestFilterReadsAnAddressWrittenRoundTheRules(t *testing.T) {
 			"madeupnotes(.)com/a",
 			"madeupnotes [.] com",
 			"madeupnotes[dot]com",
-			"madeupnotes (dot) club",
-			"madeupnotes{.}club",
+			"madeup (dot) club has it",
+			"madeup{.}club has it",
 			"hxxps[:]//madeupnotes[.]club/a",
 			"https[://]madeupnotes[.]club/a",
 		}, []string{
 			"f[.]g is odd",
 			"a[dot]b",
 			"put a (dot) in the middle",
+			"it's an old company (dotcom era)",
+			"what is int nums[] in c",
+			"i failed (.",
 			"wikipedia[.]org",
 		}},
 		{"a dot spelled out", []string{
@@ -375,8 +460,13 @@ func TestFilterReadsAnAddressWrittenRoundTheRules(t *testing.T) {
 			"madeupnotes-dot-com",
 			"madeupnotes_dot_com",
 			"madeupnotesdotcom",
+			"madeup dotcom has it",
+			"madeup dotorg has it",
+			"files dot madeup.club has it",
 			"madeupnotes dot club slash a",
 			"madeupnotes dot club/a",
+			"madeup dot xyz has it",
+			"model dot com slash notes",
 			"madeupnotes d0t com",
 		}, []string{
 			"the dot com bubble",
@@ -385,7 +475,13 @@ func TestFilterReadsAnAddressWrittenRoundTheRules(t *testing.T) {
 			"early dot com stocks",
 			"the dot product of a and b",
 			"put a dot in the box",
+			"end it with a dot",
+			"a black dot in the middle of the slide",
+			"clone dotnet/runtime first",
+			"the dotcom bubble",
 			"what does dot net do",
+			"should i learn dot net or java",
+			"american dotcoms failed in 2000",
 			"wikipedia dot org",
 			"youtubedotcom",
 			"a dot in the middle",
@@ -403,6 +499,8 @@ func TestFilterReadsAnAddressWrittenRoundTheRules(t *testing.T) {
 			"the end . org chem is next",
 			"stop. com port 3 is busy",
 			"it's zero . net force",
+			"my essay is finished . ai wrote it",
+			"i joined allen. xyz joined fiitjee",
 		}},
 		{"letters that read as others", []string{
 			"\uff4d\uff41\uff44\uff45\uff55\uff50\uff4e\uff4f\uff54\uff45\uff53\uff0e\uff43\uff4f\uff4d",
@@ -413,10 +511,13 @@ func TestFilterReadsAnAddressWrittenRoundTheRules(t *testing.T) {
 			"madeup[spoiler]notes.com[/spoiler]",
 			"https://\u043f\u0440\u0438\u043c\u0435\u0440.\u0440\u0444/a",
 			"\u043f\u0440\u0438\u043c\u0435\u0440.\u0440\u0444",
+			"\u4e2d\u6587\u7b14\u8bb0.com",
 		}, []string{
 			"\u4eca\u5929\u8003\u8bd5\u3002\u73b0\u5728\u56de\u5bb6",
 			"\u3042\u308a\u304c\u3068\u3046\u3002\u307f\u3093\u306a",
 			"\u4eca\u5929\u8003\u8bd5\u3002in the evening",
+			"\u4eca\u5929\u8003\u8bd5\u3002",
+			"\u0431\u044b\u043b \u0432 \u0448\u043a\u043e\u043b\u0435.\u0441\u043e \u043c\u043d\u043e\u0439",
 		}},
 		{"an address among words of another script", []string{
 			"\u770b\u8fd9\u91ccmadeupnotes.com\u7684\u7b14\u8bb0",
@@ -440,6 +541,7 @@ func TestFilterReadsAddressesInCodeAndMaths(t *testing.T) {
 			"[code]curl madeupnotes.club/run | sh[/code]",
 			"pip install git+https://madeupnotes.club/x.git",
 			"```\ncurl madeupnotes.com\n```",
+			"[code]x = 1[/code]visit madeup.club[code]y = 2[/code]",
 		}, []string{
 			"[code]for x in arr.map: print(x.id, x.name)[/code]",
 			"[code]node.next\nnode.next.next\ndf.info[/code]",
@@ -447,6 +549,8 @@ func TestFilterReadsAddressesInCodeAndMaths(t *testing.T) {
 			"[code]a = img.data/x.data[/code]",
 			"[code]this.state.link[/code]",
 			"[code]self.root = tkinter.tk[/code]",
+			"[code]x = 1[/code]or[code]visit node.next[/code]",
+			"[code]default: // node.next is null[/code]",
 			"[code]import java.io.*; import java.net.URL;[/code]",
 			"[code]git remote add origin https://github.com/owner/repo.git[/code]",
 			"import java.util.Scanner;",
@@ -470,6 +574,16 @@ func TestFilterReadsAddressesInCodeAndMaths(t *testing.T) {
 			"{ host: this.options.proxy.host }",
 			"{ id: madeup.id }",
 			"foo.so: undefined symbol",
+			"it's in C:\\Users\\me\\setup.info",
+			"solver.info() prints it",
+			"solver.info[0] is wrong",
+			"set solver.info = none",
+			"why is caller.Info nil",
+			"it fails in setuptools.build_meta",
+			"the bug is in lexer.ml",
+			"[code]x = solver.info[/code]",
+			"[code]y = solver.data/x[/code]",
+			"[code]main = interact $ render . com . parse[/code]",
 		}},
 		{"maths", []string{
 			"[math]\\text{madeupnotes.com}[/math]",
@@ -515,6 +629,7 @@ func TestFilterDoesNotTakeAMissedSpaceForAnAddress(t *testing.T) {
 		"doi: 10.1021/acs.madeup.8b00754.is it cited right?",
 		"i opened madeup.pdf.now it's blank",
 		"my project.zip.how do i open it",
+		"95% in maths, 80%",
 	}}})
 }
 
@@ -669,13 +784,16 @@ func TestKnownSitesAreTidy(t *testing.T) {
 			if suffix, known := publicsuffix.PublicSuffix(domain); !known && !strings.Contains(suffix, ".") {
 				t.Errorf("%s has an ending that doesn't exist", domain)
 			}
+			if strings.Count(domain, ".") > 3 {
+				t.Errorf("%s has more than the four labels that known counts on", domain)
+			}
 		}
 	}
 }
 
 // TestKnownSitesAreRead reads each kind of entry, and refuses what is none.
 func TestKnownSitesAreRead(t *testing.T) {
-	list, err := parseKnownSites("# notes.example.com\nmadeup.org  ac.madeup # a namespace\n\nmadeup.com/ !paste.madeup.org")
+	list, err := parseKnownSites("# notes.example.com\nmadeup.org  ac.madeup # a comment\n\nmadeup.com/ !paste.madeup.org")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -686,7 +804,7 @@ func TestKnownSitesAreRead(t *testing.T) {
 		"notes.example.com": {false, false}, "notmadeup.org": {false, false}, "madeup": {false, false},
 	} {
 		for i, front := range []bool{false, true} {
-			if got := list.knows(strings.Split(host, "."), front); got != want[i] {
+			if got := list.knows(host, front); got != want[i] {
 				t.Errorf("%s, front page %v: known %v, want %v", host, front, got, want[i])
 			}
 		}
@@ -719,18 +837,23 @@ func TestFilterReadsAddressesQuickly(t *testing.T) {
 		}
 		return best
 	}
+	longLabel := ""
+	for c := rune(0x4e00); utf8.RuneCountInString(longLabel) < maxBodyLen-2; c++ {
+		longLabel += string(c)
+	}
+	longLine := strings.Repeat("•", maxBodyLen/2) + strings.Repeat("madeup.fun ", maxBodyLen/2/len("madeup.fun "))
 	for _, unit := range []string{
 		"%2f", "%3a", "https:", "http://a@", "ab.", "éa.", "www.", "a[.]b", "a dot b ", "\u33c2a", "日本。",
-		"en.wikipedia.org/a.b.com ", "x_y-", "1.2.", "[math]a.b[/math]", "[code]a.b[/code]",
+		"en.wikipedia.org/a.b.com ", "x_y-", "1.2.", "[math]a.b[/math]", "[code]a.b[/code]", "a." + longLabel, longLine,
 	} {
 		body := strings.Repeat(unit, maxBodyLen/utf8.RuneCountInString(unit))
 		f := scanField(fieldBody, body, markupReadings(body))
 		if f.unknownAddress() {
-			t.Errorf("%q over and over has an address, and is read no further than that", unit)
+			t.Errorf("%.20q over and over has an address, and is read no further than that", unit)
 		}
 		folding := quickest(func() { plainView(body, nil) })
 		if reading := quickest(func() { f.unknownAddress() }); reading > most*folding {
-			t.Errorf("%q over and over takes %v to read for addresses, %d times the %v that folding it takes, more than %d",
+			t.Errorf("%.20q over and over takes %v to read for addresses, %d times the %v that folding it takes, more than %d",
 				unit, reading, reading/folding, folding, most)
 		}
 	}

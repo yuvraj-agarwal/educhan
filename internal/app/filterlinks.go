@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -86,10 +87,8 @@ func parseKnownSites(source string) (*siteList, error) {
 
 // knows reports a host that is on the list, or under a site on it; one listed
 // for its front page alone only when front says that the address leads there.
-// It looks up the last four labels at most, which is more than any entry has.
-func (l *siteList) knows(labels []string, front bool) bool {
-	host := strings.Join(labels[max(0, len(labels)-4):], ".")
-	if front && len(labels) <= 4 && l.fronts[strings.TrimPrefix(host, "www.")] {
+func (l *siteList) knows(host string, front bool) bool {
+	if front && l.fronts[strings.TrimPrefix(host, "www.")] {
 		return true
 	}
 	for host != "" && !l.except[host] {
@@ -198,6 +197,7 @@ func (r *addressReader) readFrom(i int) (next int, unknown bool) {
 		return r.readAuthority(at)
 	}
 	r.readHost(i)
+	r.leaveWordsOut()
 	for e := len(r.labels) - 1; e > 0; e-- {
 		name, suffix := r.ending(e)
 		if suffix == "" || !r.isAddress(e, name, suffix) {
@@ -225,10 +225,9 @@ func carriesItself(scheme, rest string) bool {
 	case "magnet":
 		return strings.HasPrefix(rest, ":?")
 	case "data":
-		kind, _, encoded := strings.Cut(rest, ";base64,")
-		return encoded && kind[:min(len(kind), 1)] == ":" && !strings.ContainsAny(kind, " \n")
+		return strings.HasPrefix(rest, ":") && strings.Contains(rest, ";base64,")
 	case "ipfs", "ipns", "ed2k", "tg":
-		return strings.HasPrefix(rest, "://") && len(rest) > 3 && rest[3] != ' ' && rest[3] != '\n'
+		return strings.HasPrefix(rest, "://") && len(rest) > 3 && rest[3] > ' '
 	}
 	return false
 }
@@ -238,27 +237,28 @@ func carriesItself(scheme, rest string) bool {
 var webSchemes = setOf(`http https hxxp hxxps htp htps ttp ttps ftp ftps sftp fxp`)
 
 // pastScheme returns where the host starts when word is a scheme and what goes
-// with one follows it at i: "https://", "https:/", "https//", "https:\\",
+// with one follows it at i: "https://", "https:/", "https//:", "https:\\",
 // "hxxps[:]//", "https%3A%2F%2F". A word that is no scheme of a page's needs its
 // "://" in full. It reads no further than these need, because a post can be
 // nothing but "%2f" over and over.
 func pastScheme(word, t string, i int) (int, bool) {
 	web := webSchemes[word]
-	colon, slashes, brackets := false, 0, 0
+	colon, slashes, open := false, 0, false
 	for end := min(len(t), i+60); i < end; {
 		c, size := t[i], 1
 		if c == '%' {
 			c, size = percentDecoded(t[i:])
 		}
 		switch {
-		case c == ':' && slashes == 0:
+		case c == ':':
 			colon = true
 		case c == '/' || c == '\\':
 			slashes++
-		case strings.IndexByte("[({", c) >= 0 && slashes < 2 && brackets == 0,
-			strings.IndexByte("])}", c) >= 0 && brackets == 1:
-			brackets++
-		case c == ' ' && web && (colon || slashes > 0):
+		case strings.IndexByte("[({", c) >= 0 && slashes < 2:
+			open = true
+		case strings.IndexByte("])}", c) >= 0 && open:
+			open = false
+		case c == ' ' && web:
 			// "https:// madeupnotes.com"
 		default:
 			return i, colon && slashes >= 2 || web && (colon || slashes >= 2)
@@ -272,7 +272,6 @@ func pastScheme(word, t string, i int) (int, bool) {
 // or a "%252f", encoded twice, and how long that is written. It is 0 when s
 // starts with neither.
 func percentDecoded(s string) (c byte, size int) {
-	const digits = "0123456789abcdef"
 	if !strings.HasPrefix(s, "%") {
 		return 0, 1
 	}
@@ -283,11 +282,9 @@ func percentDecoded(s string) (c byte, size int) {
 	if len(s) < i+2 {
 		return 0, 1
 	}
-	high, low := strings.IndexByte(digits, s[i]), strings.IndexByte(digits, s[i+1])
-	if high < 0 || low < 0 {
-		return 0, 1
-	}
-	return byte(high<<4 | low), i + 2
+	// What is no number is 0 as well.
+	code, _ := strconv.ParseUint(s[i:i+2], 16, 8)
+	return byte(code), i + 2
 }
 
 // readAuthority reads the host at i, after a scheme, which makes it an address
@@ -322,10 +319,10 @@ func (r *addressReader) readAuthority(i int) (next int, unknown bool) {
 			return end, !r.known(e)
 		}
 	}
-	if last == 0 && webSchemes[r.t[i:end]] {
+	if webSchemes[r.t[i:end]] {
 		return i, false // "https:https://madeupnotes.com"
 	}
-	return end, r.publicNumber() || last == 0 && oddNumber(r.t[i:end])
+	return end, r.publicNumber() || oddNumber(r.t[i:end])
 }
 
 // readHost reads the labels of the host at i.
@@ -356,7 +353,7 @@ func (r *addressReader) readHost(i int) {
 }
 
 // gapEndings are the endings read with a blank beside the dot.
-var gapEndings = setOf(`com org edu gov xyz onion`)
+var gapEndings = setOf(`com org xyz onion`)
 
 // inLabel reports a character of a label at t[i]: a letter of any script, a
 // digit, "-" or "_".
@@ -394,7 +391,7 @@ func dotAt(t string, i int) (dotKind, int) {
 		return dotPlain, i + 3 // "madeupnotes。com", not two sentences in Chinese
 	}
 	j := i
-	for j < len(t) && j < i+3 && t[j] == ' ' {
+	for j < len(t) && t[j] == ' ' {
 		j++
 	}
 	if j == len(t) {
@@ -431,15 +428,15 @@ func dotAt(t string, i int) (dotKind, int) {
 			break
 		}
 		next = j + 3
-		for next < len(t) && next < j+6 && strings.IndexByte(" -_", t[next]) >= 0 {
+		for next < len(t) && strings.IndexByte(" -_", t[next]) >= 0 {
 			next++
 		}
 		// "madeupnotes dotcom", but no other word that starts so.
-		if joined := t[next:min(len(t), next+3)]; next > j+3 || (joined == "com" || joined == "org") && !inLabel(t, next+3) {
+		if joined := t[next:min(len(t), next+3)]; next > j+3 || joined == "com" || joined == "org" {
 			dot = dotSpelled
 		}
 	}
-	if dot == noDot || !inLabel(t, next) {
+	if !inLabel(t, next) {
 		return noDot, i
 	}
 	return dot, next
@@ -482,12 +479,12 @@ func (r *addressReader) ending(e int) (name, suffix string) {
 	if n < 0 {
 		return "", ""
 	}
-	return r.nameOf(n), suffix
+	return r.t[r.labels[n].from:r.labels[n].to], suffix
 }
 
 // hiddenNetworks are the endings of sites that only a browser made for them
 // opens.
-var hiddenNetworks = setOf(`onion i2p loki`)
+var hiddenNetworks = setOf(`onion i2p`)
 
 // endingText is label e as an ending: without what is stuck to it ("com-a",
 // "org的"), with the digit of "c0m" read as a letter, and in another script in
@@ -496,8 +493,8 @@ func (r *addressReader) endingText(e int) string {
 	l := r.labels[e]
 	s := r.t[l.from:l.to]
 	if typed := r.typed(l); len(typed) < 64 && strings.IndexFunc(typed, notASCII) >= 0 {
-		coded, err := idna.Lookup.ToASCII(typed)
-		if _, listed := publicsuffix.PublicSuffix("a." + coded); err == nil && listed {
+		coded, _ := idna.Lookup.ToASCII(typed)
+		if _, listed := publicsuffix.PublicSuffix("a." + coded); listed {
 			return coded
 		}
 	}
@@ -520,18 +517,17 @@ func (r *addressReader) typed(l addressLabel) string {
 	return r.src[from:to]
 }
 
-// nameOf is label n. It leaves out the words of a script written without blanks
-// that run on into the host: "看这里madeupnotes.com".
-func (r *addressReader) nameOf(n int) string {
-	l := &r.labels[n]
+// leaveWordsOut takes off the host the words of a script written without blanks
+// that run on into it: "看这里madeupnotes.com".
+func (r *addressReader) leaveWordsOut() {
+	l := &r.labels[0]
 	s := r.t[l.from:l.to]
-	if n == 0 && s[len(s)-1] < utf8.RuneSelf {
+	if len(r.labels) > 1 && s[len(s)-1] < utf8.RuneSelf {
 		if i := strings.LastIndexFunc(s, unspaced); i >= 0 {
 			_, size := utf8.DecodeRuneInString(s[i:])
 			l.from += i + size
 		}
 	}
-	return r.t[l.from:l.to]
 }
 
 func notASCII(c rune) bool { return c >= utf8.RuneSelf }
@@ -545,20 +541,21 @@ func unspaced(c rune) bool {
 // typed and not as it reads: "wikipediа.org" with a Cyrillic "а" is another
 // site.
 func (r *addressReader) known(e int) bool {
-	labels := make([]string, 0, 5)
-	for i := max(0, e-4); i <= e; i++ {
+	// No entry has more than four labels, so six are enough to tell a host by.
+	labels := make([]string, 0, 6)
+	for i := max(0, e-5); i <= e; i++ {
 		l := r.labels[i]
 		if i == e {
 			l.to = min(l.to, l.from+len(r.endingText(e)))
 		}
 		labels = append(labels, strings.ToLower(r.typed(l)))
 	}
-	rest := r.rest(r.labels[e].to)
-	return knownSites.knows(labels, rest == "" || rest == "/") || exampleDomain(strings.Join(labels, "."))
+	host, rest := strings.Join(labels, "."), r.rest(r.labels[e].to)
+	return knownSites.knows(host, rest == "" || rest == "/") || exampleDomain(host)
 }
 
 // rest is what of an address follows the host that ends at i: "/a", "?p=notes",
-// "#top", ":8080/a", " slash a". It is "" when nothing does.
+// "#top", ":81/a", " slash a". It is "" when nothing does.
 func (r *addressReader) rest(i int) string {
 	t := r.head(i)
 	if strings.HasPrefix(t, " slash ") {
@@ -570,14 +567,13 @@ func (r *addressReader) rest(i int) string {
 	if t = strings.TrimRight(t, ".,;:!?)]}'*_~|"); t == "" {
 		return ""
 	}
-	digits := len(t) - 1 - len(strings.TrimLeft(t[1:], "0123456789"))
+	port := strings.TrimLeft(t[1:], "0123456789")
 	c, _ := percentDecoded(t)
 	switch {
-	case t[0] == '/' || t[0] == '\\',
+	case t[0] == '/' || t[0] == '\\' || c == '/',
 		t[0] == '?' && strings.Contains(t, "="),
 		t[0] == '#' && inLabel(t, 1),
-		t[0] == '%' && (c == '/' || c == '?' || c == '#'),
-		t[0] == ':' && (digits == 4 || digits == 5 || digits > 1 && strings.HasPrefix(t[1+digits:], "/")):
+		t[0] == ':' && len(port) < len(t)-1 && strings.HasPrefix(port, "/"):
 		return t
 	}
 	return ""
@@ -603,7 +599,7 @@ func (r *addressReader) enter(i int) {
 // isAddress reports that a host written without a scheme is one, as far as its
 // label e: the ending suffix, after name.
 func (r *addressReader) isAddress(e int, name, suffix string) bool {
-	from, to, dot := r.labels[0].from, r.labels[e].to, r.labels[e].dot
+	from, to := r.labels[0].from, r.labels[e].to
 	first, www := strings.CutPrefix(r.t[from:r.labels[0].to], "www")
 	www = www && e > 1 && strings.Trim(first, "0123456789") == ""
 	sure := sureEnding(suffix)
@@ -622,7 +618,7 @@ func (r *addressReader) isAddress(e int, name, suffix string) bool {
 	case www:
 		return true
 	case hiddenNetworks[suffix]:
-		return suffix != "onion" || len(name) >= 16 && strings.Trim(name, "abcdefghijklmnopqrstuvwxyz234567") == ""
+		return suffix != "onion" || len(name) >= 16
 	case shortLinks[name+"."+suffix] && strings.Trim(rest, "/0123456789") != "":
 		return true
 	case strings.Contains(name, "_"), utf8.RuneCountInString(name) < 2,
@@ -630,10 +626,10 @@ func (r *addressReader) isAddress(e int, name, suffix string) bool {
 		strings.HasSuffix(r.t[:from], "@") && rest == "":
 		// "obj_name.com", "B.Com", "i got 5.net force", "only @gmail.com".
 		return false
-	case dot >= dotSpelled:
-		return r.isSpelled(name, suffix, rest, dot, to)
+	case r.labels[e].dot >= dotSpelled:
+		return r.isSpelled(e, name, suffix, rest)
 	case sure:
-		return rest != "" || !r.notASite(name, suffix, to)
+		return rest != "" || !r.notASite(e, name, suffix)
 	}
 	return e == len(r.labels)-1 && r.signed(e, name, suffix, rest)
 }
@@ -650,17 +646,18 @@ func sureEnding(suffix string) bool {
 }
 
 var (
-	sureEndings  = setOf(`com org net edu gov mil int`)
+	sureEndings  = setOf(`com org net`)
 	countryParts = setOf(`com co org net edu ac gov gob gouv go mil nic res sch nhs police ltd plc`)
 )
 
-// notASite reports what ends like a site and is none: a piece of a program
-// ("self.net"), "vb.net", or a sentence that goes on with "net force" or "org
-// chem".
-func (r *addressReader) notASite(name, suffix string, to int) bool {
+// notASite reports what ends like a site at its label e and is none: a piece of
+// a program ("self.net", "agent.net.eval()"), "vb.net", or a sentence that goes
+// on with "net force" or "org chem".
+func (r *addressReader) notASite(e int, name, suffix string) bool {
+	to, last := r.labels[e].to, len(r.labels)-1
 	next := r.wordAfter(to)
 	switch {
-	case codeOwners[name] || codeWords[name] && r.inCode(r.labels[0].from):
+	case codeOwners[name] || e < last && r.codeGoesOn(r.labels[last].to):
 		return true
 	case suffix == "net":
 		return dotNets[name] || netThings[next] || strings.HasPrefix(r.t[to:], "(")
@@ -671,7 +668,7 @@ func (r *addressReader) notASite(name, suffix string, to int) bool {
 }
 
 var (
-	dotNets   = setOf(`asp vb ado ml system csharp`)
+	dotNets   = setOf(`asp vb ado ml system csharp microsoft android`)
 	netThings = setOf(`force forces income worth profit loss gain charge work torque displacement salary run result
 		amount energy flux field ionic area weight`)
 	orgThings = setOf(`chem chemistry reactions reaction compounds mechanisms`)
@@ -680,13 +677,13 @@ var (
 // isSpelled reports an address whose dot is spelled or has a blank beside it:
 // not "the dot com bubble", "why is a .com dearer" nor "i failed. com sci is
 // hard".
-func (r *addressReader) isSpelled(name, suffix, rest string, dot dotKind, to int) bool {
+func (r *addressReader) isSpelled(e int, name, suffix, rest string) bool {
 	switch {
-	case smallWords[name] || domainTalk[name] || rest == "" && r.notASite(name, suffix, to):
+	case smallWords[name] || domainTalk[name] || rest == "" && r.notASite(e, name, suffix):
 		return false
-	case dot == dotBeforeGap:
+	case r.labels[e].dot == dotBeforeGap:
 		return suffix == "com" && !everyday(name)
-	case dot == dotSpelled && suffix == "net", !sureEnding(suffix) && !siteEndings[suffix]:
+	case suffix == "net", !sureEnding(suffix) && !siteEndings[suffix]:
 		return rest != ""
 	}
 	return true
@@ -776,7 +773,7 @@ func (r *addressReader) capitalAfterDot(e int) bool {
 func (r *addressReader) nameInAProgram(e int) bool {
 	first, name := r.t[r.labels[0].from:r.labels[0].to], r.typed(r.labels[e-1])
 	start, _ := utf8.DecodeRuneInString(name)
-	return e > 1 && (packageRoots[first] || codeOwners[first]) ||
+	return packageRoots[first] || codeOwners[first] ||
 		unicode.IsLower(start) && strings.IndexFunc(name, unicode.IsUpper) >= 0 ||
 		strings.HasPrefix(name, "lib") && r.t[r.labels[e].from:r.labels[e].to] == "so"
 }
@@ -799,7 +796,7 @@ func pathOfASite(rest, suffix string, word, code bool) bool {
 		return false
 	case fileEndings[suffix]:
 		return !word && !strings.Contains(first, ".")
-	case word || code && first == "":
+	case word:
 		return deeper || strings.ContainsAny(rest, "0123456789_=-") && strings.Trim(rest, "/0123456789.") != ""
 	}
 	return true
@@ -809,16 +806,17 @@ func pathOfASite(rest, suffix string, word, code bool) bool {
 var fieldEndings = setOf(`data name id map info next link style page date top color host zone media video audio game
 	group space run stream watch show open call select box in is as to do at be by`)
 
-// aloneOnLine reports a host that is all its line says: "- madeupnotes.fun".
+// aloneOnLine reports a host that is all its line says: "- madeupnotes.fun",
+// "madeupnotes.fun:8080".
 func (r *addressReader) aloneOnLine(from, to int) bool {
 	a, b, _ := r.line(from)
-	return from-a <= 8 && b-to <= 8 && strings.Trim(r.t[a:from], " -*•>\"([<:0123456789.)") == "" &&
-		strings.Trim(r.t[to:b], " \"!.)]>*:") == ""
+	return from-a <= 8 && strings.Trim(r.t[a:from], " -*•>\"([<:0123456789.)") == "" &&
+		strings.Trim(r.t[to:b], " \"!.)]>*:0123456789") == ""
 }
 
 // line finds the line t[i] is on, and whether it looks like code.
 func (r *addressReader) line(i int) (from, to int, code bool) {
-	if i < r.lineFrom || i >= r.lineTo {
+	if i >= r.lineTo {
 		r.lineFrom = strings.LastIndexByte(r.t[:i], '\n') + 1
 		r.lineTo = len(r.t)
 		if end := strings.IndexByte(r.t[i:], '\n'); end >= 0 {
@@ -830,31 +828,26 @@ func (r *addressReader) line(i int) (from, to int, code bool) {
 	return r.lineFrom, r.lineTo, r.lineCode
 }
 
-// inCode reports that t[i] is in a code block or in maths.
+// inCode reports that t[i] is in a code block or in maths. Blocks that end
+// before it are done with, because the reader only goes forward.
 func (r *addressReader) inCode(i int) bool {
 	at := r.v.start[i]
-	_, found := slices.BinarySearchFunc(r.code, at, func(blk [2]int, at int) int {
-		switch {
-		case blk[1] <= at:
-			return -1
-		case blk[0] > at:
-			return 1
-		}
-		return 0
-	})
-	return found
+	for len(r.code) > 0 && r.code[0][1] <= at {
+		r.code = r.code[1:]
+	}
+	return len(r.code) > 0 && r.code[0][0] <= at
 }
 
 // threeParts reports a host of three labels or more: "files.madeupnotes.club",
 // not "com.madeup.app", "window.location.host" nor "what.is.this".
 func (r *addressReader) threeParts(e int) bool {
 	first := r.t[r.labels[0].from:r.labels[0].to]
-	if _, _, code := r.line(r.labels[0].from); e < 2 || code || codeWords[first] || codeOwners[first] {
+	if _, _, code := r.line(r.labels[0].from); e < 2 || code || codeWords[first] {
 		return false
 	}
 	return !slices.ContainsFunc(r.labels[:e], func(l addressLabel) bool {
 		label := r.t[l.from:l.to]
-		return utf8.RuneCountInString(label) < 2 || l.dot > dotBracketed || everyday(label)
+		return utf8.RuneCountInString(label) < 2 || everyday(label)
 	})
 }
 
@@ -891,9 +884,7 @@ var whereTo = setOf(`to on at from via into through in called named try tried tr
 // stands between them and it.
 func (r *addressReader) clauseTo(i int) (ws []string, colon bool) {
 	before := r.t[max(0, i-48):i]
-	if cut := strings.LastIndexAny(before, ".!?;\n"); cut >= 0 {
-		before = before[cut+1:]
-	}
+	before = before[strings.LastIndexAny(before, ".!?;\n")+1:]
 	return wordsIn(before), strings.HasSuffix(strings.TrimRight(before, " \"'(["), ":")
 }
 
@@ -901,10 +892,7 @@ func (r *addressReader) clauseTo(i int) (ws []string, colon bool) {
 // ends there.
 func (r *addressReader) wordAfter(i int) string {
 	after := strings.TrimLeft(r.t[i:min(len(r.t), i+32)], " \"'")
-	if !inLabel(after, 0) || strings.HasPrefix(after, "-") {
-		return ""
-	}
-	return after[:labelEnd(after, 0)]
+	return strings.TrimLeft(after[:labelEnd(after, 0)], "-")
 }
 
 // oddName reports a name that no word looks like: "madeup-notes",
@@ -936,29 +924,27 @@ var longWordEnds = strings.Fields(`ing tion sion ment ness ity itie ly ance ence
 // publicNumber reports that the host is a number on the public internet with
 // something to open there: "240.0.0.1/a", not "240.0.0.1/24" nor "1.2.3.4".
 func (r *addressReader) publicNumber() bool {
-	from, to := r.labels[0].from, r.labels[len(r.labels)-1].to
-	host := r.t[from:to]
-	if len(r.labels) != 4 || strings.Trim(host, "0123456789abcdefx.") != "" {
+	if len(r.labels) != 4 {
 		return false
 	}
+	from, to := r.labels[0].from, r.labels[3].to
 	schemed := strings.HasSuffix(r.t[:from], "/") || strings.HasSuffix(r.t[:from], "@")
 	if rest := r.rest(to); !schemed && strings.Trim(rest, "/:0123456789") == "" {
 		return false
 	}
+	host := r.t[from:to]
 	addr, err := netip.ParseAddr(host)
 	if err != nil {
-		// Browsers read "0xf0.0.0.1" too.
-		return schemed && strings.Contains(host, "0x")
+		return strings.Contains(host, "0x") // browsers read "0xf0.0.0.1" too
 	}
 	return !harmlessNumber(addr)
 }
 
 // oddNumber reports an address of the internet written as one number, which
-// browsers open: "4026531841", "0xf0000001".
+// browsers open: "4026531841", "0xf0000001". Those below 1.0.0.0 lead nowhere.
 func oddNumber(host string) bool {
-	hex, isHex := strings.CutPrefix(host, "0x")
-	return isHex && hex != "" && strings.Trim(hex, "0123456789abcdef") == "" ||
-		len(host) >= 8 && strings.Trim(host, "0123456789") == ""
+	n, _ := strconv.ParseUint(host, 0, 32)
+	return n >= 1<<24
 }
 
 // harmlessNumber reports an address that leads nowhere on the internet, or to a
