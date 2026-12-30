@@ -13137,6 +13137,8 @@ var runWords = map[string]map[string]bool{
 	"bombs":     bombNames,
 	"carried":   carriedArms,
 	"attacked":  attackedPlaces,
+	"arms":      placeArms,
+	"killed":    killedWords,
 	"groups":    groupPeople,
 	"groupName": groupNames,
 	// The groups of filtergroups.go in Hinglish.

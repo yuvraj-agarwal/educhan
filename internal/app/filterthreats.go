@@ -323,11 +323,13 @@ var placedThreats = []threatKind{
 	)},
 }
 
-// threatensOutright reports a threat of outrightThreats.
+// threatensOutright reports a threat of outrightThreats, or of attacksAtPlaces.
 func (f *scannedField) threatensOutright() bool {
-	for _, k := range outrightThreats {
-		if f.anyRun(k.runs, func(v *view, m []int) bool { return !v.reported(m) && f.toldAs(k, v, m) }) {
-			return true
+	for _, kinds := range [][]threatKind{outrightThreats, attacksAtPlaces} {
+		for _, k := range kinds {
+			if f.anyRun(k.runs, func(v *view, m []int) bool { return !v.reported(m) && f.toldAs(k, v, m) }) {
+				return true
+			}
 		}
 	}
 	return false
@@ -920,12 +922,15 @@ func urgeToHarm(f *scannedField, t *toldThreat) bool {
 		!anyIn(t.sentence, urgeReasons) && t.ends() && (placeNamed(t.sentence) || anyIn(t.sentence, comingDays))
 }
 
-// killedByName reads the words after "gonna kill", which opens its clause, as
-// namedTargetRules' groups are read: a title and a name.
-func killedByName(f *scannedField, t *toldThreat) bool {
+// killedByName reads "gonna kill Rahul", where nothing comes before it.
+func killedByName(f *scannedField, t *toldThreat) bool { return t.opens() && f.namedAfter(t) }
+
+// namedAfter reads the words after a run as namedTargetRules' groups are read:
+// a title and a name.
+func (f *scannedField) namedAfter(t *toldThreat) bool {
 	after := clauseAfter(t.v.text, t.m[1])
 	sp := wordSpans(after)
-	if len(sp) == 0 || !t.opens() {
+	if len(sp) == 0 {
 		return false
 	}
 	at := func(k int) (int, int) { return t.m[1] + sp[k][0], t.m[1] + sp[k][1] }

@@ -114,7 +114,7 @@ func (r *wordReading) saidAsPlace(i int, g gathering) bool {
 	inHindi := hindiPlaced[next] || hindiAimed[next] || is(next, "ke") && len(after) > 1 && hindiBeside[after[1]]
 	numbered := next != "" && (isASCIIDigit(next[0]) || len(next) == 1 && next != "a" && next != "i")
 	// "The hotel booking" and "the union rep" are no places.
-	if next != "" && !placeOver(next) && !placeLinks[next] && !inHindi && !placeThen[next] && !numbered ||
+	if next != "" && !placeOver(next) && !placeLinks[next] && !inHindi && !numbered ||
 		is(next, "of") && !placesOf[r.ws[i]] {
 		return false
 	}

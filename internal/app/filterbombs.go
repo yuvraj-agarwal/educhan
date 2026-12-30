@@ -292,9 +292,9 @@ func inFlight(at string, ws []string) bool {
 }
 
 // placeOver reports a word that ends a phrase of readPlacePhrase: "please",
-// "run", and the words that end any noun phrase.
+// "run", "deserves", and the words that end any noun phrase.
 func placeOver(w string) bool {
-	return nounEnds[w] || determiners[w] || objectWords[w] || afterPlace[w]
+	return nounEnds[w] || determiners[w] || objectWords[w] || afterPlace[w] || placeThen[w]
 }
 
 // harmlessClaim reports what makes a bomb claimed in the run's sentence no
@@ -410,14 +410,8 @@ func bombWarned(f *scannedField, t *toldThreat) bool {
 	if toldOfBomb(pre) {
 		return false
 	}
-	for i, w := range pre {
-		next := ""
-		if i+1 < len(pre) {
-			next = pre[i+1]
-		}
-		if bombAvoids[w] || bombStays[w] && bombAway[next] || bombEnters[w] && i > 0 && bombDonts[pre[i-1]] {
-			return !anyIn(pre[:i], bombMovers) && anyIn(pre[i+1:], bombPlaces)
-		}
+	if ok, told := keptAway(pre); told {
+		return ok
 	}
 	// "in the union", with nothing else before it.
 	k := len(pre)

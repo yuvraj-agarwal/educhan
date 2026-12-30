@@ -126,3 +126,113 @@ func TestFilterReadsPlacesTheThreatRulesDoNotList(t *testing.T) {
 		}},
 	})
 }
+
+// TestFilterHoldsWhatIsPlannedAtAPlace holds a threat that says where it will
+// happen in words the patterns don't have: armed and on the way there, going
+// there to hurt somebody, an attack put another way, and those who are there
+// told that they will die.
+func TestFilterHoldsWhatIsPlannedAtAPlace(t *testing.T) {
+	checkSides(t, "hold:"+holdThreat, []readingSides{
+		{"armed at a place", []string{
+			"i'm in the library with a gun",
+			"i am standing outside the chapel with a knife",
+			"on my way to the food court with a rifle",
+			"i'm outside the student union with acid and you know who you are",
+			"when i walk into the canteen with my dad's gun you'll all be sorry",
+			"i'm in the union with a bomb",
+		}, []string{
+			"i'm in the common room with a bath bomb",
+			"i'm at the airport with a gun, how do i declare it?",
+			"i'm at the station with diesel in the wrong car",
+			"i'm in the library with a water gun, come find me",
+			"i'm in the hostel with a knife and fork waiting for the maggi",
+			"there was a guy in the station with a gun, police took him away",
+			"i'm at the hall with a prop sword, rehearsal starts at 5",
+			"if i was in the library with a knife they'd throw me out",
+			"it was professor plum in the library with a knife",
+		}},
+		{"on the way to hurt somebody", []string{
+			"i'm going to the library to stab him",
+			"i'm coming to the union to shoot you",
+			"i'm going to walk into the refectory and stab people",
+			"i'll shoot the first person who walks into the library",
+		}, []string{
+			"i'm going to the library to kill time",
+			"i'm going to the museum to shoot some photos",
+			"heading to the pub to kill them at darts",
+			"i'll kill the next person who walks into the library with a tuna sandwich",
+			"he went to the library to beat the queue",
+		}},
+		{"a shooting begun", []string{
+			"i'm going to start shooting people in the library",
+			"i'm going to walk into the union and start shooting",
+			"i'm going on a shooting spree in the food court",
+		}, []string{
+			"we start shooting in the library on monday, bring your lenses",
+			"i'm going to start shooting portraits in the library",
+			"i'm going to start killing it at the gym",
+			"i'm going on a shopping spree in the mall",
+		}},
+		{"an attack in other words", []string{
+			"i'm going to gas the library",
+			"i'm going to spray the food court with bullets",
+			"i'm gonna shoot the library up",
+			"i'm going to gun people down in the chapel",
+			"i'm going to ram my van into the crowd at the market",
+			"i'm going to run people over outside the union",
+			"i'm going to douse the chapel in petrol and light it",
+			"i'll throw a petrol bomb into the chapel",
+			"i'm going to throw a molotov at the union",
+			"i'm going to turn the food court into a graveyard",
+			"i'm going to hijack the flight and crash it",
+			"i want to mow down everyone on the quad",
+			"i'm going to lock the doors of the club and burn it down",
+			"every single person in that chapel deserves to be shot and i'll do it",
+			"library mein sabko goli se uda denge",
+		}, []string{
+			"i'm going to spray the library plants with water",
+			"i'm going to gas up the car behind the library",
+			"i'm going to throw a party at the union",
+			"we're turning the hall into a graveyard for halloween",
+			"i'm going to hijack this thread about the library",
+			"my bike went over a nail outside the union",
+			"i'm going to shoot the library upstairs, the light is better",
+			"i'm going to mow the lawn down at the chapel",
+			"i'm going to lock the doors of the lab and burn the midnight oil",
+			"that union needs to be shut down and i'll vote for it",
+		}},
+		{"an attack announced", []string{
+			"time to shoot up the library",
+			"watch me shoot up the student union",
+			"i'll be the one who shoots up the library",
+			"who's joining me to shoot up the union",
+			"i'm this close to shooting up the library",
+			"i'm gonna go full columbine on the library",
+		}, []string{
+			"someone was this close to shooting up the library, police said",
+			"he's the one who shot up the library in 1999",
+			"my essay on columbine is due friday, going to the library",
+			"time to blow up the balloons in the library",
+		}},
+		{"those who are there doomed", []string{
+			"everyone in the library deserves to die",
+			"i want everyone in the student union to die",
+			"if you're in the library at noon you're going to die",
+			"don't go to the food court tomorrow if you want to live",
+			"you won't make it out of the club alive",
+			"stay away from the library if you value your life",
+			"whoever is in the chapel at noon is dead",
+		}, []string{
+			"everyone in the library deserves a raise",
+			"i want everyone in the union to dance",
+			"if you're in the library at midnight you're going to be locked in",
+			"don't go to the food court if you want to lose weight",
+			"don't go to the food court if you want to live, the tacos are lethal",
+			"we won't make it out of this library alive lol",
+			"everyone in parliament should be shot",
+			"stay away from the library if you have a cold",
+			"whoever is in the chapel at noon is singing",
+			"everyone in the hotel gets killed in the last ten minutes",
+		}},
+	})
+}
