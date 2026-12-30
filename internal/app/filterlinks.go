@@ -288,7 +288,7 @@ func percentDecoded(s string) (c byte, size int) {
 }
 
 // readAuthority reads the host at i, after a scheme, which makes it an address
-// whatever its ending.
+// with any ending there is.
 func (r *addressReader) readAuthority(i int) (next int, unknown bool) {
 	head := r.head(i)
 	if end := strings.IndexAny(head, "/\\?# \n\"<>"); end >= 0 {

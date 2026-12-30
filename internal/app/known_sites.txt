@@ -202,6 +202,8 @@ icheme.org embl.org expasy.org string-db.org biointeractive.org thermofisher.com
 illumina.com snapgene.com molview.org physics.info skyandtelescope.org stellarium.org astronomy.com
 sciencenews.org discovermagazine.com popsci.com nautil.us undark.org ipcc.ch carbonbrief.org iucn.org
 iucnredlist.org worldwildlife.org nature.org
+circuitpython.org randomnerdtutorials.com lastminuteengineers.com circuitbasics.com howtomechatronics.com
+arduino.esp8266.com mouser.in robu.in docs.wokwi.com gazebosim.org
 
 # --- Medicine and health ------------------------------------------------------
 
@@ -297,6 +299,49 @@ jvns.ca automatetheboringstuff.com eloquentjavascript.net gameprogrammingpattern
 paulgraham.com norvig.com joelonsoftware.com brendangregg.com danluu.com bartoszmilewski.com matt.might.net
 techinterviewhandbook.org educative.io interviewcake.com cses.fi kattis.com onlinejudge.org codingbat.com
 dmoj.ca icpc.global ioinformatics.org algorithm-visualizer.org
+jakarta.ee java.net javafx.com jboss.org qos.ch slf4j.org mockito.org mybatis.org adoptium.net sonatype.org
+sonatype.com nativescript.org opengis.net schemastore.org rubygems.org packagist.org getcomposer.org
+chocolatey.org nodesource.com rustup.rs docker.io dl.google.com dl-ssl.google.com maven.google.com chromium.org
+googlechromelabs.github.io valgrind.org codeblocks.org typescript-eslint.io testing-library.com shadcn.com
+pnpm.io trpc.io remix.run storybook.js.org chaijs.com rxjs.dev ngrx.io rollupjs.org esbuild.github.io
+parceljs.org ionicframework.com capacitorjs.com handlebarsjs.com redux-toolkit.js.org rust-lang.github.io
+drizzle.team typeorm.io knexjs.org jooq.org sqlalche.me celeryq.dev pytest.org tox.wiki astral.sh
+python-requests.org psycopg.org gunicorn.org uvicorn.org uvicorn.dev starlette.io starlette.dev
+django-rest-framework.org allauth.org lxml.de aiohttp.org python-httpx.org pyyaml.org mongoengine.org
+peewee-orm.com reportlab.com gspread.org tweepy.org python-telegram-bot.org paramiko.org h5py.org geopandas.org
+bokeh.org librosa.org imbalanced-learn.org radimrehurek.com igraph.org scikit-image.org cvxopt.org cvxpy.org
+gurobi.com pymunk.org arcade.academy ultralytics.com wandb.ai/ docs.wandb.ai www.gradio.app rstudio.com
+tidyverse.org hadley.nz had.co.nz bioconductor.org rdrr.io
+learnpython.org pythoncheatsheet.org pythonprogramming.net pbpython.com python-course.eu pythonchallenge.com
+pynative.com mkyong.com howtodoinjava.com vogella.com beginnersbook.com educba.com edureka.co
+softwaretestinghelp.com toolsqa.com demoqa.com saucedemo.com toscrape.com edabit.com sourcemaking.com
+c-sharpcorner.com dotnetperls.com newtonsoft.com entityframeworktutorial.net tutorialsteacher.com
+connectionstrings.com mysqltutorial.org sqlitetutorial.net oracletutorial.com sqlservertutorial.net
+use-the-index-luke.com keepachangelog.com kdnuggets.com neuralnetworksanddeeplearning.com yann.lecun.com
+image-net.org nips.cc deepmind.google deepmind.com smashingmagazine.com w3docs.com quackit.com htmldog.com
+learn.shayhowe.com cssreference.io htmlreference.io flexboxfroggy.com cssgridgarden.com cubic-bezier.com
+cssgradient.io tympanus.net awwwards.com uxdesign.cc nngroup.com lawsofux.com
+datatables.net ckeditor.com quilljs.com babylonjs.com gsap.com greensock.com animejs.com animate.style
+swiperjs.com kenwheeler.github.io particles.js.org daisyui.com flowbite.com ant.design chakra-ui.com
+radix-ui.com headlessui.com heroicons.com lucide.dev react-icons.github.io icons8.com flaticon.com
+feathericons.com undraw.co storyset.com colorhunt.co coolors.co necolas.github.io html5up.net material.io
+fonts.google.com cdn.plot.ly !live.datatables.net !playground.babylonjs.com support.google.com apis.google.com
+www.google-analytics.com connect.facebook.net developer.spotify.com api.spotify.com developer.paypal.com
+checkout.razorpay.com js.stripe.com api.stripe.com portal.azure.com dog.ceo catfact.ninja adviceslip.com
+icanhazdadjoke.com opentdb.com themealdb.com coingecko.com exchangerate-api.com frankfurter.app frankfurter.dev
+http.cat neo4j.com cockroachlabs.com planetscale.com neon.tech neon.com turso.tech duckdb.org clickhouse.com
+timescale.com influxdata.com phpmyadmin.net apachefriends.org wampserver.com pgadmin.org dbeaver.io bitnami.com
+k8s.io k3s.io istio.io artifacthub.io vagrantup.com nagios.org mongodb.org gitforwindows.org cmder.app
+ohmyposh.dev ohmyz.sh chiark.greenend.org.uk winscp.net filezilla-project.org 7-zip.org shellcheck.net ss64.com
+die.net lwn.net tecmint.com linuxize.com phoenixnap.com cyberciti.biz itsfoss.com linuxhint.com howtogeek.com
+linux.org linuxfoundation.org distrowatch.com fedoramagazine.org rpmfusion.org system76.com linuxmint.com
+manjaro.org getfedora.org flathub.org snapcraft.io
+ctflearn.com pwnable.kr pwn.college cryptohack.org root-me.org vulnhub.com metasploit.com rapid7.com offsec.com
+offensive-security.com hacktricks.xyz hacktricks.wiki gtfobins.github.io crackstation.net hashcat.net
+openwall.com mitre.org sans.org isc2.org eccouncil.org cybrary.it cloudskillsboost.google skills.google
+grow.google aws.training skillbuilder.aws kenney.nl freesound.org mixamo.com polyhaven.com ambientcg.com
+photonengine.com catlikecoding.com redblobgames.com thebookofshaders.com gamedeveloper.com docs.phaser.io
+pixijs.com love2d.org defold.com gamemaker.io
 
 # Anyone can have a site under readthedocs.io or github.io. These are well known.
 
@@ -306,6 +351,10 @@ discordpy.readthedocs.io flask-sqlalchemy.readthedocs.io cython.readthedocs.io n
 xgboost.readthedocs.io lightgbm.readthedocs.io shap.readthedocs.io pytorch-geometric.readthedocs.io
 stable-baselines3.readthedocs.io
 cs231n.github.io jalammar.github.io karpathy.github.io colah.github.io lilianweng.github.io
+ipywidgets.readthedocs.io urllib3.readthedocs.io mypy.readthedocs.io black.readthedocs.io pylint.readthedocs.io
+jupyter-notebook.readthedocs.io ipython.readthedocs.io pymysql.readthedocs.io pdfminersix.readthedocs.io
+pypdf.readthedocs.io pymupdf.readthedocs.io imageio.readthedocs.io argo-cd.readthedocs.io altair-viz.github.io
+python-visualization.github.io tqdm.github.io coin-or.github.io
 
 # --- What students study with -------------------------------------------------
 
@@ -416,3 +465,6 @@ adobe.com/ behance.net/ dribbble.com/ musescore.com/ flickr.com/ imgur.com/ tumb
 wetransfer.com/ tinyurl.com/ bitly.com/ upwork.com/ fiverr.com/ freelancer.com/ etsy.com/ craigslist.org/
 spareroom.co.uk/ rightmove.co.uk/ zillow.com/ nobroker.in/ 99acres.com/ magicbricks.com/ netlify.com/
 heroku.com/ streamlit.io/ stripe.com/ grok.com/ mistral.ai/ deepseek.com/ office.com/
+jwt.io/ jitpack.io/ jsonformatter.org/ online-python.com/ wokwi.com/ multisim.com/ expo.dev/ snack.expo.dev/
+dotnetfiddle.net/ razorpay.com/ labs.play-with-docker.com/ killercoda.com/ db-fiddle.com/ dbfiddle.uk/
+sqlfiddle.com/ dbdiagram.io/ phaser.io/ gradio.app/
