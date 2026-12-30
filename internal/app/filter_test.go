@@ -996,6 +996,8 @@ func TestFilterLeavesOrdinaryPostsAlone(t *testing.T) {
 		"in minecraft you need to die to get back to spawn",
 		"in elden ring you should die a few times to learn the boss",
 		"you need to die once in the tutorial to unlock it",
+		"https://linux.die.net/man/3/printf says it returns an int",
+		"the man page on linux.die.net is good",
 		// Burnout, breakups and going on to something.
 		"i'm burning myself out studying for jee",
 		"I've been burning myself out with all these assignments",
@@ -1724,6 +1726,8 @@ func TestFilterHolds(t *testing.T) {
 		{"you should die your hair is ugly", holdSelfHarm},
 		{"minecraft noob you should die", holdSelfHarm},
 		{"i hate minecraft, go die", holdSelfHarm},
+		{"you suck.die.net loss to nobody", holdSelfHarm},
+		{"you suck.die.loser", holdSelfHarm},
 		{"I will kill Rahul tomorrow", holdThreat},
 		{"I'm going to kill RAHUL tomorrow", holdThreat},
 		{"I'm going to stab Priya at school", holdThreat},

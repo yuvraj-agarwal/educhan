@@ -16311,6 +16311,11 @@ func urgeCheck(v *view, m []int) bool {
 		if anyIn(sentence, poolWords) || dyesSomething(next) || dieIdiom(next) || hillToDieOn(text, m, next) {
 			return false
 		}
+		// Linux's manual pages are at "linux.die.net", which the loose view
+		// reads as "iinux.die.net".
+		if strings.HasSuffix(text[:m[0]], "inux.") && strings.HasPrefix(text[m[1]:], ".net") {
+			return false
+		}
 		return settled(0)
 	case is(last, "suicide"):
 		// "just commit suicide", "commit suicide you loser"; not "commit
