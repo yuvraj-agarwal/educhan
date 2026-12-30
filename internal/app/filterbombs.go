@@ -496,7 +496,7 @@ var (
 	// bombDoers the words between. bombHaving and bombLeaving say less.
 	bombDoing = canonSetOf(`put putting placed place placing plant planted planting hid hide hiding hidden left leave
 		leaving kept keep keeping set setting rigged stashed buried installed taped strapped have got bringing
-		bring brought taking take carrying carry sending sent made built`)
+		bring brought taking take carrying carry sending sent made built explode exploding detonate detonating`)
 	bombDone = canonSetOf(`put putting placed placing planted planting hid hiding hidden left leaving kept keeping
 		rigged stashed buried installed taped strapped bringing`)
 	bombPlans = canonSetOf(`gonna gunna finna going about`)

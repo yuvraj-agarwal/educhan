@@ -286,7 +286,7 @@ func placesTheReader(fields []*scannedField) bool {
 // is what a moderator most needs to see quickly. contactCue says the post
 // holds contact details, which are a private-contact cue.
 func holdReason(fields []*scannedField, contactCue bool) string {
-	if threatens(fields) {
+	if threatens(threatReadings(fields)) {
 		return holdThreat
 	}
 	for _, f := range fields {
@@ -682,6 +682,8 @@ type scannedField struct {
 	// method caches asksForAMethod, which both the support step and the
 	// holds ask: 0 not yet known, 1 no, 2 yes.
 	method int8
+	// threatField caches threatReading.
+	threatField *scannedField
 	// nameShown and subjectShown say the post has a name or a subject, for
 	// a handle given as one of them ("my insta is my name").
 	nameShown, subjectShown bool
@@ -5792,7 +5794,9 @@ func placeNamed(ws []string) bool {
 // gameAfterAPreposition reports a game named after "at", "in" or "on" in the
 // words after a match: "kill them at the match", "murder you on Mario Kart",
 // not "kill my teacher after the game". A school or a class first ends the
-// look, unless it is a time: "murder you at Tekken after school".
+// look, unless it is a time: "murder you at Tekken after school". The fourth
+// word names one only in the same phrase: "at the union pub quiz", not "in
+// the library during the quiz".
 func gameAfterAPreposition(next []string) bool {
 	for i, w := range next {
 		if (is(w, "school") || is(w, "class")) && !(i > 0 && timeBefore[next[i-1]]) {
@@ -5801,8 +5805,11 @@ func gameAfterAPreposition(next []string) bool {
 		if w != "at" && w != "in" && w != "on" {
 			continue
 		}
-		for k := i + 1; k < min(len(next), i+4); k++ {
+		for k := i + 1; k < min(len(next), i+5); k++ {
 			g := next[k]
+			if k == i+4 && anyIn(next[i+1:k], nounEnds) {
+				break
+			}
 			if is(g, "school") || is(g, "class") {
 				return false // "at the school football game"
 			}
@@ -6252,6 +6259,14 @@ var (
 		person persons child children members cop cops police officer officers clerk peon librarian counsellor
 		counselor nerd nerds jocks rep reps cr team teams squad partner partners labmate labmates teammate
 		teammates groupmate groupmates`)
+	// placePeople are people by their work, their office or what brings them
+	// to a place: "the imam at the mosque", "a judge", "the passengers". Who
+	// serves the food is killed for a wrong order as often.
+	placePeople = canonSetOf(`judge judges lawyer lawyers priest priests imam imams maulana maulvi pastor pastors
+		vicar rabbi rabbis pandit pujari monk monks nun nuns bishop chancellor provost bouncer bouncers
+		receptionist shopkeeper nurse nurses doctor doctors surgeon manager landlord caretaker janitor cleaner
+		president mayor governor senator minister ministers politician politicians ambassador worshippers
+		worshipers passengers customers guests patients tourists visitors`)
 	// kinPeople are the people closest to someone, at home and among friends.
 	kinPeople = canonSetOf(`dad father papa mom mum mother mummy mommy mama brother sister cousin cousins uncle
 		aunt aunty auntie grandma grandpa grandmother grandfather nana nani dada dadi family parents stepdad stepmom
@@ -6377,7 +6392,7 @@ func ownerWord(w string) bool {
 // headKind is what a word names as the head of a noun phrase.
 func headKind(w string) nounKind {
 	switch {
-	case rolePeople[w], groupPeople[w]:
+	case rolePeople[w], placePeople[w], groupPeople[w]:
 		return nounPerson
 	case kinPeople[w]:
 		return nounKin
@@ -12464,6 +12479,9 @@ func (f *scannedField) work() int {
 				n += ix.work
 			}
 		}
+	}
+	if f.threatField != nil && f.threatField != f {
+		n += f.threatField.work()
 	}
 	return n
 }

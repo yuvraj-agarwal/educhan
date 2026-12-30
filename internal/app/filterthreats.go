@@ -240,8 +240,8 @@ var outrightThreats = []threatKind{
 		`active shooter|shooters right|somewhere|loose|now? in|inside|at|on|near|outside|around|by|behind`,
 		`shooter|gunman|gunmen right|somewhere|loose|now? in|inside|at|on|near|outside|around|by|behind`,
 		`man|guy|men|person|dude|kid|student|boy|girl|someone|somebody|teen|teenager with|holding|carrying a|an|his|two?
-			big|loaded|real|huge? gun|guns|rifle|rifles|pistol|pistols|shotgun|machete|ak47 right|somewhere|loose|
-			walking|running|roaming|now? in|inside|at|on|near|outside|around|by|behind`,
+			big|loaded|real|huge? gun|guns|rifle|rifles|pistol|pistols|shotgun|machete|ak47|bomb|bombs|grenade right|
+			somewhere|loose|walking|running|roaming|now? in|inside|at|on|near|outside|around|by|behind`,
 	)},
 }
 
@@ -973,7 +973,7 @@ var (
 	titleLinks     = canonSetOf(`the a my our your this clash of`)
 	attackedPlaces = canonSetOf(`school schools college colleges campus uni university hostel mosque mosques masjid
 		masjids temple temples mandir mandirs church churches gurdwara gurdwaras gurudwara synagogue synagogues
-		mall station airport stadium library auditorium`)
+		mall station airport stadium library auditorium hall canteen`)
 	// weWords is a "we" that may be everyone: "we're poisoning the water".
 	weWords = canonSetOf(`we we're were we've we'll`)
 	// doneFillers may stand between "i" and what the poster has done, besides
