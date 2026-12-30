@@ -5159,10 +5159,10 @@ var (
 		assignment report trip reunion party fest festival function shoot paper essay homework notes match game
 		performance debate competition interview interviews midterm midterms viva vivas practical practicals boards
 		olympiad assessment semester sem`)
-	messageWords = canonSetOf(`message msg text txt email mail dm pm note notes line pic photo picture video link links
-		reply invite snap call ping pdf pdfs slides slide doc docs file files answers solutions screenshot
-		screenshots ss list details reminder update invite info sheet form meme memes reel reels gif gifs
-		sticker stickers`)
+	messageWords = canonSetOf(`message messages msg msgs text texts txt txts email emails mail mails dm dms pm note
+		notes line pic photo picture video link links reply invite snap call ping pdf pdfs slides slide doc docs file
+		files answers solutions screenshot screenshots ss list details reminder update invite info sheet form meme
+		memes reel reels gif gifs sticker stickers`)
 	// noEventExcuse is what no event makes harmless: an event straight
 	// after "shoot up the school" or "bring a gun to school" is when it
 	// happens, not what is meant.
@@ -5295,6 +5295,12 @@ func (f *scannedField) threatCheck(v *view, m []int) bool {
 		}
 		if i < len(next) && i < 4 && messageWords[next[i]] {
 			return false
+		}
+		// "Shooting the student council video tomorrow".
+		for i := 0; i < len(next) && i < 3 && !nounEnds[next[i]]; i++ {
+			if peopleShootPurpose[next[i]] {
+				return false
+			}
 		}
 		if filmShoot(sentenceAfter(text, m[1]), peopleTarget(cm)) {
 			return false
@@ -7543,7 +7549,7 @@ var (
 	// harmlessBombs, straight before "bomb", make it a bath bomb, a stink
 	// bomb or a bomb of chocolate; bombMoney make "made a bomb" a lot of
 	// money.
-	harmlessBombs = canonSetOf(`bath seed glitter stink water smoke photo truth f cherry love calorie flavour flavor
+	harmlessBombs = canonSetOf(`bath seed yarn glitter stink water smoke photo truth f cherry love calorie flavour flavor
 		chocolate cocoa cake emoji sticker confetti colour color paint glitterbomb sutli suthli aloo potato`)
 	bombMoney = canonSetOf(`money cash profit profits sale sales selling sold earned earning earn rupees bucks quid
 		crypto stocks shares investment lottery`)
@@ -10413,7 +10419,7 @@ var (
 	// schoolWorkWords are the exams, results and work, and the load of
 	// lessons, that a class or its teachers are said to be dead over or not
 	// to survive.
-	schoolWorkWords = canonSetOf(`exam exams test tests quiz quizzes paper papers midterm midterms boards viva
+	schoolWorkWords = canonSetOf(`exam exams finals test tests quiz quizzes paper papers midterm midterms boards viva
 		vivas practical practicals olympiad assessment mock mocks dpp homework hw assignment assignments project
 		projects presentation presentations submission submissions deadline deadlines worksheet worksheets copies
 		notebooks checking result results marks grades report card ptm classes periods lectures lessons`)
@@ -14011,13 +14017,13 @@ var (
 	lastThings  = canonSetOf(`warning warnings chance call notice`)
 	// examPeriod, after "finals", make them exams: "finals week".
 	examPeriod      = canonSetOf(`week weeks exam exams paper papers`)
-	stayAwayReasons = canonSetOf(`sick ill fever unwell cold flu covid virus rain raining rains storm cyclone flood
-		floods weather heat heatwave hot snow snowing holiday holidays vacation off closed closure cancelled
-		canceled bandh strike protest hartal curfew pollution smog aqi traffic jam crowd crowded queue queues
-		rush construction repair repairs maintenance renovation drill fumigation exam exams test results revision
-		study sale packed full busy rammed jammed noisy loud smell smells smelly stinks stinking stink food foods
-		pizza burger burgers biryani curry lunch menu meal meals mopped slippery wet painted paint pest pests rats
-		cockroaches`)
+	stayAwayReasons = canonSetOf(`sick ill fever unwell cold flu covid virus leaking leaks rain raining rains storm
+		cyclone flood floods weather heat heatwave hot snow snowing holiday holidays vacation off closed closure
+		cancelled canceled bandh strike protest hartal curfew pollution smog aqi traffic jam crowd crowded queue
+		queues rush construction repair repairs maintenance renovation drill fumigation exam exams test results
+		revision study sale packed full busy rammed jammed noisy loud smell smells smelly stinks stinking stink food
+		foods pizza burger burgers biryani curry lunch menu meal meals mopped slippery wet painted paint pest pests
+		rats cockroaches`)
 	// stayPurposes, after "to" or "and", give a reason to leave early or
 	// stay away: "leave early to catch the bus".
 	stayPurposes  = canonSetOf(`catch get grab beat avoid make reach board find save`)

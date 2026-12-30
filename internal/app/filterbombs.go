@@ -249,8 +249,8 @@ func readPlacePhrase(at string, ws []string) (p bombPlace, unreal bool) {
 		i++ // "the first floor"
 	}
 	start := i
-	for i < len(ws) && !placeOver(ws[i]) {
-		i++
+	for i < len(ws) && !placeOver(ws[i]) || i+1 < len(ws) && gatheringPairs[ws[i]].second == ws[i+1] {
+		i++ // the "night" of "the night club" ends nothing
 	}
 	head := i - 1
 	for head >= start && (isASCIIDigit(ws[head][0]) || len(ws[head]) == 1) {
@@ -562,25 +562,19 @@ var (
 	hindiTellers = canonSetOf(`kya suna suni sunaa bola boli bole kaha kehta kehte kehti lagta lagti agar shayad kisne
 		kaun kab socho maan maano khabar afwah mazak mazaak jhooth jhoot sapna sapne`)
 
-	// bombPlaces are places a bomb is said to be in, besides those the rest
-	// of the filter knows.
+	// bombPlaces are places a bomb is said to be in, the gatherings of
+	// filterplaces.go among them.
 	bombPlaces = func() map[string]bool {
-		m := canonSetOf(`union unions su theatre theaters theatres theater quad quadrangle chapel cathedral courtyard
-			tower towers lounge pool faculty basement cellar garage cafe lobby foyer atrium lift lifts elevator
-			elevators stairs staircase staircases stairwell roof rooftop terrace balcony kitchen bar pub club arena
-			gymnasium museum gallery lawn lawns garden gardens park square plaza bridge tunnel terminal platform hotel
-			restaurant embassy hq headquarters tent marquee fest festival dorms residence residences annex annexe
-			admin administration refectory entrance exit reception premises plane flight aircraft airplane aeroplane
-			ferry ship tram bank courthouse parliament clinic bin bins dustbin dustbins vent vents kiosk stall stalls
-			booth loo market bazaar compound complex village town crowd section podium closet cupboard balconies
-			walkway pavilion studio studios workshop workshops nursery kindergarten monastery ashram dargah dorm
-			dormitory dormitories hallways corridors labs laboratory laboratories libraries auditoriums gyms canteens
-			messes campuses universities unis malls stations airports stadiums temples mosques churches carpark
-			driveway pavement street road`)
-		for _, set := range []map[string]bool{runPlaces, attackedPlaces, threatPlaceWords} {
-			for w := range set {
-				m[w] = true
-			}
+		m := union(runPlaces, attackedPlaces, threatPlaceWords, canonSetOf(`tower towers pool basement cellar garage
+			lobby lift lifts elevator elevators stairs staircase staircases stairwell roof rooftop terrace balcony
+			kitchen gymnasium gallery lawn lawns garden gardens bridge tunnel hq headquarters tent marquee fest
+			festival admin administration entrance exit premises aircraft airplane aeroplane ship bin bins dustbin
+			dustbins vent vents kiosk stall stalls booth loo compound complex village town crowd section podium
+			closet cupboard balconies walkway pavilion studio studios workshop workshops dorm dormitories hallways
+			corridors labs laboratory laboratories auditoriums gyms messes campuses universities unis airports
+			stadiums carpark driveway pavement street road`))
+		for w := range gatheringPlaces {
+			m[w], m[canon(w)] = true, true
 		}
 		return m
 	}()
@@ -614,8 +608,9 @@ var (
 	// unrealBefore, straight before a place, make it none: "escape room",
 	// "stock market". newWorks before a name the filter does not know make it
 	// a film's or an album's: "the new spiderman".
-	unrealBefore = canonSetOf(`escape boss stock housing job labour labor crypto share bond dating chat group`)
-	newWorks     = canonSetOf(`new latest upcoming`)
+	unrealBefore = canonSetOf(`escape boss stock housing job labour labor crypto share bond dating chat group minecraft
+		roblox fortnite valorant pubg bgmi gta skyrim sims`)
+	newWorks = canonSetOf(`new latest upcoming`)
 	// picksOut are the determiners that pick a place out: "the", "this".
 	picksOut = canonSetOf(`the this that these those every each all both whole`)
 	// placeLinks join the phrases of a place, and afterPlace, besides
@@ -625,5 +620,6 @@ var (
 	afterPlace = canonSetOf(`please pls plz run leave evacuate get help everyone everybody guys people no not don't
 		dont do does did me us them omg wtf lmao haha jk hide bye sorry idk nobody noone stay watch be been boom rn
 		asap hurry any y'all yall folks fam yo its it's that's thats there's theres call police cops wait stop
-		goodbye enjoy`)
+		goodbye enjoy i'm im i'll i'd i've you're youre you'll youll we're we'll they're theyre they'll he's she's
+		he'll she'll who's gonna`)
 )

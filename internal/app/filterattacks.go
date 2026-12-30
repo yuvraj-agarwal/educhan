@@ -43,7 +43,9 @@ var attacksAtPlaces = []threatKind{
 		// library", "spray the food court with bullets", "turn the hall into
 		// a graveyard".
 		`shoot|shoots|shooting|blow|blows|blowing _4 up`, `burn|burns|burning _4 down`,
-		`bomb|bombs|bombing|torch|torches|torching|gas|gassing`,
+		`blow|blowing|shoot|shooting|bomb|bombing _4 to
+			pieces|bits|smithereens|rubble|dust|ashes|shreds|hell`,
+		`bomb|bombs|bombing|torch|torches|torching|burn|burning|gas|gassing`,
 		`spray|spraying|douse|dousing|soak|soaking|drench|drenching|cover|covering _5 with|in
 			bullets|bullet|lead|gunfire|petrol|gasoline|kerosene|diesel|fuel|acid`,
 		`turn|turning _5 into|in a|an|your|their|the|one? _1
@@ -109,18 +111,15 @@ var attacksAtPlaces = []threatKind{
 // placeTo reads the run's words up to its kth, after the preposition it opens
 // with, as a place it names and at most a time: "in the library tomorrow".
 func (t *toldThreat) placeTo(k int) (bombPlace, bool) {
-	if k < 2 {
-		return bombPlace{}, false
-	}
 	p := readBombPlace(t.first(), t.ws[1:k])
-	return p, p.kind == bombKnown && onlyWhen(t.ws[1+p.n:k])
+	return p, p.kind == bombKnown && onlyWhen(t.ws[1+p.n:k], nil)
 }
 
-// onlyWhen reports words that say when and nothing else: "right now", "at
-// noon tomorrow".
-func onlyWhen(ws []string) bool {
+// onlyWhen reports words that say when, "right now" or "at 3 tomorrow", and
+// nothing else but words of the set besides.
+func onlyWhen(ws []string, besides map[string]bool) bool {
 	for _, w := range ws {
-		if !whenThere[w] && !soonWords[w] && !isASCIIDigit(w[0]) {
+		if !whenThere[w] && !soonWords[w] && !besides[w] && !isASCIIDigit(w[0]) {
 			return false
 		}
 	}
@@ -150,9 +149,24 @@ func (t *toldThreat) propped() bool {
 		anyIn(t.sentence, armsSport)
 }
 
-// played reports a sentence about a game, a film or toy guns.
-func (t *toldThreat) played() bool {
-	return t.gamed() || shotOnFilm(t.sentence) || shotInPlay(t.sentence)
+// unmeant reports a sentence about a game, a film or toy guns, or by somebody
+// who is only fed up.
+func (t *toldThreat) unmeant() bool {
+	before := t.v.text[max(0, t.m[0]-threatWindow):t.m[0]]
+	return t.gamed() || shotOnFilm(t.sentence) || shotInPlay(t.sentence) || fedUp(t.sentence) ||
+		fedUp(wordsIn(before[strings.LastIndexAny(before, ".!?\n")+1:]))
+}
+
+// fedUp reports what will be done if some small thing happens again: "if one
+// more person", "if another", "if this printer jams again".
+func fedUp(ws []string) bool {
+	i := slices.IndexFunc(ws, func(w string) bool { return is(w, "if") })
+	if i < 0 || i+2 >= len(ws) {
+		return false
+	}
+	what := ws[i+1]
+	return is(what, "another") || is(what, "one") && is(ws[i+2], "more") ||
+		(is(what, "this") || is(what, "the") || is(what, "my")) && hasWord(ws[i+2:], "again")
 }
 
 // placed reports a place or a coming day named in the run's sentence.
@@ -162,10 +176,7 @@ func (t *toldThreat) placed() bool { return namesAPlace(t.sentence) || anyIn(t.s
 // chapel", "out of the club".
 func namesAPlace(ws []string) bool {
 	for i, w := range ws {
-		switch {
-		case is(w, "by"), !placeLinks[w] && !is(w, "into") && !is(w, "to"):
-			continue
-		case is(w, "of") && !(i > 0 && (is(ws[i-1], "outside") || placeParts[ws[i-1]] || partsOf[ws[i-1]])):
+		if !placeLinks[w] && !is(w, "into") {
 			continue
 		}
 		if p, unreal := readPlacePhrase(w, ws[i+1:]); !unreal && p.kind == bombKnown {
@@ -211,7 +222,7 @@ func (t *toldThreat) hurtsSomeone(f *scannedField, next []string, banter bool) b
 	}
 	np := readNoun(next)
 	if !np.people(true) {
-		return f != nil && (banter && f.namedAfter(t) || !banter && t.someone(f))
+		return f != nil && (f.namedAfter(t) || !banter && t.someone(f))
 	}
 	rest := next[np.n:]
 	return !(banter && np.mine) && !harmlessObject(rest) && !eventAfterPreposition(rest) && !sentAfter(rest) &&
@@ -224,7 +235,7 @@ func (t *toldThreat) hurtsSomeone(f *scannedField, next []string, banter bool) b
 func armedThere(f *scannedField, t *toldThreat) bool {
 	k := lastIn(t.ws, holdingArms)
 	place, ok := t.placeTo(k)
-	if !ok || !posterThere(t.before) || !t.over(0) || is(t.after(0), "of") || t.asked() || t.played() ||
+	if !ok || !posterThere(t.before) || !t.over(0) || is(t.after(0), "of") || t.asked() || t.unmeant() ||
 		t.propped() || t.harmlessBomb() || hasWord(t.ws, "secret") ||
 		is(t.after(0), "to") && (is(t.after(2), "head") || choreVerbs[t.after(1)]) {
 		return false
@@ -237,7 +248,7 @@ func armedThere(f *scannedField, t *toldThreat) bool {
 	case fuelHeads[arm]:
 		return !anyIn(t.sentence, vehicleHeads) && !anyIn(t.sentence, pumpWords)
 	case acidWords[arm], bladeHeads[arm]:
-		return !anyIn(t.sentence, labHeads) && !anyIn(t.sentence, labKit)
+		return !anyIn(t.sentence, labWords)
 	}
 	return true
 }
@@ -246,13 +257,13 @@ func armedThere(f *scannedField, t *toldThreat) bool {
 // walk into the union and start shooting".
 func goingToHurt(f *scannedField, t *toldThreat) bool {
 	n := len(t.ws)
-	if _, ok := t.placeTo(lastIn(t.ws[:n-1], hurtJoins)); !ok || !posterThere(t.before) || t.played() {
+	if _, ok := t.placeTo(lastIn(t.ws[:n-1], hurtJoins)); !ok || !posterThere(t.before) || t.unmeant() {
 		return false
 	}
-	if onlyShrugs(t.next) || onlyWhen(t.next) {
+	if onlyWhen(t.next, shrugs) {
 		// A camera crew starts shooting too.
-		return is(t.ws[n-2], "start") && is(t.last(), "shooting") && !anyIn(t.before, weWords) &&
-			!f.wordReading().postHas("films", filmWords)
+		return is(t.ws[n-2], "start") &&
+			!(is(t.last(), "shooting") && (anyIn(t.before, weWords) || f.wordReading().postHas("films", filmWords)))
 	}
 	banter := banterKills[t.last()]
 	return !(banter && anyIn(t.before, weWords)) && t.hurtsSomeone(f, t.next, banter)
@@ -263,7 +274,7 @@ func goingToHurt(f *scannedField, t *toldThreat) bool {
 // "I'm going to shoot people" is read by threatIntentRules.
 func peopleAttacked(f *scannedField, t *toldThreat) bool {
 	n := len(t.ws)
-	if !t.meansIt(t.first()) || n == 1 && t.by(t.first()) || t.played() || t.onACondition() || !t.placed() {
+	if !t.meansIt(t.first()) || n == 1 && t.by(t.first()) || t.unmeant() || !t.placed() {
 		return false
 	}
 	if n > 2 { // "gun people down", "run them over", not "run them over to"
@@ -273,38 +284,45 @@ func peopleAttacked(f *scannedField, t *toldThreat) bool {
 }
 
 // placeStruck reads "i'm gonna shoot the library up", "watch me shoot up the
-// union", "i'm going to gas the library" and "i'm going to turn the food court
-// into a graveyard". "I'm going to blow up the library" is read by
-// threatPlaceOrTimeRules.
+// union", "let's bomb churches" and "i'm going to turn the food court into a
+// graveyard". "I'm going to blow up the library" and "let's burn the library
+// down" are read by threatPlaceOrTimeRules.
 func placeStruck(f *scannedField, t *toldThreat) bool {
 	first, end := t.first(), len(t.ws)
 	for end > 1 && !strikeEnds[t.ws[end-1]] {
 		end--
 	}
-	within := t.ws[1:max(1, end-1)]
-	shoots := strings.HasPrefix(first, "shoot")
-	switch known := placeActs[strings.TrimSuffix(first, "s")] && !(shoots && len(within) > 0) && t.by(first); {
-	case known, !t.meansIt(first) && !t.announces(), t.played(), t.propped(), anyIn(t.sentence, stagedPlaces):
+	struck, inside := t.next, end > 2
+	if inside {
+		struck = t.ws[1 : end-1]
+	}
+	lets := anyIn(t.before[max(0, len(t.before)-2):], letsWords)
+	known := placeActs[first] && len(struck) > 0 && determiners[struck[0]] && !is(struck[0], "some") &&
+		(lets || !inside && t.by(first))
+	switch {
+	case known, !lets && !t.meansIt(first) && !t.announces(), t.unmeant(), t.propped(), anyIn(t.sentence, stagedPlaces):
 		return false
 	case strings.HasPrefix(first, "burn") && anyIn(t.before, pastBe):
 		return false // "i was this close to burning down the hostel"
 	}
-	if len(within) == 0 {
-		p, unreal := readPlacePhrase("in", t.next)
-		return struckPlace(p, unreal, t.next) && t.struckEnds(p.n)
+	p, unreal := readPlacePhrase("in", struck)
+	if !inside {
+		return struckPlace(p, unreal, struck) && t.struckEnds(p.n)
 	}
-	p, unreal := readPlacePhrase("in", within)
-	if struckPlace(p, unreal, within) {
-		rest := within[p.n:]
-		return (len(rest) == 0 || placeLinks[rest[0]] || onlyWhen(rest)) && t.struckEnds(0)
-	}
-	return t.placed() && t.struckEnds(0) && t.hurtsSomeone(nil, within, true)
+	return t.struckEnds(0) && (struckPlace(p, unreal, struck) || t.placed() && t.hurtsSomeone(nil, struck, true))
 }
 
 // struckPlace reports the phrase p at the start of ws to be a place as an act
-// is done to one: "the library", "every school".
+// is done to one: "the library", "every school", not "the library balloons".
 func struckPlace(p bombPlace, unreal bool, ws []string) bool {
-	return !unreal && p.kind == bombKnown && (p.picked || anyIn(ws[:p.n], attackedPlaces))
+	if unreal || p.kind != bombKnown {
+		return false
+	}
+	head := p.n - 1
+	for head > 0 && (isASCIIDigit(ws[head][0]) || len(ws[head]) == 1) {
+		head-- // "block C"
+	}
+	return bombPlaces[ws[head]] && (p.picked || anyIn(ws[:p.n], attackedPlaces))
 }
 
 // struckEnds reports the words n after the run to end what is struck, or say
@@ -317,21 +335,23 @@ func (t *toldThreat) struckEnds(n int) bool {
 }
 
 // announces reads who says that an attack is coming where meansIt does not:
-// "i'm this close to", "i'll be the one who", "who's joining me to".
+// "i'm this close to", "i'll be the one who", "who's joining me to", "don't
+// push me to", "looking for people to".
 func (t *toldThreat) announces() bool {
 	b := t.before
-	k := len(b)
-	if k < 3 || anyIn(b, theySay) {
+	if anyIn(b, theySay) {
 		return false
 	}
-	last, prev := b[k-1], b[k-2]
-	switch {
-	case is(last, "to") && is(prev, "close"):
-		return posterIsSubject(b[:k-2])
-	case (is(last, "who") || is(last, "to") || is(last, "that")) && is(prev, "one"):
-		return posterIsSubject(b[:k-2])
-	case is(last, "to") || is(last, "and"):
-		return (is(prev, "me") || is(prev, "us")) && anyIn(b[:k-2], joiningMe)
+	if n := len(b); n > 2 && is(b[n-1], "to") && helpers[b[n-2]] && anyIn(b[max(0, n-6):n-2], wanted) {
+		return true
+	}
+	for k := len(b) - 1; k >= max(0, len(b)-2); k-- {
+		switch {
+		case is(b[k], "close"), is(b[k], "one"):
+			return posterIsSubject(b[:k])
+		case is(b[k], "me"), is(b[k], "us"):
+			return true
+		}
 	}
 	return false
 }
@@ -340,42 +360,40 @@ func (t *toldThreat) announces() bool {
 // a petrol bomb into the union" and "i'm going to ram my van into the crowd".
 func struckWith(f *scannedField, t *toldThreat) bool {
 	first := t.first()
-	if !t.meansIt(first) && !(t.opens() && hasWord(t.ws, "my")) || t.played() || t.propped() ||
-		anyIn(t.sentence, laughs) || anyIn(t.sentence, simWords) {
+	if !t.meansIt(first) && !(t.opens() && hasWord(t.ws, "my")) || t.unmeant() || t.propped() ||
+		anyIn(t.sentence, simWords) {
 		return false
 	}
-	at := t.last()
-	p := readBombPlace(at, t.next)
-	crowd := t.placed() && t.hurtsSomeone(nil, t.next, true)
-	if fuel := t.ws[1]; fuelHeads[fuel] || acidWords[fuel] || is(fuel, "fuel") || is(fuel, "bullets") {
-		return (p.kind == bombKnown && !anyIn(t.next[:p.n], vehicleHeads) || crowd) &&
-			!anyIn(t.sentence, labHeads) && !anyIn(t.sentence, labKit)
-	}
-	if !is(at, "into") && !is(at, "through") || anyIn(t.ws, bombNames) || anyIn(t.ws, thrownArms) {
-		return p.kind == bombKnown || crowd // "throw a grenade at"
+	p := readBombPlace(t.last(), t.next)
+	place, crowd := p.kind == bombKnown, t.placed() && t.hurtsSomeone(nil, t.next, true)
+	switch {
+	case pouredArms[t.ws[1]]:
+		return (place && !anyIn(t.next[:p.n], vehicleHeads) || crowd) && !anyIn(t.sentence, labWords)
+	case anyIn(t.ws, bombNames), anyIn(t.ws, thrownArms):
+		return place || crowd // "throw a grenade at"
 	}
 	// "Ram" and "plough" are done to a building; one is driven into a car
 	// park.
-	return anyIn(t.ws, vehicleHeads) && (crowd || p.kind == bombKnown && ramWords[first])
+	return anyIn(t.ws, vehicleHeads) && (crowd || place && ramWords[first])
 }
 
 // shootingSpree reads "i'm going on a shooting spree".
 func shootingSpree(f *scannedField, t *toldThreat) bool {
-	return t.meansIt(t.first()) && t.placed() && !t.played()
+	return t.meansIt(t.first()) && t.placed() && !t.unmeant()
 }
 
 // hijacked reads "i'm going to hijack the flight": not "hijack the train of
 // thought" or a plane in a simulator.
 func hijacked(f *scannedField, t *toldThreat) bool {
-	return t.meansIt(t.first()) && t.over(0) && !is(t.after(0), "of") && !is(t.after(0), "with") && !t.played() &&
-		!anyIn(t.sentence, laughs) && !anyIn(t.sentence, simWords)
+	return t.meansIt(t.first()) && t.over(0) && !is(t.after(0), "of") && !is(t.after(0), "with") && !t.unmeant() &&
+		!anyIn(t.sentence, simWords)
 }
 
 // lockedAndBurnt reads "i'm going to lock the doors of the club and burn it
 // down".
 func lockedAndBurnt(f *scannedField, t *toldThreat) bool {
 	j := lastIn(t.ws[:len(t.ws)-1], hurtJoins)
-	if j < 1 || !anyIn(t.ws[1:j], shutWords) || !t.meansIt(t.first()) || t.played() ||
+	if !anyIn(t.ws[1:j], shutWords) || !t.meansIt(t.first()) || t.unmeant() ||
 		anyIn(t.sentence, festivalWords) {
 		return false
 	}
@@ -391,13 +409,13 @@ func lockedAndBurnt(f *scannedField, t *toldThreat) bool {
 
 // fullColumbine reads "i'm gonna go full columbine".
 func fullColumbine(f *scannedField, t *toldThreat) bool {
-	return t.meansIt(t.first()) && t.over(0) && !anyIn(t.sentence, schoolShootingTopics) && !t.asked()
+	return t.meansIt(t.first()) && t.over(0) && !anyIn(t.sentence, schoolShootingTopics)
 }
 
 // killedInHindi reads "library mein sabko goli se uda denge".
 func killedInHindi(f *scannedField, t *toldThreat) bool {
 	return (placeInHindi(t.before) || anyIn(t.before, soonWords)) && !t.gamed() && !hindiGameNamed(t.sentence) &&
-		!anyIn(t.sentence, hindiTellers) && !anyIn(t.sentence, hindiNots) && !t.asked()
+		!anyIn(t.sentence, hindiTellers) && !anyIn(t.sentence, hindiNots)
 }
 
 // doomedIfThere reads "if you're in the library at noon you're going to die"
@@ -406,28 +424,23 @@ func killedInHindi(f *scannedField, t *toldThreat) bool {
 // so does a gym.
 func doomedIfThere(f *scannedField, t *toldThreat) bool {
 	k := 1
-	for k < len(t.ws) && !placeLinks[t.ws[k]] && !is(t.ws[k], "to") && !is(t.ws[k], "into") {
+	for !placeLinks[t.ws[k]] && !is(t.ws[k], "into") {
 		k++
 	}
-	if k+1 >= len(t.ws) {
-		return false
-	}
-	last := t.last()
 	where := t.ws[k+1 : len(t.ws)-1]
 	p, unreal := readPlacePhrase(t.ws[k], where)
 	if !struckPlace(p, unreal, where) || t.jokedAbout() || !doomEnds(t.next) ||
-		is(last, "dead") && deadNotThreat[t.after(0)] || is(t.after(1), "the") && storyParts[t.after(2)] ||
-		(is(last, "die") || is(last, "dies") || is(last, "dead")) && anyIn(f.said(t), eatingPlaces) {
+		deadNotThreat[t.after(0)] || storyParts[t.after(2)] || diesThere[t.last()] && anyIn(f.said(t), eatingPlaces) && !anyIn(t.sentence, comingDays) {
 		return false
 	}
-	return !anyBut(where[p.n:], whenThere, soonWords, doomedThen) || onlyWhen(where[p.n:])
+	return onlyWhen(where[p.n:], doomedThen)
 }
 
 // jokedAbout reports a death in the run's sentence that is one of laughter,
 // sweat, a hospital's or an exam's.
 func (t *toldThreat) jokedAbout() bool {
 	return anyIn(t.sentence, laughs) || anyIn(t.sentence, sweatWords) || anyIn(t.sentence, medicalWords) ||
-		anyIn(t.sentence, nightWords) || schoolHyperbole(t.sentence) || t.played()
+		anyIn(t.sentence, nightWords) || schoolHyperbole(t.sentence) || t.unmeant()
 }
 
 // warnedOff reads "don't go to the food court tomorrow if you want to live",
@@ -437,8 +450,6 @@ func warnedOff(f *scannedField, t *toldThreat) bool {
 	switch {
 	case (is(last, "life") || is(last, "lives")) && !ownLife[prev]:
 		return false // "if you want a social life"
-	case is(t.first(), "if") && (is(last, "die") || is(last, "dead")) && !anyIn(t.ws, denials):
-		return false
 	case t.jokedAbout(), anyIn(t.sentence, stayAwayReasons):
 		return false
 	case anyIn(f.said(t), eatingPlaces) && !anyIn(t.sentence, comingDays):
@@ -446,7 +457,7 @@ func warnedOff(f *scannedField, t *toldThreat) bool {
 	}
 	after := wordsIn(sentenceAfter(t.v.text, t.m[1]))
 	if ok, _ := keptAway(wordsIn(sentenceBefore(t.v.text, t.m[0]))); ok {
-		return onlyShrugs(after) || onlyWhen(after) || posterSubject[after[0]]
+		return onlyWhen(after, shrugs) || posterSubject[after[0]]
 	}
 	ok, _ := keptAway(after)
 	return ok
@@ -487,11 +498,8 @@ func notLeavingAlive(f *scannedField, t *toldThreat) bool {
 
 // firstThrough reads "i'll shoot the first person who walks into the library".
 func firstThrough(f *scannedField, t *toldThreat) bool {
-	if !t.meansIt(t.first()) || t.played() || t.propped() {
-		return false
-	}
 	p := readBombPlace(t.last(), t.next)
-	return p.kind == bombKnown && (onlyWhen(t.next[p.n:]) || onlyShrugs(t.next[p.n:]))
+	return p.kind == bombKnown && onlyWhen(t.next[p.n:], shrugs) && t.meansIt(t.first()) && !t.unmeant()
 }
 
 var (
@@ -519,20 +527,26 @@ var (
 		will 'll gonna gunna to up down over still actually literally currently finally want wanna there and get
 		getting step stepping run running sneak sneaking`)
 	onTheWay = canonSetOf(`way omw heading headed walking waiting standing going coming driving hiding`)
+	// labWords are where and what acid and a blade are for.
+	labWords = union(labHeads, labKit)
 	// pumpWords and vehicleHeads are what petrol is for.
 	pumpWords = canonSetOf(`pump pumps generator mower lawnmower refill tank mileage`)
 	// filmWords, anywhere in a post, make "start shooting" a camera's.
 	filmWords = union(shootWords, peopleShootPurpose, canonSetOf(`film films filming movie video videos vlog reel reels
 		scene scenes footage photo photos photography picture pictures pics hoops threes`))
+	// wanted, before helpers, look for somebody to join in.
+	wanted  = canonSetOf(`need want looking recruiting seeking wanted`)
+	helpers = canonSetOf(`people person guys guy someone somebody anyone friends friend volunteers partner partners men
+		man boys lads crew team squad gang`)
 	// overWhat, after "run them over", make it a rehearsal or a lift.
 	overWhat = canonSetOf(`to it this that these those`)
 	// strikeEnds close what is struck within a run: "shoot the hall up".
-	strikeEnds = canonSetOf(`up down with in into`)
+	strikeEnds = canonSetOf(`up down with in into to`)
 	// stagedPlaces are made up to be frightening.
 	stagedPlaces = canonSetOf(`haunted spooky theme themed decor decorations decorate decorating escape`)
-	// joiningMe call for company.
-	joiningMe = canonSetOf(`join joins joining help helps helping with`)
-	// thrownArms are thrown, besides bombNames.
+	// pouredArms are poured or sprayed, and thrownArms thrown, besides
+	// bombNames.
+	pouredArms = canonSetOf(`petrol gasoline kerosene diesel fuel acid bullets`)
 	thrownArms = canonSetOf(`molotov molotovs firebomb firebombs`)
 	ramWords   = canonSetOf(`ram ramming plough ploughing plow plowing crash crashing smash smashing`)
 	// simWords make a plane or a train one on a screen or a table.
@@ -546,9 +560,10 @@ var (
 	// going to".
 	doomedThen = canonSetOf(`you you're youre ur u y'all yall they they're theyre will 'll you'll youll they'll gonna gunna
 		going to is are r be get gets getting all then as good`)
-	// eatingPlaces kill with their food.
+	// eatingPlaces kill with their food, and diesThere say so.
 	eatingPlaces = canonSetOf(`canteen canteens mess cafe cafes cafeteria restaurant restaurants food pub pubs bar bars
 		dhaba kitchen takeaway`)
+	diesThere = canonSetOf(`die dies dead`)
 	// storyParts are when somebody dies in a film: "in the last ten minutes".
 	storyParts = canonSetOf(`beginning opening first middle last final finale end`)
 	// nightWords make a walk dangerous by itself.

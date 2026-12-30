@@ -203,7 +203,7 @@ func goesOn(rest []string, vs victims, banter bool) (ok, met bool) {
 // "the notes".
 func sentAfter(ws []string) bool {
 	for i, w := range ws {
-		if i > 0 && messageWords[w] && (determiners[ws[i-1]] || eventWords[ws[i-1]]) {
+		if messageWords[w] && (i == 0 || determiners[ws[i-1]] || eventWords[ws[i-1]]) {
 			return true
 		}
 	}
