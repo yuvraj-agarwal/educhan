@@ -130,6 +130,34 @@ func TestModeratorsHelpFollowsTheRules(t *testing.T) {
 	}
 }
 
+// A post with a website's address waits, however ordinary it is, so the rules and
+// the FAQ say so, with examples of sites that go up at once; and the FAQ says how
+// to do without the address.
+func TestReadersAreToldThatAnAddressWaits(t *testing.T) {
+	script := appScript(t)
+	for where, wants := range map[string][]string{
+		squash(jsFunction(t, script, "renderRules")): {
+			"<li>A post with a website's address waits too, unless the site is well known and used for studying, such as Wikipedia or YouTube.</li>",
+		},
+		faqEntry(t, "faq-checks"): {
+			"A post with a website's address waits for a moderator too, unless the site is well known and used for studying, " +
+				"such as Wikipedia, YouTube or a university's own site.",
+			"post again with the name of the page or video instead of its address.",
+		},
+	} {
+		for _, want := range wants {
+			if !strings.Contains(where, want) {
+				t.Errorf("readers are not told %q in %.60q…", want, where)
+			}
+		}
+	}
+	for _, post := range []string{"https://en.wikipedia.org/wiki/Osmosis", "youtube.com/watch?v=madeup12345", "math.madeup.edu/notes"} {
+		if v := bodyVerdict(post); v.Outcome != contentPublish {
+			t.Errorf("%q is one of the examples, and got %s", post, verdictName(v))
+		}
+	}
+}
+
 // A board's reminder stands above the button of a form that starts a thread there,
 // the board's own or the posting page's once the board is chosen, as text, and is
 // read out with the message box. It is a tip, so it is kept apart from the board's

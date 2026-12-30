@@ -31,7 +31,7 @@ const KINDS = [
     reported: "child_abuse",
     urgent: true,
     name: "Child abuse, or anything sexual about someone under 18",
-    help: "Stop reading as soon as you see what it is, and don't open any links in it. Take it down, and then tell whoever sent you your link straight away. Give them its board and number, and don't describe it. If somebody is asking for help with something that happened to them, ask whoever sent you your link before you take it down.",
+    help: "Stop reading as soon as you see what it is, and don't open any links in it. Take it down, and then tell whoever sent you your link straight away. Give them the link at the top of the post, and don't describe it. If somebody is asking for help with something that happened to them, ask whoever sent you your link before you take it down.",
   },
   {
     reported: "threat",
@@ -96,6 +96,11 @@ const KINDS = [
     reported: "other",
     name: "Something else that breaks the rules",
     help: "Check it against the rules, which are linked at the bottom of this page, and the board's own, which some boards have at the top. Look out for drugs, weapons or stolen things for sale, easy money and fake jobs, fake papers, leaked exams, essays for sale, dangerous dares, and gore that is only meant to shock. If it praises a terrorist attack, take it down and tell whoever sent you your link straight away. Leave it up if it is only rude or in bad taste, about educhan and its moderators included, or if you only disagree with it.",
+  },
+  {
+    held: "link",
+    name: "A web address we don't know",
+    help: "Don't open the address: nobody has checked what's there. If the post could be offering anything sexual about someone under 18, leave it here, where no reader can see it, and tell whoever sent you your link straight away. Approve it if nothing in it is an address after all, or if you know the site and it has nothing a 13-year-old shouldn't see. Reject it if you don't know the site, if anyone can put files or pictures on it, such as a cloud drive, or if it's a short link, which hides where it goes.",
   },
 ];
 

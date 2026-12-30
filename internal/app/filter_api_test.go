@@ -1038,18 +1038,22 @@ func TestHeldQueueListsOldestFirstWithWhatAReaderWouldSee(t *testing.T) {
 
 // A threat may be meant for today, while every other held post is harmless
 // where it is. So threats lead the queue however many older holds are waiting,
-// and the total says how many are held beyond the page.
+// and the total says how many are held beyond the page. The posts held for a web
+// address come after all the others: anybody can write any number of those, and
+// they are the likeliest to be fine.
 func TestHeldQueuePutsThreatsFirstAndCountsEverything(t *testing.T) {
 	h := modServer(t)
 	h.addBoard("urgent")
 	thread := h.createThread("urgent", "", "", "op")
 
 	bodies := []struct{ body, reason string }{
+		{"my notes are on madeupnotes.club", holdLink},
 		{"thinspo", holdSelfHarm},
 		{"asl? we should talk privately", holdGrooming},
 		{"pro ana tips", holdSelfHarm},
 		{"i will bring a gun to school tomorrow", holdThreat},
 		{"we should talk privately, how old are you?", holdGrooming},
+		{"mine are on madeupnotes.club too", holdLink},
 		{"i'm going to stab the principal at school", holdThreat},
 	}
 	for _, b := range bodies {
@@ -1057,7 +1061,7 @@ func TestHeldQueuePutsThreatsFirstAndCountsEverything(t *testing.T) {
 			t.Fatalf("%q: status %d (%v)", b.body, status, out)
 		}
 	}
-	want := []int{3, 5, 0, 1, 2, 4} // the threats in the order they came, then the rest
+	want := []int{4, 7, 1, 2, 3, 5, 0, 6} // the threats in the order they came, the rest, the addresses
 	queue := h.heldQueue()
 	if len(queue) != len(want) {
 		t.Fatalf("queue has %d posts, want %d", len(queue), len(want))
@@ -1074,7 +1078,7 @@ func TestHeldQueuePutsThreatsFirstAndCountsEverything(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page) != 1 || page[0].Body != bodies[3].body || total != len(bodies) {
+	if len(page) != 1 || page[0].Body != bodies[4].body || total != len(bodies) {
 		t.Errorf("a page of one: %d posts, first %q, total %d; want the first threat and a total of %d",
 			len(page), page[0].Body, total, len(bodies))
 	}
@@ -1086,8 +1090,10 @@ func TestHeldQueuePutsThreatsFirstAndCountsEverything(t *testing.T) {
 		Total    int            `json:"total"`
 		ByReason map[string]int `json:"by_reason"`
 	}
-	counts := map[string]int{holdThreat: 2, holdGrooming: 2, holdSelfHarm: 2}
-	for reason, want := range map[string][]int{"": want, holdThreat: {3, 5}, holdGrooming: {1, 4}, holdSelfHarm: {0, 2}} {
+	counts := map[string]int{holdThreat: 2, holdGrooming: 2, holdSelfHarm: 2, holdLink: 2}
+	for reason, want := range map[string][]int{
+		"": want, holdThreat: {4, 7}, holdGrooming: {2, 5}, holdSelfHarm: {1, 3}, holdLink: {0, 6},
+	} {
 		if status := h.mod(http.MethodGet, "/api/held?reason="+reason, "X-Mod-Key", testModKey, &q); status != http.StatusOK {
 			t.Fatalf("reason %q: status %d", reason, status)
 		}
@@ -1105,7 +1111,7 @@ func TestHeldQueuePutsThreatsFirstAndCountsEverything(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page) != 1 || page[0].Body != bodies[1].body || total != 2 {
+	if len(page) != 1 || page[0].Body != bodies[2].body || total != 2 {
 		t.Errorf("a page of one for grooming: %+v, total %d; want the first and a total of 2", page, total)
 	}
 	if status := h.mod(http.MethodGet, "/api/held?reason=spam", "X-Mod-Key", testModKey, nil); status != http.StatusBadRequest {
@@ -1118,8 +1124,51 @@ func TestHeldQueuePutsThreatsFirstAndCountsEverything(t *testing.T) {
 		}
 	}
 	if h.mod(http.MethodGet, "/api/held", "X-Mod-Key", testModKey, &q); q.Total != 0 ||
-		!maps.Equal(q.ByReason, map[string]int{holdThreat: 0, holdGrooming: 0, holdSelfHarm: 0}) {
+		!maps.Equal(q.ByReason, map[string]int{holdThreat: 0, holdGrooming: 0, holdSelfHarm: 0, holdLink: 0}) {
 		t.Errorf("an empty queue: total %d, by reason %v", q.Total, q.ByReason)
+	}
+}
+
+// Nobody can tell from its words what is at a web address, so a post that names
+// a site nobody here knows waits for a moderator like any other held post,
+// wherever in the post the address is. One that names a well-known study site
+// goes up at once, and so does the same post without its address.
+func TestAPostWithAnAddressWeDoNotKnowWaits(t *testing.T) {
+	h := modServer(t)
+	h.addBoard("sites")
+	thread := h.createThread("sites", "", "", "op")
+	replies := repliesPath("sites", thread.ThreadNo)
+
+	const known, without = "en.wikipedia.org/wiki/Osmosis explains it", "osmosis is explained in the notes"
+	for _, body := range []string{known, without} {
+		if status, out := h.postJSON(replies, map[string]any{"body": body}); status != http.StatusCreated {
+			t.Fatalf("%q: status %d (%v), want it up at once", body, status, out)
+		}
+	}
+	const unknown = "osmosis is explained at madeupnotes.club/osmosis"
+	status, out := h.postJSON(replies, map[string]any{"body": unknown})
+	requireHeld(t, status, out, "sites", thread.ThreadNo)
+	status, out = h.postJSON(threadsPath("sites"), map[string]any{"subject": "notes: madeupnotes.club", "body": "a new thread"})
+	requireHeld(t, status, out, "sites", 0)
+
+	bodies := func() (bodies []string) {
+		for _, p := range fetchThread(t, h, "sites", thread.ThreadNo).Posts {
+			bodies = append(bodies, p.Body)
+		}
+		return bodies
+	}
+	if got, want := bodies(), []string{"op", known, without}; !slices.Equal(got, want) {
+		t.Errorf("readers see %q, want %q", got, want)
+	}
+	queue := h.heldQueue()
+	if len(queue) != 2 || queue[0].Body != unknown || queue[0].Reason != holdLink || queue[1].Reason != holdLink {
+		t.Fatalf("the queue is %+v, want both posts, held for their address", queue)
+	}
+	if status, out := h.approve("sites", thread.ThreadNo, queue[0].No); status != http.StatusOK {
+		t.Fatalf("approve: status %d (%v)", status, out)
+	}
+	if got, want := bodies(), []string{"op", known, without, unknown}; !slices.Equal(got, want) {
+		t.Errorf("once it is approved readers see %q, want %q", got, want)
 	}
 }
 
@@ -1589,6 +1638,7 @@ func TestTheFilterLogsNothingItRead(t *testing.T) {
 		{"body": "i want to die quietmarkerone"},
 		{"body": "how old are you? dm me quietmarkertwo"},
 		{"body": "go die quietmarkerthree"},
+		{"body": "it's all on quietmarkerfour.club"},
 		{"body": "a clean reply"},
 	}
 	for _, p := range posts {

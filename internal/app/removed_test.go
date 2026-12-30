@@ -401,7 +401,7 @@ func TestTheQueueListsRemovedPostsOnlyWhenAsked(t *testing.T) {
 		for _, query := range []string{"", "?reason=threat"} {
 			status, q := ask(query)
 			if status != http.StatusOK || q.Total != 1 || len(q.Posts) != 1 || q.Posts[0].Reason != holdThreat ||
-				!maps.Equal(q.ByReason, map[string]int{holdThreat: 1, holdGrooming: 0, holdSelfHarm: 0}) || q.Removed == nil || *q.Removed != 3 {
+				!maps.Equal(q.ByReason, map[string]int{holdThreat: 1, holdGrooming: 0, holdSelfHarm: 0, holdLink: 0}) || q.Removed == nil || *q.Removed != 3 {
 				t.Errorf("%s, %q: status %d, %+v; want the threat alone and 3 removed", name, query, status, q)
 				continue
 			}

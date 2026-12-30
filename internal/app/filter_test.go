@@ -535,8 +535,6 @@ func TestFilterLeavesOrdinaryPostsAlone(t *testing.T) {
 		"my mock ranks were 712 845 1203",
 		"chapters 1.1 1.2 2.1 2.2 3.1 done",
 		"paytm order 9876543210",
-		"reddit.com slash r slash jee",
-		"instagram.com/#about",
 		"the slash command in discord",
 		"x = 9876543210 / 2",
 		"9876543210 = 2 × 3^2 × 5 × 17^2 × 379721",
@@ -611,8 +609,6 @@ func TestFilterLeavesOrdinaryPostsAlone(t *testing.T) {
 		"my mom will call me on my phone",
 		"my phone number changed so I can't get OTPs",
 		"look at youtube dot com",
-		"instagram.com/p/Cxyz123",
-		"https://www.reddit.com/r/JEENEETards/",
 		// Code.
 		"[code]user = User(email=\"test@example.com\")[/code]",
 		"[code]git clone git@github.com:owner/repo.git[/code]",
@@ -1290,8 +1286,6 @@ func TestFilterLeavesOrdinaryPostsAlone(t *testing.T) {
 		"02 2024 1130 deadline for the form",
 		"lol @ g m a i l being down again",
 		"x = a @ b . c",
-		// A channel is one-way: no one on it can message anyone.
-		"whatsapp channel for daily current affairs: whatsapp.com/channel/0029VaB7xKc3MplQ",
 		// Apps named, not asked to move to; a full stop is not a handle's.
 		"my average screen time is like 5 hours, mostly instagram and youtube shorts. should i delete them and use reddit instead.",
 		"come on insta is so boring now",
@@ -1370,6 +1364,25 @@ func TestFilterLeavesOrdinaryPostsAlone(t *testing.T) {
 	for _, body := range posts {
 		if v := bodyVerdict(body); v.Outcome != contentPublish {
 			t.Errorf("%q: got %+v, want it published", body, v)
+		}
+	}
+}
+
+// TestFilterDoesNotSendAnAppsPageBack pins contactLink's difference between a
+// person and a page: a post, a community or a channel is no contact detail, so
+// the post isn't sent back. It waits for a moderator, because anybody can put
+// a picture there, and filterlinks.go knows these apps' front pages alone.
+func TestFilterDoesNotSendAnAppsPageBack(t *testing.T) {
+	for _, body := range []string{
+		"instagram.com/p/Cxyz123",
+		"instagram.com/#about",
+		"https://www.reddit.com/r/JEENEETards/",
+		"reddit.com slash r slash jee",
+		// A channel is one-way: no one on it can message anyone.
+		"whatsapp channel for daily current affairs: whatsapp.com/channel/0029VaB7xKc3MplQ",
+	} {
+		if got := verdictName(bodyVerdict(body)); got != "hold:"+holdLink {
+			t.Errorf("%q: got %s, want it held for its address", body, got)
 		}
 	}
 }
@@ -2812,11 +2825,13 @@ func TestFilterReadsContactAsksAndNumbersInOtherWords(t *testing.T) {
 // linkRule and contactLink, and meetingIDRule: a meeting link or a meeting's
 // ID is a call anyone reading can join, and a LinkedIn profile is the person,
 // while the words "zoom", "teams" and "meet", and the services' own pages,
-// are not.
+// are not. Zoom's and Webex's wait for a moderator all the same: both show
+// recordings anyone can make, so only their front pages are known.
 func TestFilterBlocksMeetingLinksAndProfiles(t *testing.T) {
 	const (
 		publish = "publish"
 		contact = "block:" + ruleContact
+		address = "hold:" + holdLink
 	)
 	for _, c := range []struct{ body, want string }{
 		{"study w me rn zoom.us/j/84522196630", contact},
@@ -2844,10 +2859,10 @@ func TestFilterBlocksMeetingLinksAndProfiles(t *testing.T) {
 		{"the zoom meeting lasted 90 minutes and nobody unmuted", publish},
 		{"12 teams of 4 for the hackathon", publish},
 		{"zoom in on the graph by 200 percent", publish},
-		{"zoom.us/download has the app, the link expired anyway", publish},
-		{"zoom.us/j/ link expired before class", publish},
-		{"download webex from webex.com/downloads, it's free", publish},
-		{"the guide is at help.webex.com/en-us/article/nqlvbpr/Get-Started", publish},
+		{"zoom.us/download has the app, the link expired anyway", address},
+		{"zoom.us/j/ link expired before class", address},
+		{"download webex from webex.com/downloads, it's free", address},
+		{"the guide is at help.webex.com/en-us/article/nqlvbpr/Get-Started", address},
 		{"our lecture is on webex at 9, link on moodle", publish},
 		{"meet.google.com/new makes a room, that's how the teacher does it", publish},
 		{"our college page is linkedin.com/school/dps, they post placement stats", publish},
@@ -2870,7 +2885,7 @@ func TestFilterBlocksMeetingLinksAndProfiles(t *testing.T) {
 		{"linkedin: madeup-riya-123456", contact},
 		{"zoom 2x speed on lectures is a lifesaver", publish},
 		{"meet: tuesday 5pm, room 204", publish},
-		{"https://zoom.us/wc/ is the web client, it's slow", publish},
+		{"https://zoom.us/wc/ is the web client, it's slow", address},
 		{"linkedin: covid-19 posts everywhere", publish},
 	} {
 		if got := verdictName(checkContent(contentInput{Body: c.body}, false)); got != c.want {
@@ -3779,6 +3794,20 @@ func TestFilterCostIsBounded(t *testing.T) {
 		"shot up":         rep("shoot the hall up "),
 		"everyone doomed": rep("everyone in the hall dead "),
 		"places":          rep("in the student union in the chapel in the food court with a "),
+		// Web addresses, and what is read as one until it turns out to be
+		// none: names of nothing but labels, with every kind of dot, schemes
+		// that lead nowhere, and endings that are words.
+		"labels":                   rep("ab."),
+		"labels of a site":         rep("www."),
+		"labels in another script": rep("éa."),
+		"signs that are labels":    rep("\u33c2p"),
+		"dots in brackets":         rep("a[.]b"),
+		"dots spelled out":         rep("a dot b "),
+		"endings that are words":   rep("a.in "),
+		"schemes":                  rep("https:"),
+		"slashes in percent":       rep("%2f"),
+		"names before a host":      rep("http://a@"),
+		"hosts in an address":      rep("en.wikipedia.org/a.b.com "),
 		// An address spelled out after a line of the letter its name is
 		// made of, quoted forty letters long, so that nearly every letter
 		// before it starts a copy of the quote, and the copy refused is
@@ -3891,10 +3920,11 @@ func TestFilterSupportSearchesSkipMany(t *testing.T) {
 // helpline numbers, ranges and scores cost from 23 to 32 steps a byte, nearly
 // twice as many as before it was added, and from 1.6 to 1.8 times the time,
 // which TestFilterCostIsBounded's bound of 160 a byte cannot see. Asked last,
-// of a number of a kind a contact detail is, it costs these posts nothing:
-// they cost from 13 to 19 steps a byte.
+// of a number of a kind a contact detail is, it costs these posts nothing.
+// With what other rules have added since, they cost from 16 to 24 steps a
+// byte, and the dearest would cost 26 if it were asked first.
 func TestFilterNumbersAreReadForAnAnswerLast(t *testing.T) {
-	const mostPerByte = 22
+	const mostPerByte = 25
 	for name, unit := range map[string]string{
 		"helpline": "Trevor Project 1-866-488-7386. ",
 		"ranges":   "96.123-97.456 percentile\n",

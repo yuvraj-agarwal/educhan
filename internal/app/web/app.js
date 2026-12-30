@@ -3641,6 +3641,8 @@ function renderRules() {
           a moderator has checked it. So does one that asks someone's age or where they
           live and has contact details in it, instead of being sent back. It only
           appears if they approve it.</li>
+        <li>A post with a website's address waits too, unless the site is well known and
+          used for studying, such as Wikipedia or YouTube.</li>
         <li>If your post talks about wanting to hurt yourself or to die, you'll see
           <a href="#help">where to get help</a> first. You can still post it.</li>
       </ul>
@@ -3786,14 +3788,20 @@ const FAQ_SECTIONS = [
           where you found them ("this was scratched into my desk"), they may wait for a
           moderator. They are read as yours if you also say they're yours, or that
           you'll bring, use or carry out what they say.</li>
+        <li><strong>Addresses of websites.</strong> A post with a website's address waits
+          for a moderator too, unless the site is well known and used for studying, such as
+          Wikipedia, YouTube or a university's own site. We can't tell from a post what is
+          at an address, so a person decides. Moderators turn down short links, and sites
+          where anyone can put files, such as a cloud drive. If you'd rather not wait, post
+          again with the name of the page or video instead of its address.</li>
         <li><strong>If you're having a hard time.</strong> If your post talks about wanting to
           hurt yourself or to die, you'll see <a href="#faq-help">where to get help</a> before
           it goes up. You can still post it.</li>
       </ul>
-      <p>These checks are simple: they only look for certain words and number patterns, in
-        English (with a little Nigerian Pidgin) and some Hinglish (Hindi typed in English
-        letters). They don't read Hindi in Devanagari or any other language. They miss
-        plenty, and they sometimes stop a
+      <p>These checks are simple: they only look for website addresses, and for certain
+        words and number patterns in English (with a little Nigerian Pidgin) and some
+        Hinglish (Hindi typed in English letters). They don't read Hindi in Devanagari or
+        any other language. They miss plenty, and they sometimes stop a
         post that was fine. So the
         <a href="/rules">rules</a> apply to everything, whether a check catches it or not, and
         you can <a href="#faq-report">report</a> a post that breaks them. The checks don't keep
