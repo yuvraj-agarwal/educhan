@@ -241,6 +241,7 @@ func TestFilterReadsAnAddressWithoutItsScheme(t *testing.T) {
 			"madeupnotes.com=good",
 			"src/madeupnotes.com",
 			"the answers are at self.com/notes",
+			"chem.org/notes has them",
 		}, []string{
 			"khanacademy.org has the papers",
 			"ncert.nic.in has the books, and cbse.gov.in the papers",
@@ -255,6 +256,7 @@ func TestFilterReadsAnAddressWithoutItsScheme(t *testing.T) {
 			"i got 5.net force is zero",
 			"find the total force.net force is ma",
 			"i like physical.org chem is hard",
+			"finished chem.org was the worst part",
 			"et.al",
 			".com and .in",
 			"a .com or a .org",
@@ -555,6 +557,8 @@ func TestFilterReadsAddressesInCodeAndMaths(t *testing.T) {
 			"[code]git remote add origin https://github.com/owner/repo.git[/code]",
 			"import java.util.Scanner;",
 			"System.out.println(x);",
+			"Scanner sc = new Scanner(System.in);",
+			"using System; using System.IO;",
 			"self.name = name",
 			"df.info() and df.name[0]",
 			"node.next = node.next.next",
@@ -614,6 +618,7 @@ func TestFilterDoesNotTakeAMissedSpaceForAnAddress(t *testing.T) {
 		"i passed.Now what",
 		"i wrote my essay.AI can't do that",
 		"i passed.now what do i do",
+		"it changed the whole system.ai can't do that",
 		"we have a test.today i slept late",
 		"exam on monday.school is closed",
 		"ho gaya.ab kya karu, bata.do yaar, kar.na",
@@ -675,7 +680,8 @@ func TestFilterKnowsNoPlaceForAnyonesFiles(t *testing.T) {
 			cdn.discordapp.com/attachments/1/2/a.jpg user-images.githubusercontent.com/1/a.jpg`,
 		"documents, forms and notebooks": `
 			docs.google.com/document/d/madeup/edit docs.google.com/forms/d/e/madeup/viewform forms.gle/madeup
-			forms.office.com/r/madeup forms.microsoft.com/r/madeup www.notion.so/madeup madeup.notion.site/a
+			forms.office.com/r/madeup forms.microsoft.com/r/madeup customervoice.microsoft.com/a.aspx?id=madeup
+			www.notion.so/madeup madeup.notion.site/a
 			www.scribd.com/document/1/madeup www.slideshare.net/madeup issuu.com/madeup www.academia.edu/1/madeup
 			madeup.academia.edu www.overleaf.com/read/madeup prezi.com/view/madeup www.canva.com/design/madeup/view
 			colab.research.google.com/drive/madeup nbviewer.org/github/madeup/a.ipynb
@@ -696,7 +702,10 @@ func TestFilterKnowsNoPlaceForAnyonesFiles(t *testing.T) {
 			medium.com/@madeup/a madeup.substack.com/p/a madeup.wixsite.com/a madeup.weebly.com madeup.vercel.app
 			madeup.netlify.app madeup.pages.dev madeup.workers.dev madeup.web.app madeup.firebaseapp.com madeup.herokuapp.com
 			madeup.visualstudio.com apex.oracle.com/pls/apex/madeup replit.com/@madeup/a codepen.io/madeup/pen/a
-			play.tailwindcss.com/madeup play.unity.com/mg/other/madeup huggingface.co/spaces/madeup/a`,
+			play.tailwindcss.com/madeup play.unity.com/mg/other/madeup huggingface.co/spaces/madeup/a
+			editor.p5js.org/madeup/full/a preview.p5js.org/madeup/embed/a madeup.streamlit.app madeup.supabase.co/a
+			madeup.netlify.com madeup.heroku.com madeup.expo.app testflight.apple.com/join/madeup
+			buy.stripe.com/madeup chat.openai.com/share/madeup chatgpt.com/share/madeup copilot.microsoft.com/shares/madeup`,
 		"what people post": `
 			www.reddit.com/r/madeup www.instagram.com/p/madeup x.com/madeup/status/1 www.tiktok.com/@madeup/video/1
 			www.pinterest.com/madeup www.tumblr.com/madeup www.twitch.tv/madeup vimeo.com/1`,

@@ -652,7 +652,7 @@ var (
 
 // notASite reports what ends like a site at its label e and is none: a piece of
 // a program ("self.net", "agent.net.eval()"), "vb.net", or a sentence that goes
-// on with "net force" or "org chem".
+// on with "net force", "org chem" or, after chemistry, "org was hard".
 func (r *addressReader) notASite(e int, name, suffix string) bool {
 	to, last := r.labels[e].to, len(r.labels)-1
 	next := r.wordAfter(to)
@@ -662,7 +662,7 @@ func (r *addressReader) notASite(e int, name, suffix string) bool {
 	case suffix == "net":
 		return dotNets[name] || netThings[next] || strings.HasPrefix(r.t[to:], "(")
 	case suffix == "org":
-		return orgThings[next]
+		return chemistry[name] || orgThings[next]
 	}
 	return false
 }
@@ -672,6 +672,7 @@ var (
 	netThings = setOf(`force forces income worth profit loss gain charge work torque displacement salary run result
 		amount energy flux field ionic area weight`)
 	orgThings = setOf(`chem chemistry reactions reaction compounds mechanisms`)
+	chemistry = setOf(`chem chemistry physical inorganic inorg`)
 )
 
 // isSpelled reports an address whose dot is spelled or has a blank beside it:
@@ -1071,7 +1072,7 @@ var everydayWords = setOf(`
 	pen pencil wifi internet net data email mail account password number name address thing stuff way part side point
 	line word letter list table chart graph value level case fact story life death health body head hair eye face hand
 	leg heart mind brain mental therapy therapist support advice tip info information detail difference rest middle top
-	bottom size background basketball football cricket technology government vegetable headphone photograph
+	bottom size background basketball football cricket technology government system vegetable headphone photograph
 	hundred thousand lakh crore million two three four five six seven eight nine ten eleven twelve
 	domain extension ending counsellor counselor liner screenshot flashcard worksheet spreadsheet dashboard whiteboard
 	hackathon comparison individual javascript typescript transcript paracetamol guarantee disadvantage foreground
